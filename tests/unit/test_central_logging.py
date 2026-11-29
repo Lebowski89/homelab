@@ -161,7 +161,7 @@ def test_docker_alloy_labels_are_stable_and_metrics_keep_node_identity():
     covered_config = render_docker_alloy(native_on_plex=True)
     collector_selection = next(line for line in covered_config.splitlines() if "set_collectors" in line)
     encoded_map = collector_selection.split("json_path(", 1)[1].split(', "[', 1)[0]
-    assert json.loads(json.loads(encoded_map)) == {"plex": ["meminfo", "rapl"]}
+    assert json.loads(json.loads(encoded_map)) == {"plex": ["meminfo", "rapl", "uname"]}
     assert "set_collectors" not in config
     assert config.split('prometheus.exporter.unix "host"', 1)[0] == covered_config.split('prometheus.exporter.unix "host"', 1)[0]
     assert config.split('prometheus.scrape "host"', 1)[1] == covered_config.split('prometheus.scrape "host"', 1)[1]

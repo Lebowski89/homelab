@@ -31,10 +31,11 @@ configuration remains usable by the global service.
 Worker Docker collectors continue publishing cAdvisor metrics as `alloy-cadvisor`.
 Unraid retains the full `alloy-unix` host scrape. On Plex, native Node Exporter
 is the primary host metrics source. The global Alloy configuration limits only
-the Plex task to memory and RAPL collectors when the enabled native catalogue
+the Plex task to memory, RAPL and uname collectors when the enabled native catalogue
 entry and the Node Exporter inventory group both select Plex and it has a
 scrape address. Alloy retains zswap and power metrics that the native scrape
-does not supply there. Worker metrics keep their existing job and instance labels.
+does not supply there. The dashboard uses the uname series for its host
+dropdowns. Worker metrics keep their existing job and instance labels.
 
 Podman hosts run the package-managed native Alloy service. All managed rootful
 and rootless Quadlets explicitly use `LogDriver=journald`. Native Alloy reads
@@ -48,8 +49,9 @@ services, so journal streams deliberately do not receive a blanket
 On mgt, these journal duties belong to the native package-managed Alloy agent.
 The separate rootful `alloy-mgt` Quadlet reads the declared application files and
 Traefik access log using `alloy-mgt.alloy.j2`. Native Node Exporter supplies
-primary host metrics. The Quadlet retains the Unix memory collector so the
-Node Exporter Full dashboard can still query zswap under `job="alloy-unix"`.
+primary host metrics. The Quadlet retains the Unix memory and uname collectors
+so the Node Exporter Full dashboard can select mgt and query zswap under
+`job="alloy-unix"`.
 Worker Docker Alloy retains its local
 Docker stdout/file/exporter responsibilities and excludes mgt. Keep both mgt
 collectors and their separate state/configuration; their names alone do not make
