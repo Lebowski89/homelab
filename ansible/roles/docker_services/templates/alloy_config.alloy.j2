@@ -338,6 +338,16 @@ prometheus.exporter.unix "host" {
   rootfs_path = "/host/rootfs"
   procfs_path = "/host/proc"
   sysfs_path  = "/host/sys"
+{% set native_node_exporter = service_catalog_effective | default([])
+    | selectattr('name', 'equalto', 'node_exporter') | selectattr('runtime', 'equalto', 'native')
+    | selectattr('enabled') | first | default({}) %}
+{% if services_plex_host in native_node_exporter.resolved_hosts | default([])
+      and services_plex_host in (groups | default({})).get('tags_node_exporter', [])
+      and hostvars[services_plex_host].local_ip | default('') %}
+  // Plex has native host metrics. Keep its extra memory fields and package power metrics.
+  // An empty match on other workers keeps the default collector set.
+  set_collectors = json_path({{ {services_plex_host: ['meminfo', 'rapl']} | tojson | tojson }}, "[\"" + sys.env("ALLOY_HOST") + "\"][*]")
+{% endif %}
 }
 
 prometheus.scrape "host" {

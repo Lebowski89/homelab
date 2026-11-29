@@ -294,9 +294,9 @@ prometheus.remote_write "prometheus" {
 }
 
 prometheus.exporter.unix "host" {
-  rootfs_path = "/host/rootfs"
-  procfs_path = "/host/proc"
-  sysfs_path  = "/host/sys"
+  // Node Exporter owns host metrics. Keep meminfo for the zswap fields it lacks.
+  procfs_path    = "/host/proc"
+  set_collectors = ["meminfo"]
 }
 
 prometheus.scrape "host" {

@@ -165,11 +165,6 @@ alloy:
           source: /proc
           target: /host/proc
           read_only: true
-        host_sys:
-          type: bind
-          source: /sys
-          target: /host/sys
-          read_only: true
         config:
           type: bind
           source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/alloy/config"
