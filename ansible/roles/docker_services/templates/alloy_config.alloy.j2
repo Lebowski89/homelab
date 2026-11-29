@@ -338,6 +338,22 @@ prometheus.exporter.unix "host" {
   rootfs_path = "/host/rootfs"
   procfs_path = "/host/proc"
   sysfs_path  = "/host/sys"
+{% set native_node_exporter = service_catalog_effective | default([])
+    | selectattr('name', 'equalto', 'node_exporter') | selectattr('runtime', 'equalto', 'native')
+    | selectattr('enabled') | first | default({}) %}
+{% set prometheus_targets = namespace(plex=false) -%}
+{% for inventory_group in prometheus_node_exporter_inventory_groups | default([]) -%}
+{% if services_plex_host in (groups | default({})).get(inventory_group, []) -%}
+{% set prometheus_targets.plex = true -%}
+{% endif -%}
+{% endfor -%}
+{% if services_plex_host in native_node_exporter.resolved_hosts | default([])
+      and prometheus_targets.plex
+      and hostvars[services_plex_host].local_ip | default('') %}
+  // Keep extra memory and power metrics plus the dashboard's Alloy host discovery.
+  // An empty match on other workers keeps the default collector set.
+  set_collectors = json_path({{ {services_plex_host: ['meminfo', 'rapl', 'uname']} | tojson | tojson }}, "[\"" + sys.env("ALLOY_HOST") + "\"][*]")
+{% endif %}
 }
 
 prometheus.scrape "host" {

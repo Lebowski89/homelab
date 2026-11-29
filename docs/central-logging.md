@@ -28,10 +28,16 @@ secondary Technitium paths retain their respective controller and Plex owners.
 A task therefore scans only paths owned by its physical node, while one rendered
 configuration remains usable by the global service.
 
-The existing Alloy Unix and cAdvisor metric exporters remain enabled on worker
-Docker collectors. Their `instance` label is replaced with the same stable node
-hostname and their jobs are separated as `alloy-unix` and `alloy-cadvisor`, so
-globalizing the service does not create ambiguous node series.
+Worker Docker collectors continue publishing cAdvisor metrics as `alloy-cadvisor`.
+Unraid retains the full `alloy-unix` host scrape. On Plex, native Node Exporter
+is the primary host metrics source. The global Alloy configuration limits only
+the Plex task to memory, RAPL and uname collectors when the enabled native
+catalogue entry selects Plex, Plex has a scrape address and one of the groups in
+`prometheus_node_exporter_inventory_groups` includes Plex. An unset or empty
+group list leaves the full Alloy Unix scrape in place. Alloy retains zswap and
+power metrics that the native scrape does not supply there. The dashboard uses
+the uname series for its host dropdowns. Worker metrics keep their existing job
+and instance labels.
 
 Podman hosts run the package-managed native Alloy service. All managed rootful
 and rootless Quadlets explicitly use `LogDriver=journald`. Native Alloy reads
@@ -44,8 +50,11 @@ services, so journal streams deliberately do not receive a blanket
 
 On mgt, these journal duties belong to the native package-managed Alloy agent.
 The separate rootful `alloy-mgt` Quadlet reads the declared application files and
-runs its selected host/container exporters using `alloy-mgt.alloy.j2`; it does
-not replace the native journal collector. Worker Docker Alloy retains its local
+Traefik access log using `alloy-mgt.alloy.j2`. Native Node Exporter supplies
+primary host metrics. The Quadlet retains the Unix memory and uname collectors
+so the Node Exporter Full dashboard can select mgt and query zswap under
+`job="alloy-unix"`.
+Worker Docker Alloy retains its local
 Docker stdout/file/exporter responsibilities and excludes mgt. Keep both mgt
 collectors and their separate state/configuration; their names alone do not make
 either redundant.
@@ -211,7 +220,7 @@ can detect it becoming stale. A stalled delivery alert requires lines read
 without entries sent. A quiet host does not fire
 either. Use the `collector=alloy-native` alerts and inspect
 `alloy.service` and `skynet-alloy-journal-probe.service` locally. The
-alloy-mgt container keeps its separate file and container metrics duties.
+alloy-mgt container keeps its separate file collection and supplemental memory metrics.
 
 ### Container and application log sources
 
@@ -348,9 +357,10 @@ Run these checks only after an operator-approved deployment:
 
 The rootful `alloy-mgt.service` Quadlet has a bind-backed checkpoint tree at
 `<controller-appdata>/alloy/data`. It preserves owner-filtered file collection,
-redaction, labels and Unix metrics. It has no Docker socket/storage, Docker
-discovery, cAdvisor or journal source. The distinct native `alloy.service` keeps
-journal ownership and filtering; node-exporter monitoring is unchanged.
+redaction and labels. The host-root bind serves the file targets and the procfs
+bind serves memory collection. The distinct native `alloy.service` keeps journal
+ownership and filtering. Recheck the supplemental metrics before removing their
+scrapes after a Node Exporter upgrade.
 The collector's private UI route remains `alloy.<internal-zone>` while its
 container/unit name is `alloy-mgt`. Its clients use the same internal HTTPS URLs as worker/native agents.
 The existing private machine routes have no interactive SSO middleware;

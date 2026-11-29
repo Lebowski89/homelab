@@ -51,6 +51,26 @@ minutes and critical below 10% for 5 minutes. A critical
 `increase(node_vmstat_oom_kill[5m]) > 0` alert reports actual kernel OOM kills on
 any node-exporter host.
 
+Native Node Exporter is the primary host metrics source where deployed. It
+still collects systemd units, processes and textfiles. Prometheus retains both
+zero and one samples for detailed `active` and `failed` unit states, plus all
+aggregate `node_systemd_units` states and socket metrics. To cut ingestion it
+drops detailed per-unit `activating`, `deactivating` and `inactive` samples.
+New units are discovered automatically. Use the aggregate panels for state
+counts and `systemctl` for detailed transition diagnostics on the host.
+
+Prometheus scrapes its own metrics every 15 seconds. A critical storage alert
+reports new checkpoint, compaction or WAL truncation failures seen in four
+hours. A separate warning reports a WAL above 768 MiB that grew by more than
+256 MiB in eight hours without a successful truncation. It waits 15 minutes and
+yields to the operation-failure alert. Check Prometheus logs, free space, and
+checkpoint and segment progress together. Checkpoints can legitimately skip a
+compaction cycle when the WAL has few segments.
+
+The existing target-down and Blackbox alerts depend on Prometheus evaluating
+rules. For independent outage detection, an external checker would need to
+probe the existing private HTTPS `/-/ready` endpoint and notify independently.
+
 WAL-headroom alerts and the dashboard use PostgreSQL's directly exported
 `safe_wal_size` value for physical slots. When PostgreSQL reports that value as
 NULL, postgres_exporter omits the series; collector-failure monitoring remains

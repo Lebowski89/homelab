@@ -294,9 +294,9 @@ prometheus.remote_write "prometheus" {
 }
 
 prometheus.exporter.unix "host" {
-  rootfs_path = "/host/rootfs"
-  procfs_path = "/host/proc"
-  sysfs_path  = "/host/sys"
+  // Keep the extra zswap fields and the dashboard's Alloy host discovery.
+  procfs_path    = "/host/proc"
+  set_collectors = ["meminfo", "uname"]
 }
 
 prometheus.scrape "host" {
