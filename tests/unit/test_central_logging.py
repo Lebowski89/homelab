@@ -58,10 +58,14 @@ def persisted_container_path(catalog_name: str, target_name: str | None, volume_
     return f"/host/rootfs{str(host_root).rstrip('/')}/{relative_path}"
 
 
-def render_docker_alloy(*, shared_appdata_root: bool = False, native_on_plex: bool = False) -> str:
+def render_docker_alloy(*, shared_appdata_root: bool = False, native_on_plex: bool = False, scrape_groups: list[str] | None = None) -> str:
     controller_root = "/srv/apps" if not shared_appdata_root else "/opt"
     plex_root = "/mnt/plex-apps" if not shared_appdata_root else "/opt"
-    groups = {"tags_node_exporter": ["mgt", "plex"] if native_on_plex else ["mgt"]}
+    groups = {
+        "tags_node_exporter": ["mgt", "plex"] if native_on_plex else ["mgt"],
+        "controller_exporters": ["mgt"],
+        "worker_exporters": ["plex"],
+    }
     catalog = {"node_exporter": load_service("node_exporter")}
     return (
         Environment(undefined=StrictUndefined)
@@ -80,6 +84,7 @@ def render_docker_alloy(*, shared_appdata_root: bool = False, native_on_plex: bo
             },
             groups=groups,
             service_catalog_effective=CATALOG_FILTERS.service_catalog_effective(catalog, "mgt", groups, True),
+            **({"prometheus_node_exporter_inventory_groups": scrape_groups} if scrape_groups is not None else {}),
         )
     )
 
@@ -158,11 +163,14 @@ def test_docker_alloy_labels_are_stable_and_metrics_keep_node_identity():
     assert "alloy-unix" in config
     assert "alloy-cadvisor" in config
 
-    covered_config = render_docker_alloy(native_on_plex=True)
+    covered_config = render_docker_alloy(native_on_plex=True, scrape_groups=["controller_exporters", "worker_exporters"])
     collector_selection = next(line for line in covered_config.splitlines() if "set_collectors" in line)
     encoded_map = collector_selection.split("json_path(", 1)[1].split(', "[', 1)[0]
     assert json.loads(json.loads(encoded_map)) == {"plex": ["meminfo", "rapl", "uname"]}
     assert "set_collectors" not in config
+    for scrape_groups in (None, [], ["controller_exporters", "missing_group"]):
+        assert render_docker_alloy(native_on_plex=True, scrape_groups=scrape_groups) == config
+    assert render_docker_alloy(scrape_groups=["worker_exporters"]) == config
     assert config.split('prometheus.exporter.unix "host"', 1)[0] == covered_config.split('prometheus.exporter.unix "host"', 1)[0]
     assert config.split('prometheus.scrape "host"', 1)[1] == covered_config.split('prometheus.scrape "host"', 1)[1]
 

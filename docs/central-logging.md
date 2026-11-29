@@ -31,11 +31,13 @@ configuration remains usable by the global service.
 Worker Docker collectors continue publishing cAdvisor metrics as `alloy-cadvisor`.
 Unraid retains the full `alloy-unix` host scrape. On Plex, native Node Exporter
 is the primary host metrics source. The global Alloy configuration limits only
-the Plex task to memory, RAPL and uname collectors when the enabled native catalogue
-entry and the Node Exporter inventory group both select Plex and it has a
-scrape address. Alloy retains zswap and power metrics that the native scrape
-does not supply there. The dashboard uses the uname series for its host
-dropdowns. Worker metrics keep their existing job and instance labels.
+the Plex task to memory, RAPL and uname collectors when the enabled native
+catalogue entry selects Plex, Plex has a scrape address and one of the groups in
+`prometheus_node_exporter_inventory_groups` includes Plex. An unset or empty
+group list leaves the full Alloy Unix scrape in place. Alloy retains zswap and
+power metrics that the native scrape does not supply there. The dashboard uses
+the uname series for its host dropdowns. Worker metrics keep their existing job
+and instance labels.
 
 Podman hosts run the package-managed native Alloy service. All managed rootful
 and rootless Quadlets explicitly use `LogDriver=journald`. Native Alloy reads
