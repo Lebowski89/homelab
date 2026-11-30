@@ -815,9 +815,12 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--remove-dropins", action="store_true")
     parser.add_argument("--deny-runtime", action="store_true")
+    parser.add_argument("--quiet-unchanged", action="store_true", help="suppress JSON for a successful unchanged live apply")
     args = parser.parse_args()
     if args.remove_dropins and (args.operation != "remove" or args.dry_run):
         parser.error("--remove-dropins is only valid for live scoped removal")
+    if args.quiet_unchanged and (args.operation != "apply" or args.dry_run):
+        parser.error("--quiet-unchanged is only valid for live apply")
     policy = (
         None
         if args.operation == "remove"
@@ -846,7 +849,8 @@ def main():
                 for path in result["owned_dropins"]:
                     Path(path).unlink()
                 result["changed"] = result["changed"] or bool(result["owned_dropins"])
-    print(json.dumps(result, sort_keys=True))
+    if not args.quiet_unchanged or result["changed"] or result["pending"]:
+        print(json.dumps(result, sort_keys=True))
     if args.operation == "check" and not result["compliant"]:
         sys.exit(1)
 

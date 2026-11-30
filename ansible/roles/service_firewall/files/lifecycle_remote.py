@@ -17,6 +17,8 @@ from pathlib import Path
 
 # Injected by the controller from the same bundled policy transaction module.
 policy_engine = None
+MGT_RECONCILE_UNIT = "skynet-mgt-firewall-reconcile.service"
+QUIET_RECONCILE_SUFFIX = " --quiet-unchanged\n"
 
 
 def require(condition, message):
@@ -367,8 +369,17 @@ class Store:
             if path.exists() or path.is_symlink():
                 self.trusted(path)
                 body = path.read_text()
+                previous_hash = expected.get(filename)
+                # An interruption can leave the managed command updated while
+                # the manifest still records the command without the flag.
+                quiet_upgrade = (
+                    path.name == MGT_RECONCILE_UNIT
+                    and content.endswith(QUIET_RECONCILE_SUFFIX)
+                    and body.endswith(QUIET_RECONCILE_SUFFIX)
+                    and hashlib.sha256((body.removesuffix(QUIET_RECONCILE_SUFFIX) + "\n").encode()).hexdigest() == previous_hash
+                )
                 require(
-                    hashlib.sha256(body.encode()).hexdigest() == expected.get(filename) or body == content,
+                    hashlib.sha256(body.encode()).hexdigest() == previous_hash or body == content or quiet_upgrade,
                     "unowned or changed persistence collision: " + filename,
                 )
 
@@ -432,8 +443,8 @@ class Store:
                 "# Managed by skynet mgt endpoints\n[Unit]\nRequires=skynet-mgt-firewall.service\nAfter=skynet-mgt-firewall.service\n"
             )
         # Preserve existing base units, including their endpoint ordering.
-        # The sole migration is ordering the owned boot guard after firewalld;
-        # persistence_preflight has verified its prior manifest hash first.
+        # Migrate only the supported boot ordering and the previous managed
+        # reconciler command. persistence_preflight checks ownership first.
         for filename, content in self.units.items():
             path = Path(filename)
             if path.exists():
@@ -450,6 +461,20 @@ class Store:
                         require("[Unit]\n" in body, "owned boot guard lacks a supported Unit section; inspect before upgrading")
                         atomic(path, body.replace("[Unit]\n", "[Unit]\nAfter=firewalld.service\n", 1), 0o644)
                         self.changed_files = True
+                elif path.name == MGT_RECONCILE_UNIT and content.endswith(QUIET_RECONCILE_SUFFIX):
+                    body = path.read_text()
+                    installed_unit, _, installed_start = body.partition("\nExecStart=")
+                    rendered_unit, _, _ = content.partition("\nExecStart=")
+                    previous_args = f" {self.root}/policy.py apply --allow-pending\n"
+                    interpreter = installed_start.removesuffix(previous_args)
+                    if (
+                        installed_unit == rendered_unit
+                        and installed_start.endswith(previous_args)
+                        and Path(interpreter).is_absolute()
+                        and not any(character.isspace() or character in "%\"'\\" for character in interpreter)
+                    ):
+                        atomic(path, body.removesuffix("\n") + QUIET_RECONCILE_SUFFIX, 0o644)
+                        self.changed_files = True
                 continue
             require(not path.is_symlink(), "unowned persistence collision")
             parent = path.parent if path.parent.exists() else path.parent.parent
@@ -460,7 +485,6 @@ class Store:
         policy["persistence"] = {
             path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in self.helper.persistence_paths(policy)
         }
-        self.reload_needed = self.changed_files
 
     def write(self, policy):
         atomic(
@@ -470,12 +494,13 @@ class Store:
         )
 
     def apply(self, policy, request, phase):
-        if getattr(self, "reload_needed", False):
-            command(["systemctl", "daemon-reload"])
-            command(["systemctl", "enable", "skynet-mgt-firewall.service", "skynet-mgt-firewall-reconcile.timer"])
         if self.profile == "mgt":
+            # Installation may be retrying after the files were written but
+            # before systemd reloaded them or enabled the boot and timer units.
+            if request.get("action") == "install" or getattr(self, "changed_files", False):
+                command(["systemctl", "daemon-reload"])
+                command(["systemctl", "enable", "skynet-mgt-firewall.service", "skynet-mgt-firewall-reconcile.timer"])
             command(["systemctl", "start", "skynet-mgt-firewall-reconcile.timer"])
-        if self.profile == "mgt":
             result = self.helper.reconcile(policy, allow_pending=True)
             if phase != "stage":
                 require(
