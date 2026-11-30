@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/10 |
+| Readme update        | 2026/12/01 |
 
 
 
@@ -160,6 +160,13 @@ those public names remain supported by saved rollback playbooks. |
 | Service firewall ¦ Mgt ¦ Remove managed firewall rules and jumps without requiring a policy file | ansible.builtin.command | False |
 | Service firewall ¦ Mgt ¦ Remove managed startup and reconciliation files | ansible.builtin.file | False |
 | Service firewall ¦ Mgt ¦ Reload systemd definitions without restarting applications | ansible.builtin.systemd_service | False |
+
+#### File: tasks/mgt/rollback_binding.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Service firewall ¦ Mgt ¦ Require an explicit rollback binding request | ansible.builtin.assert | False |
+| Service firewall ¦ Mgt ¦ Reconcile exact Swarm rollback bindings | service_firewall_lifecycle | False |
 
 #### File: tasks/operations/mgt.yml
 

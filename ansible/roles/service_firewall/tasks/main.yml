@@ -4,13 +4,13 @@
   ansible.builtin.assert:
     that:
       - service_firewall_profile in ['mgt', 'workers']
-      - service_firewall_operation in ['install', 'check', 'observe', 'remove']
-      - service_firewall_profile != 'workers' or service_firewall_operation != 'observe'
+      - service_firewall_operation in ['install', 'check', 'observe', 'remove', 'rollback_binding']
+      - service_firewall_profile != 'workers' or service_firewall_operation not in ['observe', 'rollback_binding']
       - >-
         ansible_run_tags
         | intersect([
           'mgt_firewall_install', 'mgt_firewall_check', 'mgt_firewall_observe',
-          'mgt_firewall_remove', 'worker_backend_firewall_install',
+          'mgt_firewall_remove', 'mgt_firewall_rollback_binding', 'worker_backend_firewall_install',
           'worker_backend_firewall_check', 'worker_backend_firewall_remove'
         ])
         | difference([
@@ -18,7 +18,7 @@
           ~ service_firewall_operation
         ])
         | length == 0
-    fail_msg: Select one firewall profile and one supported operation. Observe resolves mgt caller identities only.
+    fail_msg: Select one firewall profile and one supported operation. Observe and rollback binding changes are mgt-only.
 
 # Keep the chosen operation before exposing the legacy profile variables below;
 # those public names remain supported by saved rollback playbooks.

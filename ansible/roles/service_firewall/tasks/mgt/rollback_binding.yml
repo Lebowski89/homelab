@@ -1,0 +1,16 @@
+---
+
+- name: Service firewall | Mgt | Require an explicit rollback binding request
+  ansible.builtin.assert:
+    that:
+      - service_firewall_rollback is mapping
+      - service_firewall_rollback.action in ['retire', 'reenroll']
+      - service_firewall_rollback.approval is string and service_firewall_rollback.approval | trim | length > 0
+      - service_firewall_rollback.bindings is mapping and service_firewall_rollback.bindings | length > 0
+
+- name: Service firewall | Mgt | Reconcile exact Swarm rollback bindings
+  service_firewall_lifecycle:
+    phase: rollback_binding
+    rollback: "{{ service_firewall_rollback }}"
+    inventory_host: "{{ services_controller_host }}"
+    inventory_address: "{{ local_ip }}"

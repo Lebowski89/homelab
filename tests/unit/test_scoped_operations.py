@@ -112,6 +112,7 @@ def test_technitium_logging_reconciles_only_changed_fields_on_the_local_api(tmp_
         (None, False),
         ("all", False),
         ("mgt_firewall_check", False),
+        ("mgt_firewall_rollback_binding", True),
         ("worker_backend_firewall_check", True),
         ("haproxy_preflight", True),
         ("prometheus_haproxy_scrape", False),
@@ -196,6 +197,7 @@ def test_only_explicit_operation_runs_and_inherits_tags(tmp_path, tag, check):
         ("mgt", "check", "mgt_firewall", "mgt_firewall_check", True),
         ("workers", "check", "worker_backend_firewall", "worker_backend_firewall_check", True),
         ("mgt", "check", "operation_mgt", "mgt_firewall_check", True),
+        ("mgt", "rollback_binding", "operation_mgt", "mgt_firewall_rollback_binding", True),
         ("workers", "remove", "operation_workers", "worker_backend_firewall_remove", True),
     ],
 )

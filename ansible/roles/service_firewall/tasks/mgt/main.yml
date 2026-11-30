@@ -3,7 +3,7 @@
 - name: Service firewall | Mgt | Validate the selected operation
   ansible.builtin.assert:
     that:
-      - mgt_firewall_operation in ['install', 'observe', 'check', 'remove']
+      - mgt_firewall_operation in ['install', 'observe', 'check', 'remove', 'rollback_binding']
       - mgt_firewall_root == '/etc/skynet-mgt-firewall'
 
 - name: Service firewall | Mgt | Load service declarations without secret values
@@ -50,11 +50,11 @@
 - name: Service firewall | Mgt | Show the check-mode recovery plan
   ansible.builtin.debug:
     msg: "{{ mgt_firewall_operation }} uses the installed helper and policy; no catalog, secret or application operation is needed."
-  when: ansible_check_mode and mgt_firewall_operation != 'install'
+  when: ansible_check_mode and mgt_firewall_operation not in ['install', 'rollback_binding']
 
 - name: Service firewall | Mgt | Run the selected policy operation
   ansible.builtin.include_tasks:
     file: "{{ mgt_firewall_operation }}.yml"
     apply:
-      tags: [mgt_firewall_install, mgt_firewall_observe, mgt_firewall_check, mgt_firewall_remove]
-  when: not ansible_check_mode
+      tags: [mgt_firewall_install, mgt_firewall_observe, mgt_firewall_check, mgt_firewall_remove, mgt_firewall_rollback_binding]
+  when: not ansible_check_mode or mgt_firewall_operation == 'rollback_binding'
