@@ -2224,6 +2224,7 @@ def test_managed_quiet_upgrade_replaces_only_the_previous_reconciler_and_refresh
         .render(mgt_firewall_root=str(root))
         + "\n"
     )
+    rendered = wanted.replace("ExecStart=/usr/bin/python3 ", "ExecStart=/usr/bin/python3.13 ")
     previous = wanted.removesuffix(" --quiet-unchanged\n") + "\n"
     manifest[unit] = previous
     for name, data in manifest.items():
@@ -2234,7 +2235,8 @@ def test_managed_quiet_upgrade_replaces_only_the_previous_reconciler_and_refresh
     helper = PLAN.bundled_helper()
     root.mkdir()
     (root / "policy.py").write_text(helper)
-    store = remote.Store(FW, {"profile": "mgt", "root": str(root)}, helper, {**manifest, unit: wanted})
+    # Keep the installed interpreter when the controller discovers a different one.
+    store = remote.Store(FW, {"profile": "mgt", "root": str(root)}, helper, {**manifest, unit: rendered})
     monkeypatch.setattr(store, "trusted", lambda *args, **kwargs: True)
     candidate = {
         "endpoints": [],
@@ -2253,7 +2255,14 @@ def test_managed_quiet_upgrade_replaces_only_the_previous_reconciler_and_refresh
     assert {name: Path(name).read_text() for name in manifest} == {**manifest, unit: wanted}
     assert candidate["persistence"] == {**store.baseline["persistence"], unit: hashlib.sha256(wanted.encode()).hexdigest()}
     assert not FW.audit_persistence(candidate, lambda argv: "active")
+    # Recover a command already written while systemd and the manifest are stale.
+    interrupted = deepcopy(store.baseline)
+    monkeypatch.setattr(remote, "command", lambda argv: "yes\n")
+    store.persistence_preflight(interrupted)
+    store.prepare(interrupted)
+    assert store.reload_needed and interrupted["persistence"] == candidate["persistence"]
     store.baseline = deepcopy(candidate)
+    monkeypatch.setattr(remote, "command", lambda argv: "no\n")
     store.persistence_preflight(candidate)
     store.prepare(candidate)
     assert not store.reload_needed

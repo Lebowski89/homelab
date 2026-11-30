@@ -17,6 +17,8 @@ from pathlib import Path
 
 # Injected by the controller from the same bundled policy transaction module.
 policy_engine = None
+MGT_RECONCILE_UNIT = "skynet-mgt-firewall-reconcile.service"
+QUIET_RECONCILE_SUFFIX = " --quiet-unchanged\n"
 
 
 def require(condition, message):
@@ -367,8 +369,17 @@ class Store:
             if path.exists() or path.is_symlink():
                 self.trusted(path)
                 body = path.read_text()
+                previous_hash = expected.get(filename)
+                # An interruption can leave the managed command updated while
+                # the manifest still records the command without the flag.
+                quiet_upgrade = (
+                    path.name == MGT_RECONCILE_UNIT
+                    and content.endswith(QUIET_RECONCILE_SUFFIX)
+                    and body.endswith(QUIET_RECONCILE_SUFFIX)
+                    and hashlib.sha256((body.removesuffix(QUIET_RECONCILE_SUFFIX) + "\n").encode()).hexdigest() == previous_hash
+                )
                 require(
-                    hashlib.sha256(body.encode()).hexdigest() == expected.get(filename) or body == content,
+                    hashlib.sha256(body.encode()).hexdigest() == previous_hash or body == content or quiet_upgrade,
                     "unowned or changed persistence collision: " + filename,
                 )
 
@@ -413,6 +424,7 @@ class Store:
 
     def prepare(self, policy):
         self.changed_files = False
+        reconcile_reload = False
         if self.flash:
             self.flash_boundary()
         self.trusted(self.root if self.root.exists() else self.root.parent, directory=True)
@@ -450,10 +462,24 @@ class Store:
                         require("[Unit]\n" in body, "owned boot guard lacks a supported Unit section; inspect before upgrading")
                         atomic(path, body.replace("[Unit]\n", "[Unit]\nAfter=firewalld.service\n", 1), 0o644)
                         self.changed_files = True
-                elif path.name == "skynet-mgt-firewall-reconcile.service" and content.endswith(" --quiet-unchanged\n"):
-                    if path.read_text() == content.removesuffix(" --quiet-unchanged\n") + "\n":
-                        atomic(path, content, 0o644)
+                elif path.name == MGT_RECONCILE_UNIT and content.endswith(QUIET_RECONCILE_SUFFIX):
+                    body = path.read_text()
+                    installed_unit, _, installed_start = body.partition("\nExecStart=")
+                    rendered_unit, _, _ = content.partition("\nExecStart=")
+                    previous_args = f" {self.root}/policy.py apply --allow-pending\n"
+                    interpreter = installed_start.removesuffix(previous_args)
+                    if (
+                        installed_unit == rendered_unit
+                        and installed_start.endswith(previous_args)
+                        and Path(interpreter).is_absolute()
+                        and not any(character.isspace() or character in "%\"'\\" for character in interpreter)
+                    ):
+                        atomic(path, body.removesuffix("\n") + QUIET_RECONCILE_SUFFIX, 0o644)
                         self.changed_files = True
+                    elif not self.changed_files and body.endswith(QUIET_RECONCILE_SUFFIX):
+                        reconcile_reload = (
+                            command(["systemctl", "show", path.name, "--property=NeedDaemonReload", "--value"]).strip() == "yes"
+                        )
                 continue
             require(not path.is_symlink(), "unowned persistence collision")
             parent = path.parent if path.parent.exists() else path.parent.parent
@@ -464,7 +490,7 @@ class Store:
         policy["persistence"] = {
             path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in self.helper.persistence_paths(policy)
         }
-        self.reload_needed = self.changed_files
+        self.reload_needed = self.changed_files or reconcile_reload
 
     def write(self, policy):
         atomic(

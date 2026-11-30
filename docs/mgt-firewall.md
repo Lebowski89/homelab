@@ -367,7 +367,8 @@ audit checks content, enabled boot/timer units and active timer. Stopping the
 boot guard does not remove rules. Installation reloads systemd and starts only
 its timer; it does not restart Docker/Podman or application units.
 Use the managed install operation to upgrade the reconciler service and refresh
-its manifest hash together.
+its manifest hash together. The upgrade preserves the installed interpreter and
+unit ordering.
 
 ## Acceptance, offline recovery and rollback
 
