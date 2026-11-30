@@ -170,6 +170,58 @@ boot/reconciliation and make audits fail. New callers can be denied until the
 next timer pass; old identities are withdrawn on that pass. Kernel identities
 are not a defense against privileged code that can alter networking/firewalls.
 
+### Withdraw accepted Swarm rollback bindings
+
+Use the `mgt_firewall_rollback_binding` operation after migration acceptance and
+explicit operator approval to withdraw a specific zero-replica Docker Swarm
+binding. The first mgt batch is limited to `seerr/seerr_seerr`,
+`gotify/gotify_gotify` and `prometheus/prometheus_prometheus`. Keep the accepted
+rootless bindings, the other Docker fallbacks and all recovery material.
+
+Prepare a private, value-free extra-vars file with this structure. The example
+shows one entry. Include all approved entries to publish a batch atomically.
+
+```yaml
+service_firewall_rollback:
+  action: retire
+  approval: "<reference to explicit operator approval>"
+  bindings:
+    seerr:
+      selector: seerr_seerr
+      sha256: "<SHA-256 of the exact reviewed installed binding>"
+      recovery: "<reference to the retained paired backup and rollback recipe>"
+```
+
+Derive each SHA-256 from the reviewed binding in the installed
+`/etc/skynet-mgt-firewall/policy.json` using UTF-8 JSON with sorted keys and
+separators `(",", ":")`, without a trailing newline. The binding fingerprint,
+approval and recovery reference contain no secret values. Use the current
+managed checkout for subsequent firewall operations.
+
+```bash
+PLAYBOOK="$PWD/ansible/operations.yml" skynet raw --limit mgt --tags mgt_firewall_rollback_binding \
+  --extra-vars @/private/approved-swarm-bindings.yml
+```
+
+The existing writer lock covers the policy read, validation and atomic
+publication. The operation checks for unfinished service work and repeats the
+existing zero-replica and rootless continuity checks. It requires the current
+and proposed rules to match the installed IPv4 and IPv6 rules and verifies the
+existing persistence manifest. It writes only the policy document. The exact
+retired bindings and approval/recovery references in that document block stale
+administrative inputs from adding those selectors back. On interruption, retry
+with the same approved file. If either firewall family differs, inspect the
+reported drift before retrying.
+
+If Docker rollback is required, get separate approval and use the same operation
+with `action: reenroll`, a new approval reference and the exact fingerprint and
+recovery reference in the installed receipt. Do this while the old Swarm service
+is still at zero replicas and the accepted rootless replacement is still
+running. Re-enrollment restores the exact selector while it grants no packet
+identity. Then follow the retained scoped application rollback procedure. A
+reverse transition with an already unavailable replacement requires a separately
+reviewed recovery plan. Never restore a whole old policy over the current union.
+
 If a worker app reaches mgt through a shared worker/SNAT address, this policy
 cannot distinguish it from another app on that worker. Activation must wait for
 a verified exclusive path or an explicit architecture decision. Do not replace

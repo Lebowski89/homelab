@@ -269,7 +269,8 @@ def test_bundled_remote_entrypoint_imports_without_accessing_the_host(monkeypatc
 
 
 @pytest.mark.integration
-def test_large_inline_transaction_crosses_exec_boundary_without_policy_in_argv(monkeypatch):
+@pytest.mark.parametrize("phase", ["install", "rollback_binding"])
+def test_large_inline_transaction_crosses_exec_boundary_without_policy_in_argv(monkeypatch, phase):
     import subprocess
     import sys
 
@@ -277,21 +278,15 @@ def test_large_inline_transaction_crosses_exec_boundary_without_policy_in_argv(m
 
     monkeypatch.setattr(ActionBase, "run", lambda *args: {})
     # Larger than a Linux exec argument; its only operation is reading stdin.
-    source = (
-        "# fixture padding\n" * 10000
-        + 'import json,sys\nprint(json.dumps({"changed": False, "observed": json.load(sys.stdin)["policy"]["schema"]}))'
-    )
+    source = "# fixture padding\n" * 10000 + 'import json,sys\nprint(json.dumps({"changed": False, "observed": json.load(sys.stdin)}))'
     monkeypatch.setattr(ACTION, "remote_source", lambda profile: ("fixture-helper", source))
     action = object.__new__(ACTION.ActionModule)
-    action._task = SimpleNamespace(
-        args={
-            "phase": "install",
-            "profile": "mgt",
-            "inventory_host": "manager",
-            "policy": {"schema": 1, "inventory_address": "192.0.2.48"},
-        },
-        check_mode=False,
+    extras = (
+        {"profile": "mgt", "policy": {"schema": 1, "inventory_address": "192.0.2.48"}}
+        if phase == "install"
+        else {"inventory_address": "192.0.2.48", "rollback": {"action": "retire", "approval": "approved"}}
     )
+    action._task = SimpleNamespace(args={"phase": phase, "inventory_host": "manager", **extras}, check_mode=False)
     observed = []
 
     def execute(**kwargs):
@@ -302,9 +297,16 @@ def test_large_inline_transaction_crosses_exec_boundary_without_policy_in_argv(m
 
     action._execute_module = execute
     result = action.run(task_vars={"hostvars": {"manager": {"ansible_python_interpreter": sys.executable}}})
-    assert result["observed"] == 1 and not result["changed"]
+    payload = result["observed"]
+    assert payload["phase"] == phase and payload["request"]["address"] == "192.0.2.48" and not result["changed"]
+    if phase == "rollback_binding":
+        assert payload["rollback"] == extras["rollback"] and not payload["units"]
+    else:
+        assert payload["policy"] == extras["policy"]
     assert len(observed) == 1
     assert "192.0.2.48" not in str(observed[0]["argv"])
+    action._task.check_mode = True
+    assert action.run()["skipped"] and len(observed) == 1
 
 
 def test_cleanup_failure_can_be_retried_after_the_runtime_is_already_absent(tmp_path, monkeypatch):
@@ -355,6 +357,175 @@ def test_administrative_installs_preserve_unrelated_entries_and_reject_stale_ove
     stale["endpoints"][0]["callers"] = ["unexpected"]
     with pytest.raises(ValueError, match="existing endpoint differs"):
         ENGINE.install_union(store.current, stale, "mgt")
+
+
+@pytest.fixture
+def retained_swarm_policy(tmp_path, monkeypatch):
+    fw = MGT.FW
+    kernel = MGT.Kernel()
+    systemd = tmp_path / "units"
+    systemd.mkdir()
+    monkeypatch.setattr(fw, "SYSTEMD", systemd)
+    units = {}
+    for filename in fw.persistence_paths({}):
+        unit = Path(filename)
+        unit.parent.mkdir(exist_ok=True)
+        unit.write_text(fw.DROPIN_MARKER + "[Unit]\n" if unit.suffix == ".conf" else "owned unit\n")
+        units[filename] = REMOTE.hashlib.sha256(unit.read_bytes()).hexdigest()
+    binding = MGT.container() | {"selector": "gotify_gotify"}
+    podman = MGT.local(1009, "podman-gotify")
+    baseline = MGT.policy(
+        endpoints=[{"port": 18000, "callers": ["gotify", "other"]}],
+        callers={"gotify": [binding, podman], "other": [MGT.local(), MGT.container()]},
+        principals={"gotify": {"future_account": "podman-gotify", "future_runtime": "podman", "inventory_hosts": "manager"}},
+        managed_services={"unrelated": {"ports": [18001], "access": {"pending": False}}},
+        persistence=units,
+    )
+    data = {
+        "phase": "rollback_binding",
+        "request": {
+            "host": "manager",
+            "address": "192.0.2.48",
+            "profile": "mgt",
+            "root": "/etc/skynet-mgt-firewall",
+            "action": "rollback_binding",
+            "service": "swarm-rollback-binding",
+        },
+        "rollback": {
+            "action": "retire",
+            "approval": "operator-retirement-receipt",
+            "bindings": {"gotify": {"selector": "gotify_gotify", "sha256": ENGINE.fingerprint(binding), "recovery": "paired-baseline"}},
+        },
+        "helper": "",
+        "units": {},
+    }
+    store = REMOTE.Store(fw, data["request"], data["helper"], data["units"])
+    store.policy_path = tmp_path / "policy.json"
+    monkeypatch.setattr(store, "trusted", lambda *args: True)
+    monkeypatch.setattr(REMOTE, "Store", lambda *args: store)
+    monkeypatch.setattr(fw.OWNED, "RUN", tmp_path / "run")
+    monkeypatch.setattr(fw.OWNED, "read_os_release", lambda: {"ID": "ubuntu", "VERSION_ID": "26.04"})
+    state = {"replicas": 0, "running": True, "pid_race": False}
+
+    def read_account(account):
+        return SimpleNamespace(pw_uid=1009 if account == "podman-gotify" else 2200, pw_dir=f"/var/lib/{account}")
+
+    cid = "a" * 64
+
+    def run(argv, payload=None):
+        if argv[:5] == ["docker", "--host", "unix:///var/run/docker.sock", "service", "inspect"]:
+            assert argv[-1] == "gotify_gotify"
+            return json.dumps({"name": "gotify_gotify", "mode": {"Replicated": {"Replicas": state["replicas"]}}, "version": 1})
+        if "label=com.docker.swarm.service.name=gotify_gotify" in argv:
+            return ""
+        if argv[0] == "runuser":
+            assert argv[2] == "podman-gotify"
+            container = {"id": cid, "name": "gotify", "running": state["running"], "pid": 80}
+            if "/usr/bin/python3" in argv:
+                return json.dumps({"ids": [cid], "container": container})
+            return json.dumps(container | {"pid": 81 if state["pid_race"] else 80})
+        if argv == ["cat", "/proc/80/stat"]:
+            return "80 (gotify) " + " ".join(["1"] * 20)
+        if argv == ["cat", "/proc/80/cgroup"]:
+            return "0::/user.slice/user-1009.slice/user@1009.service/libpod.scope\n"
+        if argv[0] == "systemctl" and argv[-1].startswith("skynet-mgt-"):
+            assert argv[1] in {"is-active", "is-enabled"}
+            return "active"
+        return kernel.run(argv, payload)
+
+    reconcile = fw.reconcile
+    audit_persistence = fw.audit_persistence
+    monkeypatch.setattr(fw, "reconcile", lambda *args, **kwargs: reconcile(*args, run=run, account_lookup=read_account, **kwargs))
+    monkeypatch.setattr(fw, "audit_persistence", lambda policy: audit_persistence(policy, run=run))
+    monkeypatch.setattr(fw.OWNED, "execute", run)
+    monkeypatch.setattr(REMOTE, "command", run)
+    monkeypatch.setattr(REMOTE.pwd, "getpwnam", read_account)
+    store.write(baseline)
+    fw.reconcile(baseline)
+    kernel.calls.clear()
+    return store, data, binding, podman, kernel, state
+
+
+def test_swarm_rollback_binding_withdrawal_and_explicit_reenrollment(retained_swarm_policy, monkeypatch):
+    store, data, old, podman, kernel, _ = retained_swarm_policy
+    current = store.read()
+    original_rules = deepcopy(kernel.state)
+    write = store.write
+
+    def interrupt_after_replacement(policy):
+        write(policy)
+        raise RuntimeError("interrupted after policy publication")
+
+    monkeypatch.setattr(store, "write", interrupt_after_replacement)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        REMOTE.run_lifecycle(ENGINE, MGT.FW, data)
+    retired = store.read()
+    receipt = retired.pop("retired_swarm_bindings")[old["selector"]]
+    assert receipt == {"service": "gotify", "binding": old, "approval": "operator-retirement-receipt", "recovery": "paired-baseline"}
+    assert retired == current | {"callers": current["callers"] | {"gotify": [podman]}}
+
+    # Another writer updated the union after the interrupted receipt commit.
+    installed = store.read()
+    installed["managed_services"]["unrelated"]["access"]["ports"] = [18002]
+    write(installed)
+    assert not REMOTE.run_lifecycle(ENGINE, MGT.FW, data)["changed"]
+    assert store.read() == installed
+    for service, stale in [("gotify", old), ("other", old | {"physdev_verified": False})]:
+        proposed = current | {"callers": {service: [stale]}}
+        with pytest.raises(ValueError, match="requires explicit re-enrollment"):
+            ENGINE.install_union(installed, proposed, "mgt")
+
+    monkeypatch.setattr(store, "write", write)
+    data["rollback"].update(action="reenroll", approval="operator-recovery-receipt")
+    assert REMOTE.run_lifecycle(ENGINE, MGT.FW, data)["changed"]
+    assert not REMOTE.run_lifecycle(ENGINE, MGT.FW, data)["changed"]
+    enrolled = store.read()
+    assert enrolled["callers"]["gotify"] == [podman, old]
+    record = enrolled.pop("retired_swarm_bindings")[old["selector"]]
+    assert record == receipt | {"reenrollment_approval": "operator-recovery-receipt"}
+    assert enrolled["managed_services"] == installed["managed_services"]
+    assert kernel.state == original_rules
+    assert not any("-restore" in argv[0] for argv, _ in kernel.calls)
+
+
+@pytest.mark.parametrize(
+    "failure, message",
+    [
+        ("legacy-active", "both firewall families unchanged"),
+        ("binding-changed", "differs from the approved"),
+        ("batch-mismatch", "differs from the approved"),
+        ("unverified", "restart_verified must be boolean true"),
+        ("replacement-unavailable", "both firewall families unchanged"),
+        ("replacement-race", "both firewall families unchanged"),
+        ("unfinished", "service operation is unfinished"),
+        ("ipv6-drift", "both firewall families unchanged"),
+    ],
+)
+def test_swarm_rollback_binding_change_fails_before_publication(retained_swarm_policy, failure, message):
+    store, data, _, _, kernel, state = retained_swarm_policy
+    before = store.read()
+    if failure == "legacy-active":
+        state["replicas"] = 1
+    elif failure == "binding-changed":
+        data["rollback"]["bindings"]["gotify"]["sha256"] = "0" * 64
+    elif failure == "batch-mismatch":
+        data["rollback"]["bindings"]["other"] = {"selector": "proxy_traefik", "sha256": "0" * 64, "recovery": "other-baseline"}
+    elif failure == "unverified":
+        before["callers"]["gotify"][0]["restart_verified"] = False
+    elif failure == "replacement-unavailable":
+        state["running"] = False
+    elif failure == "replacement-race":
+        state["pid_race"] = True
+    elif failure == "unfinished":
+        before["managed_services"]["unrelated"]["access"]["pending"] = True
+    else:
+        kernel.state[6]["filter"]["OUTPUT"].clear()
+    store.write(before)
+    original_rules = deepcopy(kernel.state)
+    with pytest.raises(ValueError, match=message):
+        REMOTE.run_lifecycle(ENGINE, MGT.FW, data)
+    assert store.read() == before and kernel.state == original_rules
+    assert not any("-restore" in argv[0] for argv, _ in kernel.calls)
 
 
 def test_current_container_replacement_reconciles_veth_and_rejects_old_identity(tmp_path, monkeypatch):

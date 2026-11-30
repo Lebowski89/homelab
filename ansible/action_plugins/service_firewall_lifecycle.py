@@ -63,15 +63,35 @@ except (OSError, ValueError, RuntimeError, KeyError, TypeError, remote.subproces
 
 
 class ActionModule(ActionBase):
-    _VALID_ARGS = frozenset({"plan", "phase", "inventory_host", "policy", "profile"})
+    _VALID_ARGS = frozenset({"plan", "phase", "inventory_host", "policy", "profile", "rollback", "inventory_address"})
     _supports_check_mode = True
 
     def run(self, tmp=None, task_vars=None):
         variables = task_vars or {}
         result = super().run(tmp, variables)
         args = self._task.args
-        if args.get("phase") == "install":
-            if "plan" in args or args.get("profile") not in {"mgt", "workers"} or not isinstance(args.get("policy"), dict):
+        phase = args.get("phase")
+        if phase == "rollback_binding":
+            if set(args) != {"phase", "inventory_host", "inventory_address", "rollback"} or not isinstance(args["rollback"], dict):
+                raise AnsibleActionFail("Swarm rollback binding changes require the controller identity and one explicit request")
+            host = args["inventory_host"]
+            plan = {
+                "managed": True,
+                "profile": {host: "mgt"},
+                "service": "swarm-rollback-binding",
+                "runtime": {},
+                "action": phase,
+                "endpoints": [],
+                "callers": {},
+                "inventory": {host: args["inventory_address"]},
+                "token": phase,
+            }
+        elif phase == "install":
+            if (
+                set(args) != {"phase", "profile", "policy", "inventory_host"}
+                or args.get("profile") not in {"mgt", "workers"}
+                or not isinstance(args.get("policy"), dict)
+            ):
                 raise AnsibleActionFail("Install requires one profile/policy, without a service plan")
             policy = args["policy"]
             host = args["inventory_host"]
@@ -89,9 +109,9 @@ class ActionModule(ActionBase):
             }
         else:
             if (
-                "policy" in args
+                {"policy", "rollback", "inventory_address"} & args.keys()
                 or "profile" in args
-                or args.get("phase")
+                or phase
                 not in {
                     "inspect",
                     "stage",
@@ -118,7 +138,6 @@ class ActionModule(ActionBase):
         if not plan["managed"] or self._task.check_mode:
             return dict(result, changed=False, skipped=True)
         host = self._task.args["inventory_host"]
-        phase = self._task.args["phase"]
         try:
             profile = "mgt" if phase in {"probe", "addresses"} else plan["profile"][host]
             unraid = False
@@ -184,7 +203,7 @@ class ActionModule(ActionBase):
             ):
                 raise ValueError("firewall interpreter must be an absolute executable path without systemd specifiers or quoting")
             units = {}
-            if profile == "mgt":
+            if profile == "mgt" and phase != "rollback_binding":
                 environment = Environment(undefined=StrictUndefined)
                 context = {
                     "mgt_firewall_root": request["root"],
@@ -217,6 +236,7 @@ class ActionModule(ActionBase):
                         "helper": helper,
                         "units": units,
                         "policy": args.get("policy"),
+                        "rollback": args.get("rollback"),
                     }
                 ),
                 "expand_argument_vars": False,
