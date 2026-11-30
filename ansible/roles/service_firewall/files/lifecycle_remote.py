@@ -424,7 +424,6 @@ class Store:
 
     def prepare(self, policy):
         self.changed_files = False
-        reconcile_reload = False
         if self.flash:
             self.flash_boundary()
         self.trusted(self.root if self.root.exists() else self.root.parent, directory=True)
@@ -476,10 +475,6 @@ class Store:
                     ):
                         atomic(path, body.removesuffix("\n") + QUIET_RECONCILE_SUFFIX, 0o644)
                         self.changed_files = True
-                    elif not self.changed_files and body.endswith(QUIET_RECONCILE_SUFFIX):
-                        reconcile_reload = (
-                            command(["systemctl", "show", path.name, "--property=NeedDaemonReload", "--value"]).strip() == "yes"
-                        )
                 continue
             require(not path.is_symlink(), "unowned persistence collision")
             parent = path.parent if path.parent.exists() else path.parent.parent
@@ -490,7 +485,6 @@ class Store:
         policy["persistence"] = {
             path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in self.helper.persistence_paths(policy)
         }
-        self.reload_needed = self.changed_files or reconcile_reload
 
     def write(self, policy):
         atomic(
@@ -500,12 +494,13 @@ class Store:
         )
 
     def apply(self, policy, request, phase):
-        if getattr(self, "reload_needed", False):
-            command(["systemctl", "daemon-reload"])
-            command(["systemctl", "enable", "skynet-mgt-firewall.service", "skynet-mgt-firewall-reconcile.timer"])
         if self.profile == "mgt":
+            # Installation may be retrying after the files were written but
+            # before systemd reloaded them or enabled the boot and timer units.
+            if request.get("action") == "install" or getattr(self, "changed_files", False):
+                command(["systemctl", "daemon-reload"])
+                command(["systemctl", "enable", "skynet-mgt-firewall.service", "skynet-mgt-firewall-reconcile.timer"])
             command(["systemctl", "start", "skynet-mgt-firewall-reconcile.timer"])
-        if self.profile == "mgt":
             result = self.helper.reconcile(policy, allow_pending=True)
             if phase != "stage":
                 require(

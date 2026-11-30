@@ -2206,7 +2206,8 @@ def test_persistence_audit_checks_only_owned_content_and_enabled_active_units(mo
     assert FW.audit_persistence(policy(), run)
 
 
-def test_managed_quiet_upgrade_replaces_only_the_previous_reconciler_and_refreshes_its_hash(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupted_at", ["daemon-reload", "enable"])
+def test_managed_quiet_upgrade_recovers_interrupted_install(tmp_path, monkeypatch, interrupted_at):
     import hashlib
 
     remote = load("ansible/roles/service_firewall/files/lifecycle_remote.py", "mgt_quiet_install")
@@ -2251,21 +2252,56 @@ def test_managed_quiet_upgrade_replaces_only_the_previous_reconciler_and_refresh
     Path(unit).write_text(previous)
     store.persistence_preflight(candidate)
     store.prepare(candidate)
-    assert store.reload_needed
+    assert store.changed_files
     assert {name: Path(name).read_text() for name in manifest} == {**manifest, unit: wanted}
     assert candidate["persistence"] == {**store.baseline["persistence"], unit: hashlib.sha256(wanted.encode()).hexdigest()}
     assert not FW.audit_persistence(candidate, lambda argv: "active")
-    # Recover a command already written while systemd and the manifest are stale.
+    commands = []
+    reconciled = []
+    expected = [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", "skynet-mgt-firewall.service", "skynet-mgt-firewall-reconcile.timer"],
+        ["systemctl", "start", "skynet-mgt-firewall-reconcile.timer"],
+    ]
+
+    def fail_systemctl(argv):
+        commands.append(argv)
+        if argv[1] == interrupted_at:
+            raise RuntimeError("interrupted systemd installation")
+
+    def reconcile(policy, *, allow_pending):
+        assert allow_pending
+        reconciled.append(policy)
+        return {"changed": False, "pending": []}
+
+    monkeypatch.setattr(remote, "command", fail_systemctl)
+    monkeypatch.setattr(FW, "reconcile", reconcile)
+    request = {"action": "install"}
+    with pytest.raises(RuntimeError, match="interrupted systemd installation"):
+        store.apply(candidate, request, "finish")
+    assert commands == expected[: (1 if interrupted_at == "daemon-reload" else 2)]
+    assert not reconciled
+
+    # Recover the quieter unit even when its manifest still describes the previous command.
     interrupted = deepcopy(store.baseline)
-    monkeypatch.setattr(remote, "command", lambda argv: "yes\n")
     store.persistence_preflight(interrupted)
     store.prepare(interrupted)
-    assert store.reload_needed and interrupted["persistence"] == candidate["persistence"]
+    assert not store.changed_files and interrupted["persistence"] == candidate["persistence"]
+
+    # A retry sees current managed files and manifest, with no new writes to trigger a reload.
     store.baseline = deepcopy(candidate)
-    monkeypatch.setattr(remote, "command", lambda argv: "no\n")
     store.persistence_preflight(candidate)
     store.prepare(candidate)
-    assert not store.reload_needed
+    assert not store.changed_files
+    commands.clear()
+    monkeypatch.setattr(remote, "command", commands.append)
+    assert not store.apply(candidate, request, "finish")["changed"]
+    assert commands == expected
+    assert reconciled == [candidate]
+
+    commands.clear()
+    store.apply(candidate, {"action": "deploy"}, "finish")
+    assert commands == expected[2:]
 
 
 @pytest.mark.integration
