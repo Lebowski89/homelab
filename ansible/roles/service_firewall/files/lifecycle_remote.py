@@ -432,8 +432,8 @@ class Store:
                 "# Managed by skynet mgt endpoints\n[Unit]\nRequires=skynet-mgt-firewall.service\nAfter=skynet-mgt-firewall.service\n"
             )
         # Preserve existing base units, including their endpoint ordering.
-        # The sole migration is ordering the owned boot guard after firewalld;
-        # persistence_preflight has verified its prior manifest hash first.
+        # Migrate only the supported boot ordering and the previous managed
+        # reconciler command. persistence_preflight checks ownership first.
         for filename, content in self.units.items():
             path = Path(filename)
             if path.exists():
@@ -449,6 +449,10 @@ class Store:
                     if "firewalld.service" not in dependencies:
                         require("[Unit]\n" in body, "owned boot guard lacks a supported Unit section; inspect before upgrading")
                         atomic(path, body.replace("[Unit]\n", "[Unit]\nAfter=firewalld.service\n", 1), 0o644)
+                        self.changed_files = True
+                elif path.name == "skynet-mgt-firewall-reconcile.service" and content.endswith(" --quiet-unchanged\n"):
+                    if path.read_text() == content.removesuffix(" --quiet-unchanged\n") + "\n":
+                        atomic(path, content, 0o644)
                         self.changed_files = True
                 continue
             require(not path.is_symlink(), "unowned persistence collision")

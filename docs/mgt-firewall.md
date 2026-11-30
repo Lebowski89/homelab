@@ -347,6 +347,13 @@ manager removes/reorders that guard itself, exposure can last until reconciliati
 The timer is bounded reconciliation, not an instantaneous lifecycle guarantee.
 Operator reboot/Docker/Podman replacement tests remain mandatory.
 
+The timer's service uses `--quiet-unchanged`. It omits the JSON summary after
+an unchanged successful apply with an empty pending list. Changes, unresolved
+callers, pending conditions and errors remain visible in the journal. Manual
+operations retain their normal output. The timer still performs both runtime
+identity observations, and PAM and systemd continue recording sessions and
+service activity.
+
 Owned drop-ins require the root guard for affected dedicated `user@UID.service`
 managers and rootful endpoint units, so failed boot application cannot expose
 those listeners. Native operator/SSH accounts receive no such dependency.
@@ -359,6 +366,8 @@ drop-ins are persisted. The JSON includes checksums of those persistence files;
 audit checks content, enabled boot/timer units and active timer. Stopping the
 boot guard does not remove rules. Installation reloads systemd and starts only
 its timer; it does not restart Docker/Podman or application units.
+Use the managed install operation to upgrade the reconciler service and refresh
+its manifest hash together.
 
 ## Acceptance, offline recovery and rollback
 

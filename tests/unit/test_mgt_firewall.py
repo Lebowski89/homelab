@@ -1895,7 +1895,7 @@ def test_both_families_validated_before_application_and_restart_jumps_repaired()
     assert apply(kernel, "check")["compliant"]
 
 
-def test_bundled_helper_runs_offline_and_audit_creates_no_locks(tmp_path, monkeypatch):
+def test_bundled_helper_runs_offline_and_audit_creates_no_locks(tmp_path, monkeypatch, capsys):
     source = PLAN.bundled_helper()
     compile(source, "bundle", "exec")
     bundled = {"__name__": "offline_policy", "__file__": str(tmp_path / "policy.py")}
@@ -1921,10 +1921,38 @@ def test_bundled_helper_runs_offline_and_audit_creates_no_locks(tmp_path, monkey
     monkeypatch.setattr(FW.sys, "argv", ["policy.py", "check", "--config", str(config)])
     monkeypatch.setattr(FW, "audit_persistence", lambda policy: [])
     FW.main()
+    assert json.loads(capsys.readouterr().out)["compliant"]
     assert not FW.OWNED.RUN.exists()
+
+    command = ["policy.py", "apply", "--config", str(config), "--allow-pending"]
+    monkeypatch.setattr(FW.sys, "argv", command)
+    FW.main()
+    assert not json.loads(capsys.readouterr().out)["changed"]
+
+    monkeypatch.setattr(FW.sys, "argv", [*command, "--quiet-unchanged"])
+    FW.main()
+    assert capsys.readouterr().out == ""
+    kernel.state[6]["filter"]["DOCKER-USER"].clear()
+    FW.main()
+    assert json.loads(capsys.readouterr().out)["changed"]
+
+    kernel.docker_active = False
+    FW.main()
+    assert json.loads(capsys.readouterr().out)["pending"]
+    FW.main()
+    pending = json.loads(capsys.readouterr().out)
+    assert pending["pending"] and not pending["changed"]
+
     config.unlink()
+    with pytest.raises(SystemExit) as error:
+        exec(source, {**bundled, "__name__": "__main__"})
+    assert error.value.code == 1
+    stdout, stderr = capsys.readouterr()
+    assert stdout == "" and "skynet-mgt-endpoints:" in stderr
+
     monkeypatch.setattr(FW.sys, "argv", ["policy.py", "remove"])
     FW.main()
+    assert json.loads(capsys.readouterr().out)["changed"]
     assert not any(chain.startswith("SKY-MGT-") for state in kernel.state.values() for table in state.values() for chain in table)
 
 
@@ -2176,6 +2204,59 @@ def test_persistence_audit_checks_only_owned_content_and_enabled_active_units(mo
     content[paths[0]] += b"unexpected change\n"
     assert FW.audit_persistence(candidate, run)
     assert FW.audit_persistence(policy(), run)
+
+
+def test_managed_quiet_upgrade_replaces_only_the_previous_reconciler_and_refreshes_its_hash(tmp_path, monkeypatch):
+    import hashlib
+
+    remote = load("ansible/roles/service_firewall/files/lifecycle_remote.py", "mgt_quiet_install")
+    systemd = tmp_path / "systemd"
+    monkeypatch.setattr(FW, "SYSTEMD", systemd)
+    manifest = {name: "owned unit\n" for name in FW.persistence_paths({})}
+    boot = str(systemd / "skynet-mgt-firewall.service")
+    manifest[boot] = "[Unit]\nAfter=firewalld.service\n"
+    manifest[str(systemd / "docker.service.d/45-skynet-mgt-firewall.conf")] = FW.DROPIN_MARKER + "[Unit]\n"
+    unit = str(systemd / "skynet-mgt-firewall-reconcile.service")
+    root = tmp_path / "firewall"
+    wanted = (
+        Environment(undefined=StrictUndefined)
+        .from_string((ROLE / "templates/mgt/skynet-mgt-firewall-reconcile.service.j2").read_text())
+        .render(mgt_firewall_root=str(root))
+        + "\n"
+    )
+    previous = wanted.removesuffix(" --quiet-unchanged\n") + "\n"
+    manifest[unit] = previous
+    for name, data in manifest.items():
+        path = Path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data)
+
+    helper = PLAN.bundled_helper()
+    root.mkdir()
+    (root / "policy.py").write_text(helper)
+    store = remote.Store(FW, {"profile": "mgt", "root": str(root)}, helper, {**manifest, unit: wanted})
+    monkeypatch.setattr(store, "trusted", lambda *args, **kwargs: True)
+    candidate = {
+        "endpoints": [],
+        "callers": {},
+        "persistence": {name: hashlib.sha256(data.encode()).hexdigest() for name, data in manifest.items()},
+    }
+    store.baseline = deepcopy(candidate)
+    with open(unit, "a") as stream:
+        stream.write("# unexpected change\n")
+    with pytest.raises(ValueError, match="persistence collision"):
+        store.persistence_preflight(candidate)
+    Path(unit).write_text(previous)
+    store.persistence_preflight(candidate)
+    store.prepare(candidate)
+    assert store.reload_needed
+    assert {name: Path(name).read_text() for name in manifest} == {**manifest, unit: wanted}
+    assert candidate["persistence"] == {**store.baseline["persistence"], unit: hashlib.sha256(wanted.encode()).hexdigest()}
+    assert not FW.audit_persistence(candidate, lambda argv: "active")
+    store.baseline = deepcopy(candidate)
+    store.persistence_preflight(candidate)
+    store.prepare(candidate)
+    assert not store.reload_needed
 
 
 @pytest.mark.integration
