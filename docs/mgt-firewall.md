@@ -170,7 +170,7 @@ boot/reconciliation and make audits fail. New callers can be denied until the
 next timer pass; old identities are withdrawn on that pass. Kernel identities
 are not a defense against privileged code that can alter networking/firewalls.
 
-### Withdraw accepted Swarm rollback bindings
+### Withdraw accepted Docker rollback bindings
 
 Use the `mgt_firewall_rollback_binding` operation after migration acceptance and
 explicit operator approval to withdraw a specific zero-replica Docker Swarm
@@ -192,6 +192,23 @@ service_firewall_rollback:
       recovery: "<reference to the retained paired backup and rollback recipe>"
 ```
 
+For Infisical, use the exact Compose project and service in place of the Swarm
+selector. The installed binding must record `removal_verified: true` and the
+same full Docker container ID. A stopped container still present in Docker
+does not qualify.
+
+```yaml
+  bindings:
+    infisical:
+      compose: {project: infisical, service: infisical}
+      container_id: "<recorded 64-character Docker container ID>"
+      sha256: "<SHA-256 of the exact reviewed installed binding>"
+      recovery: "<reference to the verified offline bootstrap and paired backups>"
+```
+
+Verify the [offline Infisical recovery prerequisites](cheat_sheets/workstation-setup.md#infisical-recovery-when-netbox-is-unavailable)
+before approving withdrawal.
+
 Derive each SHA-256 from the reviewed binding in the installed
 `/etc/skynet-mgt-firewall/policy.json` using UTF-8 JSON with sorted keys and
 separators `(",", ":")`, without a trailing newline. The binding fingerprint,
@@ -205,19 +222,23 @@ PLAYBOOK="$PWD/ansible/operations.yml" skynet raw --limit mgt --tags mgt_firewal
 
 The existing writer lock covers the policy read, validation and atomic
 publication. The operation checks for unfinished service work and repeats the
-existing zero-replica and rootless continuity checks. It requires the current
+existing zero-replica or Compose absence checks and the rootless continuity
+checks. Compose absence is checked by both full container ID and exact labels.
+The operation requires the current
 and proposed rules to match the installed IPv4 and IPv6 rules and verifies the
 existing persistence manifest. It writes only the policy document. The exact
 retired bindings and approval/recovery references in that document block stale
-administrative inputs from adding those selectors back. On interruption, retry
+administrative inputs from adding those selectors back. A retired Compose pair
+stays blocked even under another caller name or container ID. On interruption, retry
 with the same approved file. If either firewall family differs, inspect the
 reported drift before retrying.
 
 If Docker rollback is required, get separate approval and use the same operation
 with `action: reenroll`, a new approval reference and the exact fingerprint and
-recovery reference in the installed receipt. Do this while the old Swarm service
-is still at zero replicas and the accepted rootless replacement is still
-running. Re-enrollment restores the exact selector while it grants no packet
+recovery reference in the installed receipt. Reuse the full container ID for
+Compose. Do this while the Swarm service is still at zero replicas or the Compose
+container and pair are still absent, and the accepted rootless replacement is
+still running. Re-enrollment restores the exact selector while it grants no packet
 identity. Then follow the retained scoped application rollback procedure. A
 reverse transition with an already unavailable replacement requires a separately
 reviewed recovery plan. Never restore a whole old policy over the current union.

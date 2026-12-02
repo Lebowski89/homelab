@@ -27,6 +27,17 @@ All agents must:
 * Treat generated files according to their established generator workflow.
 * Report uncertainty when repository evidence is incomplete or conflicting.
 
+### CI monitoring and usage efficiency
+
+* Never continuously poll GitHub Actions or Forgejo CI workflows.
+* Check workflow status once after pushing changes.
+* If workflows are queued or running, conclude the turn and report the pending checks.
+* Do not repeatedly fetch workflow jobs, sleep and poll, or wait for remote CI completion.
+* Resume CI assessment only when explicitly requested by the operator.
+* Retrieve detailed job logs only for failed jobs.
+* Do not repeatedly poll CodeRabbit or other automated review services.
+* Preserve model usage for substantive implementation, investigation and review work.
+
 ## Implementation Agents
 
 Implementation agents include Codex and other agents that edit files or execute repository commands.

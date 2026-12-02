@@ -568,50 +568,86 @@ def install_union(current, proposed, profile):
             )
             result.setdefault("principals", {})[name] = deepcopy(principal)
         result["endpoints"].sort(key=endpoint_key)
-        validate_swarm_retirements(result)
+        validate_rollback_retirements(result)
     else:
         require(set(result["sources"]) == set(proposed["sources"]), "worker source changes require explicit source re-verification")
         result["ports"] = sorted(set(result["ports"]) | set(proposed["ports"]))
     return result
 
 
-def validate_swarm_retirements(policy):
-    """Bind a retirement to the selector, including attempts to add it under another caller."""
-    records = policy.get("retired_swarm_bindings", {})
-    require(isinstance(records, dict), "invalid Swarm rollback retirement records")
+SWARM_RECEIPTS = "retired_swarm_bindings"
+COMPOSE_RECEIPTS = "retired_compose_bindings"
+ROLLBACK_RECEIPT_FIELDS = (SWARM_RECEIPTS, COMPOSE_RECEIPTS)
+INFISICAL_COMPOSE = {"project": "infisical", "service": "infisical"}
+
+
+def docker_rollback_identity(binding):
+    if binding.get("runtime") != "docker":
+        return None
+    compose = binding.get("compose")
+    if isinstance(compose, dict) and set(compose) == {"project", "service"} and all(isinstance(v, str) for v in compose.values()):
+        return COMPOSE_RECEIPTS, f"{compose['project']}/{compose['service']}"
+    if "compose" not in binding and isinstance(selector := binding.get("selector"), str):
+        return SWARM_RECEIPTS, selector
+    return None
+
+
+def removed_compose_id(binding, service):
+    retirement = binding.get("retirement")
+    if (
+        service == "infisical"
+        and binding.get("compose") == INFISICAL_COMPOSE
+        and "selector" not in binding
+        and isinstance(retirement, dict)
+        and set(retirement) == {"removal_verified", "container_id"}
+        and retirement["removal_verified"] is True
+        and isinstance(container_id := retirement["container_id"], str)
+        and re.fullmatch(r"[a-f0-9]{64}", container_id)
+    ):
+        return container_id
+    return None
+
+
+def validate_rollback_retirements(policy):
+    """Bind receipts to Docker selectors even under another caller or container ID."""
+    records = {}
+    for field in ROLLBACK_RECEIPT_FIELDS:
+        entries = policy.get(field, {})
+        require(isinstance(entries, dict), "invalid Docker rollback retirement records")
+        for selector, record in entries.items():
+            require(
+                isinstance(record, dict)
+                and {"service", "binding", "approval", "recovery"} <= record.keys()
+                and not record.keys() - {"service", "binding", "approval", "recovery", "reenrollment_approval"}
+                and isinstance(record["binding"], dict),
+                "invalid Docker rollback retirement receipt",
+            )
+            binding = record["binding"]
+            require(
+                docker_rollback_identity(binding) == (field, selector)
+                and binding.get("kind") == "container"
+                and binding.get("phase") == "docker"
+                and (field == SWARM_RECEIPTS or removed_compose_id(binding, record["service"]) is not None),
+                "invalid retained Docker rollback binding",
+            )
+            records[field, selector] = record
     if not records:
         return
-    for selector, record in records.items():
-        require(
-            isinstance(record, dict)
-            and {"service", "binding", "approval", "recovery"} <= record.keys()
-            and not record.keys() - {"service", "binding", "approval", "recovery", "reenrollment_approval"}
-            and isinstance(record["binding"], dict),
-            "invalid Swarm rollback retirement receipt",
-        )
-        binding = record["binding"]
-        require(
-            binding.get("selector") == selector
-            and binding.get("kind") == "container"
-            and binding.get("runtime") == binding.get("phase") == "docker"
-            and "compose" not in binding,
-            "invalid retained Swarm rollback binding",
-        )
     for service, bindings in policy["callers"].items():
         for binding in bindings:
-            selector = binding.get("selector")
-            if binding.get("runtime") != "docker" or selector not in records:
+            identity = docker_rollback_identity(binding)
+            if identity not in records:
                 continue
-            record = records[selector]
+            record = records[identity]
             require(
                 record.get("reenrollment_approval") and record["service"] == service and record["binding"] == binding,
-                "retired Swarm rollback binding requires explicit re-enrollment: " + selector,
+                "retired Docker rollback binding requires explicit re-enrollment: " + identity[1],
             )
 
 
-def swarm_rollback_transact(store, operation, verify):
+def docker_rollback_transact(store, operation, verify):
     """Publish one policy whose exact withdrawals and receipts commit together."""
-    require(isinstance(operation, dict) and set(operation) == {"action", "approval", "bindings"}, "invalid Swarm rollback binding request")
+    require(isinstance(operation, dict) and set(operation) == {"action", "approval", "bindings"}, "invalid Docker rollback binding request")
     action, approval, bindings = operation["action"], operation["approval"], operation["bindings"]
 
     def reference(value):
@@ -619,25 +655,37 @@ def swarm_rollback_transact(store, operation, verify):
 
     require(
         action in ("retire", "reenroll") and reference(approval) and isinstance(bindings, dict) and bool(bindings),
-        "select retire or reenroll with an operator approval reference and exact Swarm bindings",
+        "select retire or reenroll with an operator approval reference and exact Docker bindings",
     )
+    identities = {}
     for service, item in bindings.items():
         require(
             isinstance(service, str)
             and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", service)
             and isinstance(item, dict)
-            and set(item) == {"selector", "sha256", "recovery"}
-            and isinstance(item["selector"], str)
-            and re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", item["selector"])
-            and isinstance(item["sha256"], str)
+            and isinstance(item.get("sha256"), str)
             and re.fullmatch(r"[a-f0-9]{64}", item["sha256"])
-            and reference(item["recovery"]),
-            "each request needs the exact Swarm selector, binding SHA-256 and recovery reference",
+            and reference(item.get("recovery")),
+            "each request needs the exact Docker identity, binding SHA-256 and recovery reference",
         )
-    require(len({item["selector"] for item in bindings.values()}) == len(bindings), "duplicate Swarm rollback selector")
+        if set(item) == {"selector", "sha256", "recovery"}:
+            selector = item["selector"]
+            require(isinstance(selector, str) and re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", selector), "invalid Swarm rollback selector")
+            identities[service] = (SWARM_RECEIPTS, selector)
+        else:
+            require(
+                set(item) == {"compose", "container_id", "sha256", "recovery"}
+                and service == "infisical"
+                and item["compose"] == INFISICAL_COMPOSE
+                and isinstance(item["container_id"], str)
+                and re.fullmatch(r"[a-f0-9]{64}", item["container_id"]),
+                "Compose rollback requires the exact infisical/infisical pair and recorded full container ID",
+            )
+            identities[service] = (COMPOSE_RECEIPTS, "infisical/infisical")
+    require(len(set(identities.values())) == len(bindings), "duplicate Docker rollback selector")
 
     with store.lock():
-        require(store.policy_path.is_file(), "Swarm rollback changes require an installed mgt firewall policy")
+        require(store.policy_path.is_file(), "Docker rollback changes require an installed mgt firewall policy")
         current = store.read()
         require(
             current["inventory_host"] == store.request["host"] and current["inventory_address"] == store.request["address"],
@@ -652,41 +700,45 @@ def swarm_rollback_transact(store, operation, verify):
             "a service operation is unfinished; retry after it is reconciled",
         )
         candidate = deepcopy(current)
-        records = candidate.setdefault("retired_swarm_bindings", {})
         proofs = {}
         for service, item in bindings.items():
-            selector = item["selector"]
+            field, selector = identities[service]
+            records = candidate.setdefault(field, {})
             require(
                 any(service in e["callers"] for e in current["endpoints"])
                 and not any(
                     v.get("runtime", {}).get("service") == service and v.get("removed")
                     for v in current.get("managed_services", {}).values()
                 ),
-                "Swarm rollback requires an active logical caller: " + service,
+                "Docker rollback requires an active logical caller: " + service,
             )
             record = records.get(selector)
             installed = candidate["callers"].get(service, [])
-            matching = [b for b in installed if b.get("runtime") == "docker" and b.get("selector") == selector]
+            matching = [b for b in installed if docker_rollback_identity(b) == (field, selector)]
             if matching:
-                require(len(matching) == 1, "ambiguous retained Swarm rollback binding: " + selector)
+                require(len(matching) == 1, "ambiguous retained Docker rollback binding: " + selector)
                 binding = matching[0]
             else:
-                require(record is not None, "missing retained Swarm rollback binding: " + selector)
+                require(record is not None, "missing retained Docker rollback binding: " + selector)
                 binding = record["binding"]
+            if field == COMPOSE_RECEIPTS:
+                require(
+                    removed_compose_id(binding, service) == item["container_id"],
+                    "Compose rollback requires the recorded full container ID and removal_verified: true",
+                )
             require(
                 binding.get("kind") == "container"
                 and binding.get("phase") == "docker"
                 and binding.get("runtime") == "docker"
-                and "compose" not in binding
                 and binding.get("verified") is True
                 and binding.get("restart_verified") is True
                 and fingerprint(binding) == item["sha256"],
-                "installed Swarm rollback binding differs from the approved, verified binding: " + selector,
+                "installed Docker rollback binding differs from the approved, verified binding: " + selector,
             )
             if record is not None:
                 require(
                     record["service"] == service and record["binding"] == binding and record["recovery"] == item["recovery"],
-                    "Swarm rollback request differs from the retained retirement receipt: " + selector,
+                    "Docker rollback request differs from the retained retirement receipt: " + selector,
                 )
             if action == "retire":
                 if matching:
@@ -703,7 +755,7 @@ def swarm_rollback_transact(store, operation, verify):
                 if matching:
                     require(record.get("reenrollment_approval") == approval, "re-enrollment approval differs from the receipt")
                 else:
-                    require("reenrollment_approval" not in record, "re-enrolled Swarm rollback binding is unexpectedly absent")
+                    require("reenrollment_approval" not in record, "re-enrolled Docker rollback binding is unexpectedly absent")
                     installed.append(binding)
                     record["reenrollment_approval"] = approval
             proofs[service] = binding
@@ -717,7 +769,7 @@ def swarm_rollback_transact(store, operation, verify):
             # writer leaves either the old or the new complete state on retry.
             store.write(candidate)
         installed = store.read()
-        require(installed == candidate, "installed Swarm rollback policy differs from the validated candidate")
+        require(installed == candidate, "installed Docker rollback policy differs from the validated candidate")
         store.audit(installed, unchanged=True)
         return {"changed": candidate != current, "families": [4, 6], "action": action, "services": sorted(bindings)}
 

@@ -8,7 +8,7 @@
       - service_firewall_rollback.approval is string and service_firewall_rollback.approval | trim | length > 0
       - service_firewall_rollback.bindings is mapping and service_firewall_rollback.bindings | length > 0
 
-- name: Service firewall | Mgt | Reconcile exact Swarm rollback bindings
+- name: Service firewall | Mgt | Reconcile exact Docker rollback bindings
   service_firewall_lifecycle:
     phase: rollback_binding
     rollback: "{{ service_firewall_rollback }}"

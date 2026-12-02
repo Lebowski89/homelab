@@ -309,6 +309,39 @@ Keep SSH host-key verification enabled.
 
 Fill in the host's numeric `local_ip`, absolute `container_host_appdata_root`,
 non-negative UID/GID, DNS `services_internal_zone` and TCP port (1–65535).
-These values are checked before the recovery role runs. Supply required
-bootstrap secrets separately as encrypted Vault inputs; workstation setup above
-needs none of them.
+Preserve the managed-host Python, accepted service images and the existing
+HAProxy/PostgreSQL, Valkey and Infisical endpoints. The role checks the installed
+firewall and runtime prerequisites. Supply `services_bootstrap_acl_ready: true`
+only after verifying the required protection and access paths.
+
+Keep the inventory and encrypted Infisical bootstrap inputs in
+`~/.config/homelab/infisical-recovery/` outside the checkout. The Vault inputs
+must include the original encryption and JWT keys, database login and Valkey
+password. Preserve SMTP settings when configured. Keep the Vault and become
+password files and the trusted SSH identity accessible independently of
+Infisical, NetBox, Authelia, Traefik and Vaultwarden. Retain the verified
+application filesystem archive, its paired PostgreSQL dump and their recovery
+receipts. Keep the exact backup locators in the private recovery records.
+
+After recovery is authorised and any required data restoration has been
+completed under its own procedure, run the existing bootstrap from the
+workstation checkout:
+
+```bash
+recovery_dir="$HOME/.config/homelab/infisical-recovery"
+ANSIBLE_CONFIG="$PWD/ansible/bootstrap.cfg" ansible-playbook \
+  -i "$recovery_dir/inventory.yml" ansible/bootstrap.yml \
+  --limit mgt --tags infisical_deploy \
+  --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass" \
+  --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
+  --extra-vars "@$recovery_dir/infisical.vault.yml"
+```
+
+Append `--list-hosts --list-tasks` to resolve the target and show the selected
+entry point offline. Listing does not run the role or validate the Vault
+values. If Traefik configuration is unavailable, append
+`--extra-vars '{"infisical_traefik_enable": false}'` to skip rendering the route
+during the approved recovery. Verify Infisical through the protected backend on
+port 8066 before relying on the proxy. The bootstrap deploys the service using
+the existing database and data paths. Database restoration is a separate,
+explicitly scoped operation.

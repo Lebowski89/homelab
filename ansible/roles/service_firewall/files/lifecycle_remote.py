@@ -305,7 +305,7 @@ class Store:
                 platform.rpm_firewall_preflight()
         self.helper.validate_policy(policy)
         if self.profile == "mgt":
-            policy_engine.validate_swarm_retirements(policy)
+            policy_engine.validate_rollback_retirements(policy)
         if self.profile == "workers" and self.request["action"] != "install":
             require(
                 set(policy["sources"]) <= set(self.request.get("source_addresses", [])),
@@ -343,7 +343,7 @@ class Store:
         if unchanged:
             require(
                 result["compliant"] and not result["pending"] and result["families"] == [4, 6],
-                "Swarm rollback change requires both firewall families unchanged with no pending callers",
+                "Docker rollback change requires both firewall families unchanged with no pending callers",
             )
         else:
             require(
@@ -719,19 +719,19 @@ def run_lifecycle(engine, helper, data):
         store.audit(current)
         return {"changed": False, "counters": counters(helper, request["profile"], {e["port"] for e in request["endpoints"]})}
     if phase == "rollback_binding":
-        require(store.profile == "mgt" and store.root == Path("/etc/skynet-mgt-firewall"), "Swarm rollback bindings are mgt-only")
+        require(store.profile == "mgt" and store.root == Path("/etc/skynet-mgt-firewall"), "Docker rollback bindings are mgt-only")
 
         def verify(policy, service, binding):
             command(["systemctl", "is-active", "docker.service"])
             require(
                 helper.retired_swarm_caller(policy, service, binding, helper.OWNED.execute, pwd.getpwnam),
-                "Swarm rollback binding lacks the verified rootless replacement: " + service,
+                "Docker rollback binding lacks the verified rootless replacement: " + service,
             )
 
-        return engine.swarm_rollback_transact(store, data["rollback"], verify)
+        return engine.docker_rollback_transact(store, data["rollback"], verify)
     if phase == "install":
         proposed = data["policy"]
-        require("retired_swarm_bindings" not in proposed, "retirement receipts cannot be supplied as installation inputs")
+        require(not set(engine.ROLLBACK_RECEIPT_FIELDS) & proposed.keys(), "retirement receipts cannot be supplied as installation inputs")
         store.validate(proposed)
         # Initial installation uses the explicitly supplied operator inputs;
         # ordinary service deployment never manufactures source confirmations.

@@ -360,7 +360,7 @@ def test_administrative_installs_preserve_unrelated_entries_and_reject_stale_ove
 
 
 @pytest.fixture
-def retained_swarm_policy(tmp_path, monkeypatch):
+def retained_docker_policy(tmp_path, monkeypatch, request):
     fw = MGT.FW
     kernel = MGT.Kernel()
     systemd = tmp_path / "units"
@@ -373,14 +373,32 @@ def retained_swarm_policy(tmp_path, monkeypatch):
         unit.write_text(fw.DROPIN_MARKER + "[Unit]\n" if unit.suffix == ".conf" else "owned unit\n")
         units[filename] = REMOTE.hashlib.sha256(unit.read_bytes()).hexdigest()
     binding = MGT.container() | {"selector": "gotify_gotify"}
-    podman = MGT.local(1009, "podman-gotify")
+    service = "infisical" if getattr(request, "param", "swarm") == "compose" else "gotify"
+    compose = service == "infisical"
+    retired_id = "b" * 64
+    if compose:
+        binding.pop("selector")
+        binding.update(compose={"project": service, "service": service}, retirement={"container_id": retired_id, "removal_verified": True})
+    selection = {"compose": binding["compose"], "container_id": retired_id} if compose else {"selector": binding["selector"]}
+    account = f"podman-{service}"
+    podman = MGT.local(1009, account)
     baseline = MGT.policy(
-        endpoints=[{"port": 18000, "callers": ["gotify", "other"]}],
-        callers={"gotify": [binding, podman], "other": [MGT.local(), MGT.container()]},
-        principals={"gotify": {"future_account": "podman-gotify", "future_runtime": "podman", "inventory_hosts": "manager"}},
+        endpoints=[{"port": 18000, "callers": [service, "other"]}],
+        callers={service: [binding, podman], "other": [MGT.local(), MGT.container()]},
+        principals={service: {"future_account": account, "future_runtime": "podman", "inventory_hosts": "manager"}},
         managed_services={"unrelated": {"ports": [18001], "access": {"pending": False}}},
         persistence=units,
     )
+    if compose:
+        baseline["lifecycle"] = True
+        baseline["retired_swarm_bindings"] = {
+            "retired_app": {
+                "service": "retired-app",
+                "binding": MGT.container() | {"selector": "retired_app"},
+                "approval": "prior-approval",
+                "recovery": "prior-recovery",
+            }
+        }
     data = {
         "phase": "rollback_binding",
         "request": {
@@ -394,7 +412,7 @@ def retained_swarm_policy(tmp_path, monkeypatch):
         "rollback": {
             "action": "retire",
             "approval": "operator-retirement-receipt",
-            "bindings": {"gotify": {"selector": "gotify_gotify", "sha256": ENGINE.fingerprint(binding), "recovery": "paired-baseline"}},
+            "bindings": {service: selection | {"sha256": ENGINE.fingerprint(binding), "recovery": "paired-baseline"}},
         },
         "helper": "",
         "units": {},
@@ -405,10 +423,10 @@ def retained_swarm_policy(tmp_path, monkeypatch):
     monkeypatch.setattr(REMOTE, "Store", lambda *args: store)
     monkeypatch.setattr(fw.OWNED, "RUN", tmp_path / "run")
     monkeypatch.setattr(fw.OWNED, "read_os_release", lambda: {"ID": "ubuntu", "VERSION_ID": "26.04"})
-    state = {"replicas": 0, "running": True, "pid_race": False}
+    state = {"replicas": 0, "running": True, "pid_race": False, "id_present": False, "labels_present": False, "queries": []}
 
-    def read_account(account):
-        return SimpleNamespace(pw_uid=1009 if account == "podman-gotify" else 2200, pw_dir=f"/var/lib/{account}")
+    def read_account(name):
+        return SimpleNamespace(pw_uid=1009 if name == account else 2200, pw_dir=f"/var/lib/{name}")
 
     cid = "a" * 64
 
@@ -418,9 +436,20 @@ def retained_swarm_policy(tmp_path, monkeypatch):
             return json.dumps({"name": "gotify_gotify", "mode": {"Replicated": {"Replicas": state["replicas"]}}, "version": 1})
         if "label=com.docker.swarm.service.name=gotify_gotify" in argv:
             return ""
+        if f"id={retired_id}" in argv:
+            assert compose and "-a" in argv and "--no-trunc" in argv
+            state["queries"].append("id")
+            return retired_id if state["id_present"] else ""
+        if "label=com.docker.compose.project=infisical" in argv:
+            assert compose and "label=com.docker.compose.service=infisical" in argv
+            if "-a" in argv:
+                assert "--no-trunc" in argv
+                state["queries"].append("labels")
+                return "c" * 64 if state["labels_present"] else ""
+            return ""
         if argv[0] == "runuser":
-            assert argv[2] == "podman-gotify"
-            container = {"id": cid, "name": "gotify", "running": state["running"], "pid": 80}
+            assert argv[2] == account
+            container = {"id": cid, "name": service, "running": state["running"], "pid": 80}
             if "/usr/bin/python3" in argv:
                 return json.dumps({"ids": [cid], "container": container})
             return json.dumps(container | {"pid": 81 if state["pid_race"] else 80})
@@ -446,8 +475,13 @@ def retained_swarm_policy(tmp_path, monkeypatch):
     return store, data, binding, podman, kernel, state
 
 
-def test_swarm_rollback_binding_withdrawal_and_explicit_reenrollment(retained_swarm_policy, monkeypatch):
-    store, data, old, podman, kernel, _ = retained_swarm_policy
+@pytest.mark.parametrize("retained_docker_policy", ["swarm", "compose"], indirect=True)
+def test_docker_rollback_binding_withdrawal_and_explicit_reenrollment(retained_docker_policy, monkeypatch):
+    store, data, old, podman, kernel, state = retained_docker_policy
+    service = next(iter(data["rollback"]["bindings"]))
+    field, selector = (
+        ("retired_compose_bindings", "infisical/infisical") if service == "infisical" else ("retired_swarm_bindings", old["selector"])
+    )
     current = store.read()
     original_rules = deepcopy(kernel.state)
     write = store.write
@@ -460,9 +494,11 @@ def test_swarm_rollback_binding_withdrawal_and_explicit_reenrollment(retained_sw
     with pytest.raises(RuntimeError, match="interrupted"):
         REMOTE.run_lifecycle(ENGINE, MGT.FW, data)
     retired = store.read()
-    receipt = retired.pop("retired_swarm_bindings")[old["selector"]]
-    assert receipt == {"service": "gotify", "binding": old, "approval": "operator-retirement-receipt", "recovery": "paired-baseline"}
-    assert retired == current | {"callers": current["callers"] | {"gotify": [podman]}}
+    receipt = retired.pop(field)[selector]
+    assert receipt == {"service": service, "binding": old, "approval": "operator-retirement-receipt", "recovery": "paired-baseline"}
+    assert retired == current | {"callers": current["callers"] | {service: [podman]}}
+    if service == "infisical":
+        assert state["queries"][-4:] == ["labels", "id", "labels", "id"]
 
     # Another writer updated the union after the interrupted receipt commit.
     installed = store.read()
@@ -470,20 +506,29 @@ def test_swarm_rollback_binding_withdrawal_and_explicit_reenrollment(retained_sw
     write(installed)
     assert not REMOTE.run_lifecycle(ENGINE, MGT.FW, data)["changed"]
     assert store.read() == installed
-    for service, stale in [("gotify", old), ("other", old | {"physdev_verified": False})]:
-        proposed = current | {"callers": {service: [stale]}}
+    stale = old | {"physdev_verified": False}
+    if service == "infisical":
+        stale = old | {"retirement": old["retirement"] | {"container_id": "c" * 64}}
+    for alias, binding in [(service, old), (service, stale), ("other", stale)]:
+        proposed = current | {"callers": {alias: [binding]}}
         with pytest.raises(ValueError, match="requires explicit re-enrollment"):
             ENGINE.install_union(installed, proposed, "mgt")
+    if service == "infisical":
+        auto = {"kind": "service", "runtime": "docker", "phase": "docker", "compose": old["compose"]}
+        with pytest.raises(ValueError, match="requires explicit re-enrollment"):
+            store.validate(installed | {"callers": installed["callers"] | {"other": [auto]}})
 
     monkeypatch.setattr(store, "write", write)
     data["rollback"].update(action="reenroll", approval="operator-recovery-receipt")
     assert REMOTE.run_lifecycle(ENGINE, MGT.FW, data)["changed"]
     assert not REMOTE.run_lifecycle(ENGINE, MGT.FW, data)["changed"]
     enrolled = store.read()
-    assert enrolled["callers"]["gotify"] == [podman, old]
-    record = enrolled.pop("retired_swarm_bindings")[old["selector"]]
+    assert enrolled["callers"][service] == [podman, old]
+    record = enrolled.pop(field)[selector]
     assert record == receipt | {"reenrollment_approval": "operator-recovery-receipt"}
     assert enrolled["managed_services"] == installed["managed_services"]
+    if service == "infisical":
+        assert enrolled["retired_swarm_bindings"] == current["retired_swarm_bindings"]
     assert kernel.state == original_rules
     assert not any("-restore" in argv[0] for argv, _ in kernel.calls)
 
@@ -501,8 +546,8 @@ def test_swarm_rollback_binding_withdrawal_and_explicit_reenrollment(retained_sw
         ("ipv6-drift", "both firewall families unchanged"),
     ],
 )
-def test_swarm_rollback_binding_change_fails_before_publication(retained_swarm_policy, failure, message):
-    store, data, _, _, kernel, state = retained_swarm_policy
+def test_swarm_rollback_binding_change_fails_before_publication(retained_docker_policy, failure, message):
+    store, data, _, _, kernel, state = retained_docker_policy
     before = store.read()
     if failure == "legacy-active":
         state["replicas"] = 1
@@ -520,6 +565,38 @@ def test_swarm_rollback_binding_change_fails_before_publication(retained_swarm_p
         before["managed_services"]["unrelated"]["access"]["pending"] = True
     else:
         kernel.state[6]["filter"]["OUTPUT"].clear()
+    store.write(before)
+    original_rules = deepcopy(kernel.state)
+    with pytest.raises(ValueError, match=message):
+        REMOTE.run_lifecycle(ENGINE, MGT.FW, data)
+    assert store.read() == before and kernel.state == original_rules
+    assert not any("-restore" in argv[0] for argv, _ in kernel.calls)
+
+
+@pytest.mark.parametrize("retained_docker_policy", ["compose"], indirect=True)
+@pytest.mark.parametrize(
+    "failure,message",
+    [
+        ("wrong-project", "requires the exact infisical/infisical pair"),
+        ("short-id", "requires the exact infisical/infisical pair"),
+        ("wrong-id", "requires the recorded full container ID"),
+        ("unconfirmed-removal", "requires the recorded full container ID"),
+        ("id-present", "both firewall families unchanged"),
+        ("labels-present", "both firewall families unchanged"),
+    ],
+)
+def test_compose_retirement_rejects_changed_or_present_binding(retained_docker_policy, failure, message):
+    store, data, _, _, kernel, state = retained_docker_policy
+    entry = data["rollback"]["bindings"]["infisical"]
+    before = store.read()
+    if failure == "wrong-project":
+        entry["compose"] = {"project": "other", "service": "infisical"}
+    elif failure in {"short-id", "wrong-id"}:
+        entry["container_id"] = "c" * (12 if failure == "short-id" else 64)
+    elif failure == "unconfirmed-removal":
+        before["callers"]["infisical"][0]["retirement"].pop("removal_verified")
+    else:
+        state["id_present" if failure == "id-present" else "labels_present"] = True
     store.write(before)
     original_rules = deepcopy(kernel.state)
     with pytest.raises(ValueError, match=message):
