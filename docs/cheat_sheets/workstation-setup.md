@@ -339,7 +339,9 @@ ANSIBLE_CONFIG="$PWD/ansible/bootstrap.cfg" ansible-playbook \
 
 Append `--list-hosts --list-tasks` to resolve the target and show the selected
 entry point offline. Listing does not run the role or validate the Vault
-values. After an approved recovery, verify Infisical directly on its protected
-backend port 8066 before relying on the Traefik route. The bootstrap deploys the
-service using the existing database and data paths. Database restoration is a
-separate, explicitly scoped operation.
+values. If Traefik configuration is unavailable, append
+`--extra-vars '{"infisical_traefik_enable": false}'` to skip rendering the route
+during the approved recovery. Verify Infisical through the protected backend on
+port 8066 before relying on the proxy. The bootstrap deploys the service using
+the existing database and data paths. Database restoration is a separate,
+explicitly scoped operation.
