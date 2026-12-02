@@ -73,7 +73,7 @@ class ActionModule(ActionBase):
         phase = args.get("phase")
         if phase == "rollback_binding":
             if set(args) != {"phase", "inventory_host", "inventory_address", "rollback"} or not isinstance(args["rollback"], dict):
-                raise AnsibleActionFail("Swarm rollback binding changes require the controller identity and one explicit request")
+                raise AnsibleActionFail("Docker rollback binding changes require the controller identity and one explicit request")
             host = args["inventory_host"]
             plan = {
                 "managed": True,
