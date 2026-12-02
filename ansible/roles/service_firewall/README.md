@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/01 |
+| Readme update        | 2026/12/02 |
 
 
 
@@ -166,7 +166,7 @@ those public names remain supported by saved rollback playbooks. |
 | Name | Module | Has Conditions |
 | ---- | ------ | -------------- |
 | Service firewall ¦ Mgt ¦ Require an explicit rollback binding request | ansible.builtin.assert | False |
-| Service firewall ¦ Mgt ¦ Reconcile exact Swarm rollback bindings | service_firewall_lifecycle | False |
+| Service firewall ¦ Mgt ¦ Reconcile exact Docker rollback bindings | service_firewall_lifecycle | False |
 
 #### File: tasks/operations/mgt.yml
 
