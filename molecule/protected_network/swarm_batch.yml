@@ -1,0 +1,114 @@
+---
+
+- name: Require the disposable current-run guest
+  ansible.builtin.import_playbook: ../shared/guard.yml
+
+- name: Deploy and recover three protected Swarm stacks through the catalogue
+  hosts: molecule_guests
+  become: true
+  gather_facts: false
+  vars:
+    molecule_vm_playbook: '{{ playbook_dir }}/../../ansible/playbook.yml'
+    molecule_vm_fixture_file: '{{ playbook_dir }}/../shared/fixtures/protected-batch.yml'
+    molecule_vm_tags: molecule_swarm_batch,deploy
+    molecule_vm_batch_prefix: 'molecule-{{ molecule_vm_run_id[:12] }}-batch'
+  tasks:
+    - name: VM tests | Label this disposable Swarm node for the production placement check
+      community.docker.docker_node:
+        hostname: '{{ ansible_facts.hostname }}'
+        labels: '{{ docker_swarm_node_labels }}'
+        labels_state: merge
+
+    - name: VM tests | Set up all three protected applications
+      ansible.builtin.include_tasks: ../shared/run.tasks.yml
+
+    - name: VM tests | Retain the original transaction records for comparison
+      ansible.builtin.slurp:
+        src: /etc/skynet-mgt-firewall/policy.json
+      register: molecule_vm_batch_baseline
+
+    - name: VM tests | Record the running tasks of the outer stacks
+      ansible.builtin.command:
+        argv: [docker, service, ps, --no-trunc, --filter, desired-state=running, --format, '{{ "{{.ID}}" }}',
+               '{{ molecule_vm_batch_prefix }}-{{ molecule_vm_batch_stack }}_{{ molecule_vm_batch_prefix }}-{{ molecule_vm_batch_stack }}']
+      loop: ['01', '03']
+      loop_control:
+        loop_var: molecule_vm_batch_stack
+      register: molecule_vm_batch_before
+      changed_when: false
+      failed_when: molecule_vm_batch_before.rc != 0 or molecule_vm_batch_before.stdout_lines | length != 1
+
+    - name: VM tests | Interrupt the middle application while deploying the same group
+      block:
+        - name: VM tests | Deploy the group with the middle application refusing connections
+          ansible.builtin.include_tasks: ../shared/run.tasks.yml
+          vars:
+            molecule_vm_overrides:
+              molecule_vm_fail_middle: true
+
+        - name: VM tests | Reject a successful deployment with a missing middle listener
+          ansible.builtin.fail:
+            msg: The middle stack unexpectedly passed protected deployment.
+      rescue:
+        - name: VM tests | Require the real catalogue invocation to fail
+          ansible.builtin.assert:
+            that: molecule_vm_nested.rc | default(0) != 0
+
+    - name: VM tests | Read the installed scoped transaction records after failure
+      ansible.builtin.slurp:
+        src: /etc/skynet-mgt-firewall/policy.json
+      register: molecule_vm_batch_policy
+
+    - name: VM tests | Require completion, scoped containment and cancellation respectively
+      vars:
+        molecule_vm_batch_records: '{{ (molecule_vm_batch_policy.content | b64decode | from_json).managed_services }}'
+        molecule_vm_batch_first: '{{ molecule_vm_batch_records.batch_01_first }}'
+        molecule_vm_batch_middle: '{{ molecule_vm_batch_records.batch_02_middle }}'
+        molecule_vm_batch_last: '{{ molecule_vm_batch_records.batch_03_last }}'
+        molecule_vm_batch_first_baseline: >-
+          {{ (molecule_vm_batch_baseline.content | b64decode | from_json).managed_services.batch_01_first }}
+      ansible.builtin.assert:
+        that:
+          - not molecule_vm_batch_first.pending and not (molecule_vm_batch_first.failed | default(false))
+          - molecule_vm_batch_first.token != molecule_vm_batch_first_baseline.token
+          - not molecule_vm_batch_middle.pending and molecule_vm_batch_middle.failed
+          - not molecule_vm_batch_middle.containment_failed
+          - not molecule_vm_batch_last.pending and molecule_vm_batch_last.failed_stage
+
+    - name: VM tests | Prove the completed and unstarted operations preserved their writers
+      vars:
+        molecule_vm_batch_name: '{{ molecule_vm_batch_prefix }}-{{ molecule_vm_batch_stack.molecule_vm_batch_stack }}'
+      ansible.builtin.command:
+        argv: [docker, service, ps, --no-trunc, --filter, desired-state=running, --format, '{{ "{{.ID}}" }}',
+               '{{ molecule_vm_batch_name }}_{{ molecule_vm_batch_name }}']
+      loop: '{{ molecule_vm_batch_before.results }}'
+      loop_control:
+        loop_var: molecule_vm_batch_stack
+        label: '{{ molecule_vm_batch_stack.molecule_vm_batch_stack }}'
+      register: molecule_vm_batch_after
+      changed_when: false
+      failed_when: molecule_vm_batch_after.rc != 0 or molecule_vm_batch_after.stdout != molecule_vm_batch_stack.stdout
+
+    - name: VM tests | Retry the group using the ordinary production entry point
+      ansible.builtin.include_tasks: ../shared/run.tasks.yml
+
+    - name: VM tests | Require all three protected applications to serve the run identity to the allowed caller
+      ansible.builtin.command:
+        argv: [docker, exec, 'molecule-{{ molecule_vm_run_id[:12] }}-allow', wget, -T, '3', -qO-,
+               'http://{{ local_ip }}:{{ molecule_vm_batch_port }}/']
+      loop: [18083, 18084, 18085]
+      loop_control:
+        loop_var: molecule_vm_batch_port
+      register: molecule_vm_batch_http
+      changed_when: false
+      failed_when: molecule_vm_batch_http.rc != 0 or molecule_vm_batch_http.stdout != molecule_vm_run_id
+
+    - name: VM tests | Audit the live protection after the ordinary retry
+      ansible.builtin.command:
+        argv: [python3, /etc/skynet-mgt-firewall/policy.py, check]
+      changed_when: false
+
+    - name: VM tests | Remove the batch applications before leaving the manager profile
+      ansible.builtin.include_tasks: ../shared/run.tasks.yml
+      vars:
+        molecule_vm_tags: molecule_swarm_batch,remove
