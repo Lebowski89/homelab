@@ -74,6 +74,7 @@
   when:
     - service_firewall_adapter_plan.managed | default(false)
     - service_firewall_lifecycle_phase in ['finish', 'remove', 'abort', 'cancel']
+    - service_firewall_lifecycle_phase != 'cancel' or service_firewall_transaction is succeeded
   ansible.builtin.include_tasks:
     file: access.yml
     apply:

@@ -219,6 +219,8 @@ def transact(store, request, phase, token, runtime):
         if phase == "cancel":
             saved = current.get("managed_services", {}).get(request["service"], {})
             require(saved.get("token") == token, "cannot cancel another operation's reservation")
+            if saved.get("containment_failed") or saved.get("manager_containment_failed"):
+                raise ReservationConflict("cannot cancel while containment remains unproved; use scoped recovery")
             if not saved.get("pending"):
                 return {"changed": False, "families": [4, 6], "protection_retained": True}
             saved.update(pending=False, failed=True, failed_stage=True)
@@ -252,7 +254,7 @@ def transact(store, request, phase, token, runtime):
             phase != "stage" or not saved.get("manager_containment_failed"),
             "manager containment remains unproved; use scoped remove/recovery before redeployment",
         )
-        if phase == "stage" and saved.get("pending") and saved.get("containment_failed"):
+        if phase == "stage" and saved.get("containment_failed"):
             require(
                 saved.get("declaration") == fingerprint({k: v for k, v in request.items() if k not in {"action", "source_addresses"}}),
                 "failed containment declaration changed; use scoped remove/recovery before redeployment",

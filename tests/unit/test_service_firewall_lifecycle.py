@@ -342,6 +342,34 @@ def test_failed_start_retains_protection_and_releases_only_a_stopped_writer(tmp_
     ENGINE.transact(store, desired, "finish", "new-attempt", lambda _: None)
 
 
+@pytest.mark.parametrize("legacy_pending", [True, False])
+def test_cancellation_cannot_bypass_runtime_absence_after_failed_containment(tmp_path, monkeypatch, legacy_pending):
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    desired = request()
+    ENGINE.transact(store, desired, "stage", "original", lambda _: None)
+
+    def writer_present(phase):
+        if phase == "absent":
+            raise RuntimeError("writer still running")
+
+    with pytest.raises(RuntimeError, match="writer still running"):
+        ENGINE.transact(store, desired, "abort", "original", writer_present)
+    store.current["managed_services"]["utility"]["pending"] = legacy_pending
+    original = deepcopy(store.current)
+    with pytest.raises(ValueError, match="another operation"):
+        ENGINE.transact(store, desired, "cancel", "foreign", pytest.fail)
+    with pytest.raises(ValueError, match="cannot cancel while containment remains unproved"):
+        ENGINE.transact(store, desired, "cancel", "original", pytest.fail)
+    with pytest.raises(RuntimeError, match="writer still running"):
+        ENGINE.transact(store, desired, "stage", "retry", writer_present)
+    assert store.current == original
+
+    observed = []
+    ENGINE.transact(store, desired, "stage", "retry", observed.append)
+    assert observed == ["dependencies", "absent"]
+    assert store.current["managed_services"]["utility"]["token"] == "retry"
+
+
 def test_administrative_installs_preserve_unrelated_entries_and_reject_stale_overwrites(tmp_path, monkeypatch):
     store = Store(tmp_path / "policy.json", monkeypatch)
     first = request()
@@ -2129,6 +2157,9 @@ def test_inconclusive_abort_reestablishes_reservation_even_after_a_premature_fin
         ENGINE.transact(store, desired | {"containment_verified": False}, "abort", "operation", lambda _: None)
     saved = store.current["managed_services"]["utility"]
     assert saved["pending"] and saved["manager_containment_failed"]
+    with pytest.raises(ValueError, match="cannot cancel while containment remains unproved"):
+        ENGINE.transact(store, desired, "cancel", "operation", pytest.fail)
+    assert store.current["managed_services"]["utility"]["pending"]
     # Old buggy records could have pending=false despite a failed manager proof.
     saved["pending"] = False
     store.write(store.current)
