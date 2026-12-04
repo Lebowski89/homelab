@@ -713,8 +713,45 @@ def test_runtime_image_check_accepts_only_equivalent_docker_hub_references(runti
     if accepted:
         REMOTE.runtime_check(record, "healthy", run)
     else:
-        with pytest.raises(ValueError, match="image differs"):
+        with pytest.raises(ValueError, match="image differs") as error:
             REMOTE.runtime_check(record, "healthy", run)
+        if runtime == "docker":
+            assert not isinstance(error.value, REMOTE.RuntimeImageMismatch)
+
+
+@pytest.mark.parametrize("failure", [None, "wrong-reference", "wrong-store-digest", "tag-only"])
+def test_podman_pinned_image_requires_the_digest_on_the_running_image_id(failure):
+    repo = "registry.invalid:5000/team/demo"
+    digest = "sha256:" + "b" * 64
+    different = "sha256:" + "c" * 64
+    tagless = f"{repo}@{digest}"
+    record = identity("image-probe") | {"image": f"{repo}:1.37.5@{digest}"}
+    record["binding"]["mode"] = "rootful"
+    image_id = "d" * 64
+    container_id = "a" * 64
+    metadata = {"id": image_id, "repo_digests": [f"{repo}@{different}", tagless]}
+    observed = {"id": container_id, "running": True, "pid": 321, "image": tagless, "image_id": image_id, "state": {}, "ports": {}}
+    if failure == "wrong-reference":
+        observed["image"] = f"{repo}@{different}"
+    elif failure == "wrong-store-digest":
+        metadata["repo_digests"].remove(tagless)
+    elif failure == "tag-only":
+        observed["image"] = f"{repo}:1.37.5"
+
+    def run(argv):
+        if "ps" in argv:
+            return container_id
+        if "image" in argv:
+            assert argv[-1] == image_id
+            return json.dumps(metadata)
+        assert argv[-1] == container_id and '"image_id"' in argv[-2]
+        return json.dumps(observed)
+
+    if failure:
+        with pytest.raises(REMOTE.RuntimeImageMismatch, match="image differs"):
+            REMOTE.runtime_check(record, "healthy", run)
+    else:
+        assert REMOTE.runtime_check(record, "healthy", run)["image_id"] == image_id
 
 
 def test_qualified_probe_rejects_namespace_or_pid_replacement(monkeypatch):

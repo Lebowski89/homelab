@@ -289,6 +289,21 @@ files or saved metadata; unowned or unmarked files are never silently deleted.
 - `remove` uses the last successfully persisted execution owner even when the declaration now requests another mode. It stops that service first, then stops and removes only a network whose persisted metadata proves role ownership. It removes exact generated Quadlets, environment files, and host-backed Traefik routing, but preserves application data, Podman secrets, images, the dedicated rootless account, its linger configuration, home, and user storage. Externally owned and unproven legacy networks are retained.
 - `drift` inspects the current container image reference and reports a changed task when it differs from the declared exact image reference. It is reference drift, not registry digest drift.
 
+For protected Podman services, the firewall's final runtime check accepts the
+tagless form Podman records for a tag-and-digest pin. It still requires the
+declared repository and digest in the running container's immutable image
+metadata. An image mismatch fails immediately rather than waiting for health.
+
+If Netavark reports that Aardvark DNS is in a different network namespace,
+compare the account-owned DNS PID and its namespace with the account's active
+rootless network namespace. Confirm the error with a DNS lookup on the actual
+service network. If the mismatch remains, quiesce the affected user service and
+verify that **all** containers for its dedicated account are stopped before
+following [Netavark's recovery instructions](https://github.com/containers/netavark/blob/main/src/dns/aardvark.rs).
+Verify the exact PID, account, and runtime path before touching the Aardvark
+state. Leave persistent container storage and network definitions in place.
+Recreate the service and check application readiness after a successful DNS probe.
+
 Generated rootful `.container` files use
 `[Install] WantedBy=multi-user.target`; rootless files use
 `WantedBy=default.target`. Quadlet generators connect them to the appropriate

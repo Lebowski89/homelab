@@ -15,7 +15,7 @@
       loop_control:
         loop_var: service_firewall_access_host
       register: service_firewall_access_result
-      until: service_firewall_access_result is succeeded
+      until: service_firewall_access_result is succeeded or not (service_firewall_access_result.runtime_retryable | default(true))
       retries: "{{ 30 if service_firewall_access_phase in ['access_finish', 'access_remove'] else 0 }}"
       delay: 2
   rescue:

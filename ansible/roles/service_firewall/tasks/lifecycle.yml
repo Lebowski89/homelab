@@ -64,9 +64,9 @@
   loop_control:
     loop_var: service_firewall_host
   register: service_firewall_transaction
-  until: service_firewall_transaction is succeeded
+  until: service_firewall_transaction is succeeded or not (service_firewall_transaction.runtime_retryable | default(true))
   # Stage conflicts and pre-mutation audit failures need inspection. Finish
-  # and remove still poll for asynchronous runtime readiness or withdrawal.
+  # and remove poll only while runtime readiness or withdrawal can change.
   retries: "{{ 30 if service_firewall_lifecycle_phase in ['finish', 'remove'] else 0 }}"
   delay: 2
 
