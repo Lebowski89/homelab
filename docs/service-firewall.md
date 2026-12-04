@@ -159,9 +159,20 @@ secrets are applied only after interruption. Failures in the first phase retain
 the old writer; failures during configuration application or deployment retain
 data and protection for an ordinary retry. Recreate completes each prepared stack
 through the existing deploy/verify helper before preparing the next service;
-deploy/update keep their batch path. Check mode previews declarations and
+deploy/update keep their batch path. If batch preparation or deployment fails,
+only the matching reservations for stacks that never began deployment are
+cancelled. The failed stack keeps its existing containment and recovery rules.
+Stage reservation conflicts fail immediately and name the affected service.
+Check mode previews declarations and
 explicitly defers live
 ownership, protection, storage and database readiness checks.
+
+Owned counter reads hold the firewall writer lock through the rules audit and
+sampling. On Unraid, Docker can move an owned jump down in a parent chain.
+If every owned rule and jump is still present and only jump order differs,
+the counter read allows one reconciler cycle to restore the order. The repair
+moves the jumps without resetting the owned allow counters. Missing jumps,
+rule changes and unresolved ownership still fail the audit immediately.
 
 Remove checks declared runtime dependencies, reserves only installed ownership, verifies the selected runtime has stopped and its listeners/NAT publications are absent,
 then removes only its endpoints and unreferenced automatically added bindings. Authorised ACL callers are not treated as shared-state dependencies. Active same-host dependents must be retired explicitly first; configured dependents on other hosts require an explicit retirement before removal. Missing installed protection fails with a repair instruction before runtime removal; removal never creates missing policy infrastructure.

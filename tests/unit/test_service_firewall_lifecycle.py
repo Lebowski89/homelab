@@ -342,6 +342,34 @@ def test_failed_start_retains_protection_and_releases_only_a_stopped_writer(tmp_
     ENGINE.transact(store, desired, "finish", "new-attempt", lambda _: None)
 
 
+@pytest.mark.parametrize("legacy_pending", [True, False])
+def test_cancellation_cannot_bypass_runtime_absence_after_failed_containment(tmp_path, monkeypatch, legacy_pending):
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    desired = request()
+    ENGINE.transact(store, desired, "stage", "original", lambda _: None)
+
+    def writer_present(phase):
+        if phase == "absent":
+            raise RuntimeError("writer still running")
+
+    with pytest.raises(RuntimeError, match="writer still running"):
+        ENGINE.transact(store, desired, "abort", "original", writer_present)
+    store.current["managed_services"]["utility"]["pending"] = legacy_pending
+    original = deepcopy(store.current)
+    with pytest.raises(ValueError, match="another operation"):
+        ENGINE.transact(store, desired, "cancel", "foreign", pytest.fail)
+    with pytest.raises(ValueError, match="cannot cancel while containment remains unproved"):
+        ENGINE.transact(store, desired, "cancel", "original", pytest.fail)
+    with pytest.raises(RuntimeError, match="writer still running"):
+        ENGINE.transact(store, desired, "stage", "retry", writer_present)
+    assert store.current == original
+
+    observed = []
+    ENGINE.transact(store, desired, "stage", "retry", observed.append)
+    assert observed == ["dependencies", "absent"]
+    assert store.current["managed_services"]["utility"]["token"] == "retry"
+
+
 def test_administrative_installs_preserve_unrelated_entries_and_reject_stale_overwrites(tmp_path, monkeypatch):
     store = Store(tmp_path / "policy.json", monkeypatch)
     first = request()
@@ -1805,6 +1833,9 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
     desired["runtime"]["binding"] = {"kind": "service", "runtime": "docker", "phase": "docker", "selector": "utility_utility"}
     desired["runtime"]["swarm_mode"] = mode
     ENGINE.transact(store, desired, "stage", "failed-operation", lambda _: None)
+    later = request("later", 18011)
+    if mode != "replicated":
+        ENGINE.transact(store, later, "stage", "later-operation", lambda _: None)
     (tmp_path / "kernel.json").write_text(json.dumps(store.kernel.state))
     (tmp_path / "writer").touch()
     plan = {
@@ -1820,9 +1851,10 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
     }
     # Execute the production deploy/rescue block, replacing only the failing
     # application deployment boundary. No file/stack/runtime socket is reachable.
+    stack_tasks = yaml.safe_load((ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/stack.yml").read_text())
     task = next(
         entry
-        for entry in walk_tasks(yaml.safe_load((ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/stack.yml").read_text()))
+        for entry in walk_tasks(stack_tasks)
         if any(
             child.get("ansible.builtin.include_tasks", {}).get("file", "").endswith("/contain.yml")
             for child in walk_tasks(entry.get("rescue", []))
@@ -1834,8 +1866,10 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
     tasks = tmp_path / "roles/docker_services/tasks/sub_tasks"
     (tasks / "deploy").mkdir(parents=True)
     shutil.copy(ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/all.yml", tasks / "deploy/all.yml")
+    shutil.copy(ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/cancel_prepared.yml", tasks / "deploy/cancel_prepared.yml")
     shutil.copy(ROOT / "ansible/roles/docker_services/tasks/sub_tasks/contain.yml", tasks / "contain.yml")
-    (tasks / "deploy/stack.yml").write_text(yaml.safe_dump([task]))
+    handoff = next(entry for entry in stack_tasks if "docker_services_unstarted_stacks" in entry.get("ansible.builtin.set_fact", {}))
+    (tasks / "deploy/stack.yml").write_text(yaml.safe_dump([handoff, task]))
 
     playbook = tmp_path / "rescue.yml"
     variables = {
@@ -1849,6 +1883,9 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
         "docker_services_primary_manager": "manager",
         "docker_services_compose_stacks": {"utility": {"type": "swarm", "firewall_plans": {"utility": plan}}},
     }
+    if mode != "replicated":
+        later_plan = (plan | later) | {"profile": plan["profile"], "token": "later-operation"}
+        variables["docker_services_compose_stacks"]["later"] = {"type": "swarm", "firewall_plans": {"later": later_plan}}
     selected_tasks = [
         {"ansible.builtin.set_fact": {"docker_services_compose_stacks": "{{ docker_services_compose_stacks }}"}},
         {
@@ -1869,7 +1906,8 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
                     "vars": variables,
                     "tasks": selected_tasks,
                 }
-            ]
+            ],
+            sort_keys=False,
         )
     )
     config = tmp_path / "ansible.cfg"
@@ -1904,10 +1942,15 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
 
     result = execute()
     assert result.returncode != 0 and "NONPRODUCTION deployment failure" in result.stdout, result.stdout + result.stderr
-    saved = json.loads(store.path.read_text())["managed_services"]["utility"]
+    policy = json.loads(store.path.read_text())
+    saved = policy["managed_services"]["utility"]
     assert saved["pending"] is bool(stop_fails), result.stdout + result.stderr
     assert (tmp_path / "writer").exists() is (stop_fails is True)
     expected = ["contain-quiesce"] + ([] if stop_fails else ["contain-observe", "contain-verify"]) + ["abort"]
+    if mode != "replicated":
+        expected.append("cancel")
+        assert not policy["managed_services"]["later"]["pending"]
+        assert later["endpoints"][0] in policy["endpoints"]
     assert (tmp_path / "events").read_text().splitlines() == expected
     if stop_fails:
         assert saved["containment_failed"] and "Containment is inconclusive" in result.stdout
@@ -1925,7 +1968,8 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
                         "vars": variables,
                         "tasks": selected_tasks,
                     }
-                ]
+                ],
+                sort_keys=False,
             )
         )
         retry = execute()
@@ -2063,6 +2107,12 @@ def test_permission_withdrawal_retains_identity_other_grants_and_retry_ownership
 def test_cancel_releases_only_its_token_without_testing_or_stopping_providers(tmp_path, monkeypatch):
     store = Store(tmp_path / "policy.json", monkeypatch)
     client = provider_request(store)
+    ENGINE.access_transact(store, client, "access_stage", "completed", lambda _: None)
+    ENGINE.access_transact(store, client, "access_finish", "completed", lambda _: None)
+    finished, events = deepcopy(store.current), list(store.events)
+    assert not ENGINE.access_transact(store, client, "access_cancel", "completed", pytest.fail)["changed"]
+    assert store.current == finished and store.events == events
+
     ENGINE.access_transact(store, client, "access_stage", "owner", lambda _: None)
     current = deepcopy(store.current)
     with pytest.raises(ValueError, match="no longer belongs"):
@@ -2150,6 +2200,9 @@ def test_inconclusive_abort_reestablishes_reservation_even_after_a_premature_fin
         ENGINE.transact(store, desired | {"containment_verified": False}, "abort", "operation", lambda _: None)
     saved = store.current["managed_services"]["utility"]
     assert saved["pending"] and saved["manager_containment_failed"]
+    with pytest.raises(ValueError, match="cannot cancel while containment remains unproved"):
+        ENGINE.transact(store, desired, "cancel", "operation", pytest.fail)
+    assert store.current["managed_services"]["utility"]["pending"]
     # Old buggy records could have pending=false despite a failed manager proof.
     saved["pending"] = False
     store.write(store.current)

@@ -57,6 +57,8 @@ except remote.RuntimeImageMismatch as error:
     print(json.dumps({'failed': True, 'changed': False, 'runtime_retryable': False, 'msg': str(error)}))
 except remote.ProbeError as error:
     print(json.dumps({'failed': True, 'changed': False, 'probe_retryable': error.retryable, 'msg': str(error)}))
+except (engine.ReservationConflict, remote.PolicyAuditError) as error:
+    print(json.dumps({'failed': True, 'changed': False, 'firewall_failure': str(error), 'msg': str(error)}))
 except (OSError, ValueError, RuntimeError, KeyError, TypeError, remote.subprocess.SubprocessError) as error:
     print('Service firewall: ' + str(error), file=sys.stderr)
     sys.exit(1)
@@ -250,7 +252,10 @@ class ActionModule(ActionBase):
                 raise ValueError(message[-1][:600] if message else "remote firewall transaction failed")
             payload = json.loads(observed["stdout"])
             if payload.get("failed"):
-                payload["msg"] = f"{host} {phase}: {payload['msg']}. Protection and the selected reservation are retained."
+                context = f"{plan['service']} on {host}, phase {phase}"
+                if "firewall_failure" in payload:
+                    payload["firewall_failure"] = f"{context}: {payload['firewall_failure']}"
+                payload["msg"] = f"{context}: {payload['msg']}. Protection and the selected reservation are retained."
             return dict(result, **payload)
         except (ValueError, KeyError, TypeError, OSError) as error:
             # A failed result participates in the task's bounded retry loop.
@@ -259,5 +264,5 @@ class ActionModule(ActionBase):
                 result,
                 changed=False,
                 failed=True,
-                msg=f"{host} {phase}: {error}. Protection is retained; inspect the selected service operation before retrying.",
+                msg=f"{plan['service']} on {host}, phase {phase}: {error}. Protection is retained; inspect the selected service operation before retrying.",
             )
