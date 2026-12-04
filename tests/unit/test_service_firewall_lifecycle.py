@@ -685,8 +685,10 @@ def test_runtime_image_check_accepts_only_equivalent_docker_hub_references(runti
     if accepted:
         REMOTE.runtime_check(record, "healthy", run)
     else:
-        with pytest.raises(ValueError, match="image differs"):
+        with pytest.raises(ValueError, match="image differs") as error:
             REMOTE.runtime_check(record, "healthy", run)
+        if runtime == "docker":
+            assert not isinstance(error.value, REMOTE.RuntimeImageMismatch)
 
 
 @pytest.mark.parametrize("failure", [None, "wrong-reference", "wrong-store-digest", "tag-only"])

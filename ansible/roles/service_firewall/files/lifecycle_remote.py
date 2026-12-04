@@ -158,8 +158,11 @@ def runtime_check(record, expected, run=command):
         declared_image, observed_image = docker_image_reference(declared_image), docker_image_reference(observed_image)
     if pinned_podman:
         verify_podman_digest(base, declared_image, observed, run)
-    elif observed_image != declared_image and not observed_image.startswith(declared_image + "@"):
-        raise RuntimeImageMismatch("runtime image differs from canonical declaration")
+    else:
+        require(
+            observed_image == declared_image or observed_image.startswith(declared_image + "@"),
+            "runtime image differs from canonical declaration",
+        )
     health = observed.get("state", {}).get("Health") or {}
     require(isinstance(health, dict) and (bool(health) or not record.get("health_required")), "declared container health check is absent")
     require(health.get("Status", health.get("status", "healthy")) == "healthy", "container has not become healthy")
