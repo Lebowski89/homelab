@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/10 |
+| Readme update        | 2026/12/04 |
 
 
 
@@ -314,7 +314,15 @@ The existing stack helper owns deployment, verification and containment. |
 | Name | Module | Has Conditions | Tags |
 | ---- | ------ | -------------- | -----|
 | Deploy ¦ Load saved stack configurations | ansible.builtin.set_fact | False |  |
+| Deploy ¦ Process and clean up the prepared batch | block | False |  |
+| Deploy ¦ Record stacks that have not started | ansible.builtin.set_fact | False |  |
 | Deploy ¦ Deploy each saved stack | ansible.builtin.include_tasks | True |  |
+
+#### File: tasks/sub_tasks/deploy/cancel_prepared.yml
+
+| Name | Module | Has Conditions | Tags |
+| ---- | ------ | -------------- | -----|
+| Docker services ¦ Cancel reservations for stacks that never started deployment | ansible.builtin.include_role | False |  |
 
 #### File: tasks/sub_tasks/deploy/stack.yml
 
@@ -322,6 +330,7 @@ The existing stack helper owns deployment, verification and containment. |
 | ---- | ------ | -------------- |
 | Deploy stack ¦ Validate stack settings | ansible.builtin.assert | False |
 | Deploy stack ¦ Choose deploy host | ansible.builtin.set_fact | False |
+| Deploy stack ¦ Hand the selected stack to its own recovery block | ansible.builtin.set_fact | True |
 | Deploy stack ¦ Prepare the protected stack configuration | block | False |
 | Deploy stack ¦ Ensure stack directory exists | ansible.builtin.file | False |
 | Deploy stack ¦ Render stack file | ansible.builtin.template | False |
