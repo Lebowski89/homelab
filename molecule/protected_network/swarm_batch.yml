@@ -19,8 +19,12 @@
         labels: '{{ docker_swarm_node_labels }}'
         labels_state: merge
 
-    - name: VM tests | Set up all three protected applications
+    # Start only the two writers that must survive. An old middle task could
+    # otherwise answer the probe while Swarm is still replacing it.
+    - name: VM tests | Start the outer protected applications
       ansible.builtin.include_tasks: ../shared/run.tasks.yml
+      vars:
+        molecule_vm_tags: molecule_swarm_batch_outer,deploy
 
     - name: VM tests | Retain the original transaction records for comparison
       ansible.builtin.slurp:

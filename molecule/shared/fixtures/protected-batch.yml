@@ -17,7 +17,6 @@ svcfiles:
     <<: &molecule_batch_service
       enabled: true
       runtime: docker
-      tags: [molecule_swarm_batch]
       image: *molecule_batch_image
       user: '1000:1000'
       named_networks:
@@ -33,6 +32,7 @@ svcfiles:
         type: swarm
         hosts: [subject]
     name: 'molecule-{{ molecule_vm_run_id[:12] }}-batch-01'
+    tags: &molecule_batch_outer_tags [molecule_swarm_batch, molecule_swarm_batch_outer]
     command: &molecule_batch_command
       - /bin/sh
       - -ec
@@ -52,6 +52,7 @@ svcfiles:
   batch_02_middle:
     <<: *molecule_batch_service
     name: 'molecule-{{ molecule_vm_run_id[:12] }}-batch-02'
+    tags: [molecule_swarm_batch]
     command:
       - /bin/sh
       - -ec
@@ -67,6 +68,7 @@ svcfiles:
   batch_03_last:
     <<: *molecule_batch_service
     name: 'molecule-{{ molecule_vm_run_id[:12] }}-batch-03'
+    tags: *molecule_batch_outer_tags
     command: *molecule_batch_command
     ports:
       http:
