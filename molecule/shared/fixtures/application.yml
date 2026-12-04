@@ -56,11 +56,10 @@ svcfiles:
         id -u | grep -qx 1000;
         {% if molecule_vm_runtime == 'rootless' %}
         fqdn='provider-{{ molecule_vm_run_id[:12] }}.test.invalid';
-        dns='{{ local_ip }}';
         for attempt in $(seq 20); do
-        address="$(timeout 2 nslookup -type=A "$fqdn" "$dns" |
+        address="$(timeout 2 nslookup -type=A "$fqdn" |
         awk '$1 == "Name:" { answer = 1 } answer && $1 == "Address:" { print $2 }')";
-        if [ "$address" = "$dns" ] &&
+        if [ "$address" = '{{ local_ip }}' ] &&
         response="$(wget -T 2 -qO- "http://$address:18082/")" &&
         [ "$response" = '{{ molecule_vm_run_id }}' ]; then break; fi;
         [ "$attempt" != 20 ] || { echo 'Protected DNS or provider HTTP unavailable' >&2; exit 1; };

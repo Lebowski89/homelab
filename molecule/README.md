@@ -31,9 +31,10 @@ It deliberately withholds the middle listener, verifies scoped containment and
 reservation cleanup, checks that the outer tasks were preserved, and retries
 through the ordinary catalogue. The rootless `application_lifecycle` case uses a
 tag-and-digest-pinned client. Its HTTP listener starts only after the container
-resolves the run-owned provider through a dedicated DNS responder and retrieves
-the expected response over the provider's protected publication. The guest's
-normal resolver remains unchanged.
+resolves the run-owned provider through the bridge's normal Aardvark resolver
+and retrieves the expected response over the provider's protected publication.
+A Quadlet network drop-in directs Aardvark to the dedicated test responder.
+The guest's normal resolver remains unchanged.
 
 ## Controller and allocation
 

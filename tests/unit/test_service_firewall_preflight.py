@@ -66,7 +66,8 @@ def test_real_swarm_environment_preview_uses_current_service_context(tmp_path, s
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "failure", ["lookup", "environment", "resolution", "partial", "cleanup", "adapter-init", "check-mode", "postgres-context"]
+    "failure",
+    ["lookup", "environment", "resolution", "partial", "cleanup", "adapter-init", "check-mode", "postgres-context", "materialization"],
 )
 def test_real_dispatch_cancels_preflight_and_transfers_adapter_cleanup(tmp_path, failure):
     plugins, roles = tmp_path / "actions", tmp_path / "roles"
@@ -99,6 +100,32 @@ def test_real_dispatch_cancels_preflight_and_transfers_adapter_cleanup(tmp_path,
     }
     store = F.Store(tmp_path / "policy.json", SimpleNamespace(setattr=lambda obj, name, value: setattr(obj, name, value)))
     F.provider_request(store, "utility")
+    earlier_plans = {}
+    if failure == "materialization":
+        for name, port in [("unstarted", 18010), ("completed", 18011), ("contained-pending", 18012)]:
+            request = F.request(name, port)
+            F.ENGINE.transact(store, request, "stage", name, lambda _: None)
+            if name == "completed":
+                F.ENGINE.transact(store, request, "finish", name, lambda _: None)
+            elif name == "contained-pending":
+                with pytest.raises(ValueError, match="containment was not proved"):
+                    F.ENGINE.transact(store, request | {"containment_verified": False}, "abort", name, pytest.fail)
+            earlier_plans[name] = {
+                "firewall_plans": {
+                    name: request
+                    | {
+                        "managed": True,
+                        "profile": {"manager": "mgt"},
+                        "hosts": ["manager"],
+                        "inventory": {"manager": "192.0.2.48"},
+                        "token": name,
+                    }
+                }
+            }
+        before = json.loads(store.path.read_text())
+        cancel_tasks = tmp_path / "roles/docker_services/tasks/sub_tasks/deploy"
+        cancel_tasks.mkdir(parents=True)
+        (cancel_tasks / "cancel_prepared.yml").symlink_to(ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/cancel_prepared.yml")
     (tmp_path / "kernel.json").write_text(json.dumps(store.kernel.state))
     (tmp_path / "writer").write_text("NONPRODUCTION existing healthy writer")
     catalog = {
@@ -146,6 +173,8 @@ from ansible.plugins.action import ActionBase
 class ActionModule(ActionBase):
     def run(self, tmp=None, task_vars=None):
         cfg = json.loads((Path(task_vars['fixture_root']) / 'catalog.json').read_text())['utility']
+        if task_vars['fixture_mode'] == 'materialization':
+            return {'changed': False, 'failed': True, 'msg': 'NONPRODUCTION materialization failure'}
         if (Path(task_vars['fixture_root']) / 'mode').read_text() == 'environment':
             cfg['environment']['VALUE'] = {'value_from': {'infisical': 'undeclared'}}
         return {'changed': False, 'ansible_facts': {'service_catalog_host_materialized': [
@@ -205,6 +234,8 @@ class ActionModule(f.ACTION.ActionModule):
                 store.validate(store.current)
                 store.audit(store.current)
                 result = {'changed': False, 'families': [4, 6]}
+            elif phase == 'cancel':
+                result = f.ENGINE.transact(store, request, phase, data['token'], f.pytest.fail)
             else:
                 result = f.ENGINE.access_transact(store, request, phase, data['token'], lambda _: None)
             if phase == 'access_stage':
@@ -280,6 +311,8 @@ class LookupModule(LookupBase):
         "service_catalog_action": "deploy",
         "service_catalog_dispatch_entry": {"name": "utility", "runtime": "podman", "dispatch_host": "manager"},
     }
+    if failure == "materialization":
+        variables["docker_services_primary_manager"] = "manager"
     playbook.write_text(
         yaml.safe_dump(
             [
@@ -291,13 +324,23 @@ class LookupModule(LookupBase):
                     "become": False,
                     "vars": variables,
                     "tasks": [
+                        *(
+                            [
+                                {
+                                    "ansible.builtin.set_fact": {"docker_services_compose_stacks": earlier_plans},
+                                    "tags": ["deploy"],
+                                }
+                            ]
+                            if failure == "materialization"
+                            else []
+                        ),
                         {
                             "ansible.builtin.include_tasks": {
                                 "file": str(ROOT / "ansible/tasks/service_catalog_dispatch.yml"),
                                 "apply": {"tags": ["deploy"]},
                             },
                             "tags": ["deploy"],
-                        }
+                        },
                     ],
                 }
             ]
@@ -329,6 +372,13 @@ class LookupModule(LookupBase):
         assert not (tmp_path / "events").exists()
         return
     assert result.returncode != 0, output
+    if failure == "materialization":
+        assert "NONPRODUCTION materialization failure" in output
+        assert "Materialize selected entry on dispatch host for utility" in " ".join(output.split())
+        policy = json.loads(store.path.read_text())
+        before["managed_services"]["unstarted"].update(pending=False, failed=True, failed_stage=True)
+        assert policy == before
+        return
     if failure == "postgres-context":
         assert "requires the existing root-owned" in output
         assert not (tmp_path / "lookup-called").exists()

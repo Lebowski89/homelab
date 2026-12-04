@@ -44,3 +44,24 @@
   ansible.builtin.include_tasks: ../shared/run.tasks.yml
   vars:
     molecule_vm_tags: molecule_provider,deploy
+
+- name: VM tests | Resolve the rootless writer account prepared by provider deployment
+  ansible.builtin.include_tasks: ../shared/app-execution.tasks.yml
+
+- name: VM tests | Create a private drop-in directory for the writer's Quadlet network
+  ansible.builtin.file:
+    path: '{{ molecule_vm_runtime_env.HOME }}/.config/containers/systemd/molecule.network.d'
+    state: directory
+    owner: '{{ molecule_vm_runtime_user }}'
+    group: '{{ molecule_vm_runtime_user }}'
+    mode: '0700'
+
+- name: VM tests | Forward the writer network's DNS through Aardvark
+  ansible.builtin.copy:
+    dest: '{{ molecule_vm_runtime_env.HOME }}/.config/containers/systemd/molecule.network.d/20-molecule-dns.conf'
+    content: |
+      [Network]
+      DNS={{ local_ip }}
+    owner: '{{ molecule_vm_runtime_user }}'
+    group: '{{ molecule_vm_runtime_user }}'
+    mode: '0600'

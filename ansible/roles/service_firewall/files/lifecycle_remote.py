@@ -8,17 +8,30 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import shlex
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 # Injected by the controller from the same bundled policy transaction module.
 policy_engine = None
 MGT_RECONCILE_UNIT = "skynet-mgt-firewall-reconcile.service"
 QUIET_RECONCILE_SUFFIX = " --quiet-unchanged\n"
+
+
+class PolicyAuditError(ValueError):
+    """The installed rules or caller identities do not match the owned policy."""
+
+    def __init__(self, jump_order_drift=False):
+        self.jump_order_drift = jump_order_drift
+        super().__init__(
+            "current installed firewall/caller audit failed; repair before changing a service"
+            + (" (owned worker jump displaced; watcher has not restored it)" if jump_order_drift else "")
+        )
 
 
 def require(condition, message):
@@ -88,6 +101,43 @@ def docker_image_reference(image):
     return name + separator + digest
 
 
+class RuntimeImageMismatch(ValueError):
+    """An observed image cannot prove the declared identity by waiting for health."""
+
+
+def podman_digest_reference(image):
+    name, _, digest = image.partition("@")
+    parent, slash, leaf = name.rpartition("/")
+    return f"{parent}{slash}{leaf.split(':', 1)[0]}@{digest}"
+
+
+def verify_podman_digest(base, declared, observed, run):
+    reference = podman_digest_reference(declared)
+    image_id = observed.get("image_id")
+    if (
+        not re.fullmatch(r"[^@]+@sha256:[0-9a-f]{64}", reference)
+        or not isinstance(observed["image"], str)
+        or podman_digest_reference(observed["image"]) != reference
+        or not isinstance(image_id, str)
+        or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", image_id)
+    ):
+        raise RuntimeImageMismatch("runtime image differs from canonical declaration (Podman repository, digest or image ID)")
+
+    image_id = image_id.removeprefix("sha256:")
+    projection = '{"id":{{json .ID}},"repo_digests":{{json .RepoDigests}}}'
+    metadata = json.loads(run(base + ["image", "inspect", "--format", projection, image_id]))
+    if (
+        not isinstance(metadata, dict)
+        or not isinstance(metadata.get("id"), str)
+        or metadata["id"].removeprefix("sha256:") != image_id
+        or not isinstance(metadata.get("repo_digests"), list)
+        or reference not in metadata["repo_digests"]
+    ):
+        raise RuntimeImageMismatch(
+            "runtime image differs from canonical declaration (Podman image metadata does not prove the pinned digest)"
+        )
+
+
 def runtime_check(record, expected, run=command):
     """Inspect exact local runtime identities; tolerate starting health only boundedly."""
     base, selectors = runtime_command(record)
@@ -102,6 +152,9 @@ def runtime_check(record, expected, run=command):
         '{"id":{{json .ID}},"running":{{json .State.Running}},"pid":{{json .State.Pid}},'
         '"image":{{json .Config.Image}},"state":{{json .State}},"ports":{{json .HostConfig.PortBindings}}}'
     )
+    pinned_podman = expected != "baseline" and record["binding"]["runtime"] == "podman" and "@" in record["image"]
+    if pinned_podman:
+        template = template[:-1] + ',"image_id":{{json .Image}}}'
     # Docker's inspect template uses Id; Podman's documented template uses ID.
     if record["binding"]["runtime"] == "docker":
         template = template.replace(".ID", ".Id")
@@ -115,10 +168,13 @@ def runtime_check(record, expected, run=command):
     declared_image, observed_image = record["image"], observed["image"]
     if record["binding"]["runtime"] == "docker":
         declared_image, observed_image = docker_image_reference(declared_image), docker_image_reference(observed_image)
-    require(
-        observed_image == declared_image or observed_image.startswith(declared_image + "@"),
-        "runtime image differs from canonical declaration",
-    )
+    if pinned_podman:
+        verify_podman_digest(base, declared_image, observed, run)
+    else:
+        require(
+            observed_image == declared_image or observed_image.startswith(declared_image + "@"),
+            "runtime image differs from canonical declaration",
+        )
     health = observed.get("state", {}).get("Health") or {}
     require(isinstance(health, dict) and (bool(health) or not record.get("health_required")), "declared container health check is absent")
     require(health.get("Status", health.get("status", "healthy")) == "healthy", "container has not become healthy")
@@ -132,8 +188,9 @@ def runtime_check(record, expected, run=command):
     )
     require(actual_ports == required_ports, "running publications differ from the declared endpoint")
     again = json.loads(run(base + ["container", "inspect", "--format", template, ids[0]]))
+    stable_fields = ["id", "pid", "running", "image", "ports"] + (["image_id"] if pinned_podman else [])
     require(
-        all(again[k] == observed[k] for k in ["id", "pid", "running", "image", "ports"]),
+        all(again[k] == observed[k] for k in stable_fields),
         "runtime changed during health/publication inspection",
     )
     return observed
@@ -345,11 +402,8 @@ class Store:
                 result["compliant"] and not result["pending"] and result["families"] == [4, 6],
                 "Docker rollback change requires both firewall families unchanged with no pending callers",
             )
-        else:
-            require(
-                (recovering or result.get("rules_compliant", result["compliant"])) and pending_ok,
-                "current installed firewall/caller audit failed; repair before changing a service",
-            )
+        elif not ((recovering or result.get("rules_compliant", result["compliant"])) and pending_ok):
+            raise PolicyAuditError(jump_order_drift=self.flash and pending_ok and result.get("owned_jump_order_drift", False))
         if self.profile == "mgt":
             require(not self.helper.audit_persistence(policy), "installed firewall persistence audit failed")
             if not recovering:
@@ -562,6 +616,24 @@ def counters(helper, profile, ports):
     return totals
 
 
+def audited_counters(store, ports):
+    # Docker can insert a new jump before ours without taking the writer lock.
+    # Give the Unraid watcher one normal cycle to restore its position. The
+    # watcher preserves the owned chain's counters for a position-only repair.
+    for attempt in range(4):
+        try:
+            with store.lock():
+                current = store.read()
+                store.validate(current)
+                store.audit(current)
+                return counters(store.helper, store.profile, ports)
+        except PolicyAuditError as error:
+            if not error.jump_order_drift or not store.helper.watching() or attempt == 3:
+                raise
+        # Release the lock before waiting for the reconciler to acquire it.
+        time.sleep(2)
+
+
 class ProbeError(ValueError):
     """A value-free failure stage; only transient TCP readiness is retryable."""
 
@@ -714,10 +786,7 @@ def run_lifecycle(engine, helper, data):
         return qualified_probes(request, policy)
     store = Store(helper, request, data["helper"], data["units"])
     if phase == "counters":
-        current = store.read()
-        store.validate(current)
-        store.audit(current)
-        return {"changed": False, "counters": counters(helper, request["profile"], {e["port"] for e in request["endpoints"]})}
+        return {"changed": False, "counters": audited_counters(store, {e["port"] for e in request["endpoints"]})}
     if phase == "rollback_binding":
         require(store.profile == "mgt" and store.root == Path("/etc/skynet-mgt-firewall"), "Docker rollback bindings are mgt-only")
 
@@ -768,6 +837,8 @@ def run_lifecycle(engine, helper, data):
             if isinstance(expected, tuple):
                 try:
                     runtime_check(expected[1], "healthy")
+                except RuntimeImageMismatch as error:
+                    raise RuntimeImageMismatch(f"provider {expected[1]['service']}: {error}") from None
                 except ValueError as error:
                     raise ValueError(f"provider {expected[1]['service']}: {error}") from None
             else:
