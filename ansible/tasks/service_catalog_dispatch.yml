@@ -116,9 +116,22 @@
         service_firewall_access_cancel_plan: "{{ service_firewall_access_stage_progress.plan }}"
         service_firewall_access_cancel_hosts: "{{ service_firewall_access_stage_progress.attempted_hosts }}"
 
+    - name: Service catalog dispatch | Release earlier Docker preparations before deployment
+      when:
+        - not ansible_check_mode
+        - service_catalog_action in ['deploy', 'update']
+        - docker_services_primary_manager is defined
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/roles/docker_services/tasks/sub_tasks/deploy/cancel_prepared.yml"
+        apply:
+          tags: [always]
+      vars:
+        docker_services_prepared_stacks: "{{ hostvars[docker_services_primary_manager].docker_services_compose_stacks | default({}) }}"
+      tags: [always]
+
     - name: Service catalog dispatch | Preserve the original service failure
       ansible.builtin.fail:
         msg: >-
-          Service operation failed at {{ service_catalog_preflight_failure.task }}
+          Service operation failed at {{ service_catalog_preflight_failure.task }} for {{ service_catalog_dispatch_entry.name }}
           (status {{ service_catalog_preflight_failure.rc }}); see the original failure above.
           Any retained provider reservations and their recovery action are reported separately.

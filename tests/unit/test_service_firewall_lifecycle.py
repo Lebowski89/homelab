@@ -1768,6 +1768,9 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
     desired["runtime"]["binding"] = {"kind": "service", "runtime": "docker", "phase": "docker", "selector": "utility_utility"}
     desired["runtime"]["swarm_mode"] = mode
     ENGINE.transact(store, desired, "stage", "failed-operation", lambda _: None)
+    later = request("later", 18011)
+    if mode != "replicated":
+        ENGINE.transact(store, later, "stage", "later-operation", lambda _: None)
     (tmp_path / "kernel.json").write_text(json.dumps(store.kernel.state))
     (tmp_path / "writer").touch()
     plan = {
@@ -1783,9 +1786,10 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
     }
     # Execute the production deploy/rescue block, replacing only the failing
     # application deployment boundary. No file/stack/runtime socket is reachable.
+    stack_tasks = yaml.safe_load((ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/stack.yml").read_text())
     task = next(
         entry
-        for entry in walk_tasks(yaml.safe_load((ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/stack.yml").read_text()))
+        for entry in walk_tasks(stack_tasks)
         if any(
             child.get("ansible.builtin.include_tasks", {}).get("file", "").endswith("/contain.yml")
             for child in walk_tasks(entry.get("rescue", []))
@@ -1797,8 +1801,10 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
     tasks = tmp_path / "roles/docker_services/tasks/sub_tasks"
     (tasks / "deploy").mkdir(parents=True)
     shutil.copy(ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/all.yml", tasks / "deploy/all.yml")
+    shutil.copy(ROOT / "ansible/roles/docker_services/tasks/sub_tasks/deploy/cancel_prepared.yml", tasks / "deploy/cancel_prepared.yml")
     shutil.copy(ROOT / "ansible/roles/docker_services/tasks/sub_tasks/contain.yml", tasks / "contain.yml")
-    (tasks / "deploy/stack.yml").write_text(yaml.safe_dump([task]))
+    handoff = next(entry for entry in stack_tasks if "docker_services_unstarted_stacks" in entry.get("ansible.builtin.set_fact", {}))
+    (tasks / "deploy/stack.yml").write_text(yaml.safe_dump([handoff, task]))
 
     playbook = tmp_path / "rescue.yml"
     variables = {
@@ -1812,6 +1818,9 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
         "docker_services_primary_manager": "manager",
         "docker_services_compose_stacks": {"utility": {"type": "swarm", "firewall_plans": {"utility": plan}}},
     }
+    if mode != "replicated":
+        later_plan = (plan | later) | {"profile": plan["profile"], "token": "later-operation"}
+        variables["docker_services_compose_stacks"]["later"] = {"type": "swarm", "firewall_plans": {"later": later_plan}}
     selected_tasks = [
         {"ansible.builtin.set_fact": {"docker_services_compose_stacks": "{{ docker_services_compose_stacks }}"}},
         {
@@ -1832,7 +1841,8 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
                     "vars": variables,
                     "tasks": selected_tasks,
                 }
-            ]
+            ],
+            sort_keys=False,
         )
     )
     config = tmp_path / "ansible.cfg"
@@ -1867,10 +1877,15 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
 
     result = execute()
     assert result.returncode != 0 and "NONPRODUCTION deployment failure" in result.stdout, result.stdout + result.stderr
-    saved = json.loads(store.path.read_text())["managed_services"]["utility"]
+    policy = json.loads(store.path.read_text())
+    saved = policy["managed_services"]["utility"]
     assert saved["pending"] is bool(stop_fails), result.stdout + result.stderr
     assert (tmp_path / "writer").exists() is (stop_fails is True)
     expected = ["contain-quiesce"] + ([] if stop_fails else ["contain-observe", "contain-verify"]) + ["abort"]
+    if mode != "replicated":
+        expected.append("cancel")
+        assert not policy["managed_services"]["later"]["pending"]
+        assert later["endpoints"][0] in policy["endpoints"]
     assert (tmp_path / "events").read_text().splitlines() == expected
     if stop_fails:
         assert saved["containment_failed"] and "Containment is inconclusive" in result.stdout
@@ -1888,7 +1903,8 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
                         "vars": variables,
                         "tasks": selected_tasks,
                     }
-                ]
+                ],
+                sort_keys=False,
             )
         )
         retry = execute()

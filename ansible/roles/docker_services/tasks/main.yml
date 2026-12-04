@@ -166,6 +166,9 @@
       tags: [always]
       ansible.builtin.set_fact:
         docker_services_preparation_failure_task: "{{ ansible_failed_task.name }}"
+        docker_services_preparation_firewall_failure: >-
+          {{ ansible_failed_result.results | default([ansible_failed_result])
+             | selectattr('firewall_failure', 'defined') | map(attribute='firewall_failure') | list }}
       no_log: true
       diff: false
 
@@ -201,9 +204,12 @@
 
     - name: Docker services | Keep the original operation failure
       tags: [always]
+      no_log: false
+      diff: false
       ansible.builtin.fail:
         msg: >-
           Service operation failed at {{ docker_services_preparation_failure_task }}.
+          {{ docker_services_preparation_firewall_failure | join('; ') }}
           Staged protection and application data were retained. Prerequisite failures
           leave an existing writer untouched. If interruption had already begun,
           correct the original error and retry the ordinary command to restore it.

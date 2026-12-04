@@ -293,6 +293,69 @@ def apply(kernel, candidate=None, operation="apply"):
     return FW.reconcile(candidate or policy(backend=kernel.backend), operation, backend=kernel.backend, run=kernel.run)
 
 
+@pytest.mark.parametrize("drift", ["displaced jump", "missing jump", "changed chain"])
+def test_worker_counter_audit_waits_only_for_counter_preserving_jump_repair(monkeypatch, drift):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    remote = load(ROLE / "files/lifecycle_remote.py", "worker_counter_remote")
+    kernel = Kernel()
+    candidate = policy()
+    apply(kernel, candidate)
+    table = kernel.state[4]["filter"]
+    if drift == "displaced jump":
+        table["FORWARD"].insert(0, ["-j", "DOCKER-FORWARD"])
+    elif drift == "missing jump":
+        table["FORWARD"].pop(0)
+    else:
+        table["SKY-WBACK-FWD"].pop(1)
+
+    locked = False
+    sampled = []
+
+    @contextmanager
+    def lock():
+        nonlocal locked
+        assert not locked
+        locked = True
+        try:
+            yield
+        finally:
+            locked = False
+
+    store = remote.Store(FW, {"profile": "workers", "root": "/boot/fixture", "service": "lidarr", "action": "deploy"}, "", {})
+    monkeypatch.setattr(store, "policy_path", SimpleNamespace(exists=lambda: True))
+    monkeypatch.setattr(store, "lock", lock)
+    monkeypatch.setattr(store, "read", lambda: candidate)
+    monkeypatch.setattr(store, "validate", lambda current: FW.validate_policy(current))
+    reconcile = FW.reconcile
+    monkeypatch.setattr(FW, "reconcile", lambda current, operation: reconcile(current, operation, run=kernel.run))
+    monkeypatch.setattr(FW, "watching", lambda: True)
+
+    def sample(helper, profile, ports):
+        assert locked and ports == {22602}
+        sampled.append(True)
+        return {"4:22602": 17}
+
+    def watcher(_):
+        assert not locked
+        assert reconcile(candidate, run=kernel.run)["changed"]
+
+    monkeypatch.setattr(remote, "counters", sample)
+    monkeypatch.setattr(remote.time, "sleep", watcher)
+    kernel.calls.clear()
+    if drift == "displaced jump":
+        assert remote.audited_counters(store, {22602}) == {"4:22602": 17}
+        assert sampled
+        patches = [payload for _, payload in kernel.calls if payload]
+        assert patches and all("-F SKY-WBACK-" not in patch for patch in patches)
+        assert table["FORWARD"][1] == ["-j", "DOCKER-FORWARD"]
+    else:
+        with pytest.raises(remote.PolicyAuditError, match="audit failed"):
+            remote.audited_counters(store, {22602})
+        assert not sampled and not any(payload for _, payload in kernel.calls)
+
+
 @pytest.mark.parametrize("backend", ["legacy", "nf_tables"])
 def test_apply_update_audit_and_remove_are_idempotent_and_preserve_existing_policy(backend):
     kernel = Kernel(backend)

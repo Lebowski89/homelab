@@ -253,7 +253,7 @@ def normalized(rule):
     return sorted(zip(result[::2], result[1::2], strict=True))
 
 
-def table_patch(table, current, desired=None):
+def table_patch(table, current, desired=None, *, preserve_counters=False):
     """Build a --noflush transaction touching only our chains and exact jumps.
 
     Unmarked names/references are a collision, not permission to overwrite.
@@ -270,15 +270,18 @@ def table_patch(table, current, desired=None):
                 if references and (parent not in managed[chain] or not owned_jump(rule, chain)):
                     raise ValueError(f"refusing unowned reference to {chain} in {parent}")
     lines = [f"*{table}"]
+    reorder_only = True
     for chain, parents in managed.items():
         wanted = desired[chain] if desired is not None else None
         active_parents = [parent for parent in parents if parent in current]
-        matches = chain in current and [normalized(rule) for rule in current[chain]] == [normalized(rule) for rule in wanted or []]
-        matches = matches and all(
-            current[parent] and owned_jump(current[parent][0], chain) and sum(owned_jump(rule, chain) for rule in current[parent]) == 1
-            for parent in active_parents
-        )
-        if wanted is not None and matches:
+        chain_matches = chain in current and [normalized(rule) for rule in current[chain]] == [normalized(rule) for rule in wanted or []]
+        single_jumps = all(sum(owned_jump(rule, chain) for rule in current[parent]) == 1 for parent in active_parents)
+        if (
+            wanted is not None
+            and chain_matches
+            and single_jumps
+            and all(owned_jump(current[parent][0], chain) for parent in active_parents)
+        ):
             continue
         for parent in parents:
             for rule in current.get(parent, []):
@@ -287,13 +290,16 @@ def table_patch(table, current, desired=None):
         if wanted is None:
             if chain in current:
                 lines += [f"-F {chain}", f"-X {chain}"]
+            reorder_only = False
             continue
-        if chain not in current:
-            lines.append(f"-N {chain}")
-        lines.append(f"-F {chain}")
-        lines += [shlex.join(["-A", chain] + rule) for rule in wanted]
+        if not (preserve_counters and chain_matches and single_jumps):
+            reorder_only = False
+            if chain not in current:
+                lines.append(f"-N {chain}")
+            lines.append(f"-F {chain}")
+            lines += [shlex.join(["-A", chain] + rule) for rule in wanted]
         lines += [shlex.join(["-I", parent, "1"] + JUMP_PREFIX + [chain]) for parent in active_parents]
-    return "\n".join(lines + ["COMMIT", ""]) if len(lines) > 1 else ""
+    return ("\n".join(lines + ["COMMIT", ""]) if len(lines) > 1 else ""), reorder_only
 
 
 @contextmanager

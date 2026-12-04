@@ -13,12 +13,24 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 # Injected by the controller from the same bundled policy transaction module.
 policy_engine = None
 MGT_RECONCILE_UNIT = "skynet-mgt-firewall-reconcile.service"
 QUIET_RECONCILE_SUFFIX = " --quiet-unchanged\n"
+
+
+class PolicyAuditError(ValueError):
+    """The installed rules or caller identities do not match the owned policy."""
+
+    def __init__(self, jump_order_drift=False):
+        self.jump_order_drift = jump_order_drift
+        super().__init__(
+            "current installed firewall/caller audit failed; repair before changing a service"
+            + (" (owned worker jump displaced; watcher has not restored it)" if jump_order_drift else "")
+        )
 
 
 def require(condition, message):
@@ -345,11 +357,8 @@ class Store:
                 result["compliant"] and not result["pending"] and result["families"] == [4, 6],
                 "Docker rollback change requires both firewall families unchanged with no pending callers",
             )
-        else:
-            require(
-                (recovering or result.get("rules_compliant", result["compliant"])) and pending_ok,
-                "current installed firewall/caller audit failed; repair before changing a service",
-            )
+        elif not ((recovering or result.get("rules_compliant", result["compliant"])) and pending_ok):
+            raise PolicyAuditError(jump_order_drift=self.flash and pending_ok and result.get("owned_jump_order_drift", False))
         if self.profile == "mgt":
             require(not self.helper.audit_persistence(policy), "installed firewall persistence audit failed")
             if not recovering:
@@ -562,6 +571,24 @@ def counters(helper, profile, ports):
     return totals
 
 
+def audited_counters(store, ports):
+    # Docker can insert a new jump before ours without taking the writer lock.
+    # Give the Unraid watcher one normal cycle to restore its position. The
+    # watcher preserves the owned chain's counters for a position-only repair.
+    for attempt in range(4):
+        try:
+            with store.lock():
+                current = store.read()
+                store.validate(current)
+                store.audit(current)
+                return counters(store.helper, store.profile, ports)
+        except PolicyAuditError as error:
+            if not error.jump_order_drift or not store.helper.watching() or attempt == 3:
+                raise
+        # Release the lock before waiting for the reconciler to acquire it.
+        time.sleep(2)
+
+
 class ProbeError(ValueError):
     """A value-free failure stage; only transient TCP readiness is retryable."""
 
@@ -714,10 +741,7 @@ def run_lifecycle(engine, helper, data):
         return qualified_probes(request, policy)
     store = Store(helper, request, data["helper"], data["units"])
     if phase == "counters":
-        current = store.read()
-        store.validate(current)
-        store.audit(current)
-        return {"changed": False, "counters": counters(helper, request["profile"], {e["port"] for e in request["endpoints"]})}
+        return {"changed": False, "counters": audited_counters(store, {e["port"] for e in request["endpoints"]})}
     if phase == "rollback_binding":
         require(store.profile == "mgt" and store.root == Path("/etc/skynet-mgt-firewall"), "Docker rollback bindings are mgt-only")
 

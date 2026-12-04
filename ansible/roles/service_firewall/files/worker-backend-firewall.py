@@ -125,6 +125,7 @@ def reconcile(policy=None, operation="apply", backend=None, run=execute):
     native = json.loads(run(["nft", "--json", "list", "ruleset"])) if backend == "nf_tables" else None
     transactions = []
     missing = False
+    reorder_only = True
     for family, tool in [(4, "iptables"), (6, "ip6tables")]:
         if f"({backend})" not in run([tool, "--version"]):
             raise ValueError(f"{tool}: expected existing {backend} backend; backend switching is forbidden")
@@ -143,11 +144,17 @@ def reconcile(policy=None, operation="apply", backend=None, run=execute):
                 continue
             if not required <= state.keys():
                 raise ValueError(f"{tool}: required {table} base chains are unavailable")
-            payload += table_patch(table, state, desired)
+            patch, reordered = table_patch(table, state, desired, preserve_counters=True)
+            payload += patch
+            if patch:
+                reorder_only = reorder_only and reordered
         if payload:
             transactions.append((f"{tool}-restore", payload))
     if operation == "check":
-        return {"changed": False, "compliant": not transactions and not missing, "families": [4, 6]}
+        result = {"changed": False, "compliant": not transactions and not missing, "families": [4, 6]}
+        if transactions and not missing and reorder_only:
+            result["owned_jump_order_drift"] = True
+        return result
     for tool, payload in transactions:
         run([tool, "--test", "--noflush", "--wait", "10"], payload)
     for tool, payload in transactions:
