@@ -64,7 +64,7 @@
   loop_control:
     loop_var: service_firewall_host
   register: service_firewall_transaction
-  until: service_firewall_transaction is succeeded
+  until: service_firewall_transaction is succeeded or not (service_firewall_transaction.runtime_retryable | default(true))
   retries: "{{ 30 if service_firewall_lifecycle_phase in ['finish', 'remove'] else 0 }}"
   delay: 2
 

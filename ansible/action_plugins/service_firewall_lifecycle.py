@@ -53,6 +53,8 @@ def remote_source(profile):
 import json, sys
 try:
     print(json.dumps(remote.run_lifecycle(engine, helper, json.load(sys.stdin)), sort_keys=True))
+except remote.RuntimeImageMismatch as error:
+    print(json.dumps({'failed': True, 'changed': False, 'runtime_retryable': False, 'msg': str(error)}))
 except remote.ProbeError as error:
     print(json.dumps({'failed': True, 'changed': False, 'probe_retryable': error.retryable, 'msg': str(error)}))
 except (OSError, ValueError, RuntimeError, KeyError, TypeError, remote.subprocess.SubprocessError) as error:
