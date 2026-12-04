@@ -2070,6 +2070,12 @@ def test_permission_withdrawal_retains_identity_other_grants_and_retry_ownership
 def test_cancel_releases_only_its_token_without_testing_or_stopping_providers(tmp_path, monkeypatch):
     store = Store(tmp_path / "policy.json", monkeypatch)
     client = provider_request(store)
+    ENGINE.access_transact(store, client, "access_stage", "completed", lambda _: None)
+    ENGINE.access_transact(store, client, "access_finish", "completed", lambda _: None)
+    finished, events = deepcopy(store.current), list(store.events)
+    assert not ENGINE.access_transact(store, client, "access_cancel", "completed", pytest.fail)["changed"]
+    assert store.current == finished and store.events == events
+
     ENGINE.access_transact(store, client, "access_stage", "owner", lambda _: None)
     current = deepcopy(store.current)
     with pytest.raises(ValueError, match="no longer belongs"):

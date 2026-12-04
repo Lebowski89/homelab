@@ -363,11 +363,11 @@ def access_transact(store, request, phase, token, runtime):
                 saved_access.get("token") == token and saved_access.get("declaration") == fingerprint(request["providers"]),
                 "client access no longer belongs to this operation",
             )
-            changed = saved_access.get("pending") is not False or saved_access.get("failed") is not True
-            if changed:
-                saved_access.update(pending=False, failed=True)
-                store.write(current)
-            return {"changed": changed, "families": [4, 6], "protection_retained": True}
+            if saved_access.get("pending") is not True:
+                return {"changed": False, "families": [4, 6], "protection_retained": True}
+            saved_access.update(pending=False, failed=True)
+            store.write(current)
+            return {"changed": True, "families": [4, 6], "protection_retained": True}
         store.audit(
             current,
             recovering=bool(
