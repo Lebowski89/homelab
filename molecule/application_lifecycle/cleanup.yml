@@ -110,3 +110,10 @@
       failed_when: >-
         molecule_vm_keeper_after.rc != 0 or molecule_vm_keeper_after.stdout !=
         lookup('ansible.builtin.file', molecule_vm_keeper_expected_file) ~ ' true'
+
+    - name: VM tests | Remove the protected provider only after its client has gone
+      when: molecule_vm_runtime == 'rootless' and molecule_vm_removal_baseline.stat.exists
+      ansible.builtin.include_tasks: ../shared/run.tasks.yml
+      vars:
+        molecule_vm_playbook: '{{ playbook_dir }}/../../ansible/playbook.yml'
+        molecule_vm_tags: molecule_provider,remove

@@ -1,0 +1,67 @@
+---
+
+- name: VM tests | Install firewall prerequisites and the disposable DNS responder
+  ansible.builtin.package:
+    name:
+      - '{{ "dnsmasq-base" if ansible_facts.pkg_mgr == "apt" else "dnsmasq" }}'
+      - firewalld
+      - nftables
+      - '{{ "iptables" if ansible_facts.pkg_mgr == "apt" else "iptables-nft" }}'
+    state: present
+
+- name: VM tests | Keep the native firewall enabled across the exercise reboot
+  ansible.builtin.systemd_service:
+    name: firewalld.service
+    state: started
+    enabled: true
+
+- name: VM tests | Configure a DNS responder for only the run-owned provider name
+  ansible.builtin.copy:
+    dest: '/etc/systemd/system/molecule-{{ molecule_vm_run_id[:12] }}-dns.service'
+    content: |
+      [Unit]
+      Description=Molecule provider DNS for {{ molecule_vm_run_id }}
+      Wants=network-online.target
+      After=network-online.target
+      [Service]
+      ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/dev/null --no-hosts --no-resolv \
+          --bind-interfaces --listen-address={{ local_ip }} \
+          --host-record=provider-{{ molecule_vm_run_id[:12] }}.test.invalid,{{ local_ip }}
+      [Install]
+      WantedBy=multi-user.target
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: VM tests | Start the run-owned responder without changing the guest resolver
+  ansible.builtin.systemd_service:
+    name: 'molecule-{{ molecule_vm_run_id[:12] }}-dns.service'
+    daemon_reload: true
+    enabled: true
+    state: started
+
+- name: VM tests | Deploy the protected provider through the real catalogue
+  ansible.builtin.include_tasks: ../shared/run.tasks.yml
+  vars:
+    molecule_vm_tags: molecule_provider,deploy
+
+- name: VM tests | Resolve the rootless writer account prepared by provider deployment
+  ansible.builtin.include_tasks: ../shared/app-execution.tasks.yml
+
+- name: VM tests | Create a private drop-in directory for the writer's Quadlet network
+  ansible.builtin.file:
+    path: '{{ molecule_vm_runtime_env.HOME }}/.config/containers/systemd/molecule.network.d'
+    state: directory
+    owner: '{{ molecule_vm_runtime_user }}'
+    group: '{{ molecule_vm_runtime_user }}'
+    mode: '0700'
+
+- name: VM tests | Forward the writer network's DNS through Aardvark
+  ansible.builtin.copy:
+    dest: '{{ molecule_vm_runtime_env.HOME }}/.config/containers/systemd/molecule.network.d/20-molecule-dns.conf'
+    content: |
+      [Network]
+      DNS={{ local_ip }}
+    owner: '{{ molecule_vm_runtime_user }}'
+    group: '{{ molecule_vm_runtime_user }}'
+    mode: '0600'

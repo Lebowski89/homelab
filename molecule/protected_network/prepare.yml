@@ -143,7 +143,7 @@
           - name: '{{ molecule_vm_network }}'
         labels:
           homelab.molecule.run: '{{ molecule_vm_run_id }}'
-          com.docker.compose.project: '{{ molecule_vm_network }}'
+          com.docker.compose.project: '{{ molecule_vm_network }}-subject'
           com.docker.compose.service: '{{ molecule_vm_caller }}'
       loop: [allow, deny]
       loop_control:
