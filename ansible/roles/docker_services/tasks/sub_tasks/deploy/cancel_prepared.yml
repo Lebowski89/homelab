@@ -1,0 +1,20 @@
+---
+
+- name: Docker services | Cancel reservations for stacks that never started deployment
+  ansible.builtin.include_role:
+    name: service_firewall
+    tasks_from: lifecycle
+    apply:
+      tags: [always]
+      ignore_errors: true
+  vars:
+    service_firewall_adapter_plan: "{{ docker_services_unstarted_plan }}"
+    service_firewall_lifecycle_phase: cancel
+  loop: >-
+    {{ docker_services_prepared_stacks | dict2items
+       | map(attribute='value.firewall_plans', default={}) | map('dict2items') | flatten
+       | map(attribute='value') | list }}
+  loop_control:
+    loop_var: docker_services_unstarted_plan
+    label: "{{ docker_services_unstarted_plan.service }}"
+  tags: [always]

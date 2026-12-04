@@ -11,6 +11,10 @@ import re
 from copy import deepcopy
 
 
+class ReservationConflict(ValueError):
+    """An unfinished operation must be inspected before another can start."""
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -38,15 +42,13 @@ def merge(current, request, phase, token, baseline_ports=None):
         )
     contract = fingerprint({k: v for k, v in request.items() if k != "source_addresses"})
     if phase in {"stage", "prepare_remove"}:
-        require(
-            not saved.get("pending")
-            or saved.get("token") == token
-            or (
-                request.get("action") == "remove"
-                and saved.get("declaration") == fingerprint({k: v for k, v in request.items() if k not in {"action", "source_addresses"}})
-            ),
-            "service has an unfinished operation; inspect its runtime and retry with the recorded operation token",
+        matching_removal = request.get("action") == "remove" and saved.get("declaration") == fingerprint(
+            {k: v for k, v in request.items() if k not in {"action", "source_addresses"}}
         )
+        if saved.get("pending") and saved.get("token") != token and not matching_removal:
+            raise ReservationConflict(
+                "service has an unfinished operation; inspect its runtime and retry with the recorded operation token"
+            )
     else:
         require(
             saved.get("token") == token and saved.get("contract") == contract, "service operation no longer matches its staged declaration"
@@ -217,6 +219,10 @@ def transact(store, request, phase, token, runtime):
         if phase == "cancel":
             saved = current.get("managed_services", {}).get(request["service"], {})
             require(saved.get("token") == token, "cannot cancel another operation's reservation")
+            if saved.get("containment_failed") or saved.get("manager_containment_failed"):
+                raise ReservationConflict("cannot cancel while containment remains unproved; use scoped recovery")
+            if not saved.get("pending"):
+                return {"changed": False, "families": [4, 6], "protection_retained": True}
             saved.update(pending=False, failed=True, failed_stage=True)
             store.write(current)
             return {"changed": False, "families": [4, 6], "protection_retained": True}
@@ -248,7 +254,7 @@ def transact(store, request, phase, token, runtime):
             phase != "stage" or not saved.get("manager_containment_failed"),
             "manager containment remains unproved; use scoped remove/recovery before redeployment",
         )
-        if phase == "stage" and saved.get("pending") and saved.get("containment_failed"):
+        if phase == "stage" and saved.get("containment_failed"):
             require(
                 saved.get("declaration") == fingerprint({k: v for k, v in request.items() if k not in {"action", "source_addresses"}}),
                 "failed containment declaration changed; use scoped remove/recovery before redeployment",
@@ -357,11 +363,11 @@ def access_transact(store, request, phase, token, runtime):
                 saved_access.get("token") == token and saved_access.get("declaration") == fingerprint(request["providers"]),
                 "client access no longer belongs to this operation",
             )
-            changed = saved_access.get("pending") is not False or saved_access.get("failed") is not True
-            if changed:
-                saved_access.update(pending=False, failed=True)
-                store.write(current)
-            return {"changed": changed, "families": [4, 6], "protection_retained": True}
+            if saved_access.get("pending") is not True:
+                return {"changed": False, "families": [4, 6], "protection_retained": True}
+            saved_access.update(pending=False, failed=True)
+            store.write(current)
+            return {"changed": True, "families": [4, 6], "protection_retained": True}
         store.audit(
             current,
             recovering=bool(

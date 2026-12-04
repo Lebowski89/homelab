@@ -744,7 +744,8 @@ def reconcile(
                     continue
             if not required <= state.keys():
                 raise ValueError(f"{tool}: required {table} base chains are unavailable")
-            payload += OWNED.table_patch(table, state, desired)
+            patch, _ = OWNED.table_patch(table, state, desired)
+            payload += patch
         if payload:
             transactions.append((f"{tool}-restore", payload))
     if operation == "check":

@@ -65,6 +65,8 @@
     loop_var: service_firewall_host
   register: service_firewall_transaction
   until: service_firewall_transaction is succeeded
+  # Stage conflicts and pre-mutation audit failures need inspection. Finish
+  # and remove still poll for asynchronous runtime readiness or withdrawal.
   retries: "{{ 30 if service_firewall_lifecycle_phase in ['finish', 'remove'] else 0 }}"
   delay: 2
 
@@ -72,6 +74,7 @@
   when:
     - service_firewall_adapter_plan.managed | default(false)
     - service_firewall_lifecycle_phase in ['finish', 'remove', 'abort', 'cancel']
+    - service_firewall_lifecycle_phase != 'cancel' or service_firewall_transaction is succeeded
   ansible.builtin.include_tasks:
     file: access.yml
     apply:
