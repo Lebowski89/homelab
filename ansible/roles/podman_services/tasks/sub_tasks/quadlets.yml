@@ -145,6 +145,23 @@
           Repair the reported permission/ownership or managed-file failure, then retry
           this operation or scoped removal. See the original failure above.
 
+- name: Quadlets | Guard the replacement before publishing its definition
+  when:
+    - podman_services_execution_transition | bool
+    - not ansible_check_mode
+    - podman_services_state in ['deploy', 'update', 'recreate', 'bootstrap']
+  ansible.builtin.include_tasks:
+    file: execution_writer_guard.yml
+    apply:
+      tags: [deploy, update, recreate, bootstrap]
+  vars:
+    podman_services_guard_quadlet_dir: "{{ podman_services_quadlet_dir }}"
+    podman_services_guard_execution: "{{ podman_services_execution }}"
+    podman_services_guard_environment: "{{ podman_services_runtime_environment }}"
+    podman_services_guard_blocked: true
+    podman_services_guard_reload: false
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Quadlets | Write container Quadlet
   diff: false
   when:

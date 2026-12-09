@@ -52,3 +52,23 @@
   loop: "{{ system_storage_groups | dict2items }}"
   loop_control:
     loop_var: system_storage_group
+
+- name: Storage | Check existing allocations by group name and numeric GID
+  ansible.builtin.command:
+    argv:
+      - getent
+      - group
+      - "{{ system_storage_lookup.0[system_storage_lookup.1] | string }}"
+  register: system_storage_group_record
+  check_mode: false
+  changed_when: false
+  failed_when: >-
+    system_storage_group_record.rc not in [0, 2] or
+    (system_storage_group_record.rc == 0 and
+      (system_storage_group_record.stdout_lines | length != 1 or
+        system_storage_group_record.stdout.split(':')[:3:2] !=
+        [system_storage_lookup.0.key, system_storage_lookup.0.value | string]))
+  loop: "{{ system_storage_groups | dict2items | product(['key', 'value']) | list }}"
+  loop_control:
+    loop_var: system_storage_lookup
+    label: "{{ system_storage_lookup.0.key }} (lookup by {{ system_storage_lookup.1 }})"

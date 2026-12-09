@@ -116,6 +116,19 @@
       tags: [deploy, update, recreate, bootstrap]
   tags: [deploy, update, recreate, bootstrap]
 
+- name: Service | Refresh groups for an unchanged execution account
+  when:
+    - not ansible_check_mode
+    - podman_services_execution.mode == 'rootless'
+    - not (podman_services_execution_transition | bool)
+    - podman_services_execution.storage_groups | default([]) | length > 0
+    - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+  ansible.builtin.include_tasks:
+    file: execution_manager_groups.yml
+    apply:
+      tags: [deploy, update, recreate, bootstrap]
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Service | Start system service
   when:
     - not ansible_check_mode

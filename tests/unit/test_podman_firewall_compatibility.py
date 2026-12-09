@@ -58,6 +58,10 @@ def test_explicit_choice_converges_and_can_be_retired_without_runtime_lifecycle(
     package = next(call["options"] for call in mutations(calls) if call["module"] == "dnf")
     assert package["name"] == "kernel-modules-extra-uname-r = " + facts("Rocky", "10.2")["kernel"]
     assert package["disable_gpg_check"] is False
+    provider = next(index for index, call in enumerate(calls) if call["module"] == "copy" and call["options"]["dest"] == CONFIG)
+    modules = [(index, call["options"]["name"]) for index, call in enumerate(calls) if call["module"] == "community.general.modprobe"]
+    assert [name for _, name in modules] == ["nft_compat", "xt_MASQUERADE"]
+    assert all(index < provider for index, _ in modules)
     commands = [call["options"]["argv"] for call in calls if call["module"] == "command"]
     assert all(command[0] not in {"nft", "firewall-cmd", "systemctl", "docker"} for command in commands)
     assert all(not set(command) & {"-P", "-A", "-I", "restart", "stop", "rm", "reset"} for command in commands)
@@ -126,6 +130,7 @@ def test_check_mode_reports_configuration_without_runtime_database_or_provider_o
     result, calls, _ = run(system_run, check=True, overrides={"fixture_podman_version": version})
     successful(result)
     assert not mutations(calls)
+    assert not any(call["module"] == "community.general.modprobe" for call in calls)
     commands = [c["options"]["argv"] for c in calls if c["module"] == "command"]
     assert commands[0] == ["podman", "--version"]
     assert [command[0] for command in commands[1:]] == ["modinfo", "modinfo"]

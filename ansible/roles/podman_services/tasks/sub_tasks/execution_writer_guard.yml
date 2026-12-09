@@ -1,0 +1,71 @@
+---
+
+- name: Execution guard | Select the transition-owned drop-in
+  ansible.builtin.set_fact:
+    podman_services_guard_path: >-
+      {{ podman_services_guard_quadlet_dir }}/{{ podman_services_service.unit_name }}.container.d/99-skynet-execution-transition.conf
+    podman_services_guard_content: |
+      # Managed by Ansible for the Podman execution transition.
+      [Unit]
+      ConditionPathIsDirectory=/dev/null
+
+- name: Execution guard | Inspect the scoped drop-in directory
+  ansible.builtin.stat:
+    path: "{{ podman_services_guard_path | dirname }}"
+    follow: false
+  register: podman_services_guard_directory
+
+- name: Execution guard | Reject a redirected drop-in directory
+  ansible.builtin.assert:
+    that:
+      - not podman_services_guard_directory.stat.exists or podman_services_guard_directory.stat.isdir
+
+- name: Execution guard | Inspect the exact transition guard path
+  ansible.builtin.stat:
+    path: "{{ podman_services_guard_path }}"
+    follow: false
+  register: podman_services_guard_stat
+
+- name: Execution guard | Reject an unowned transition guard
+  when: podman_services_guard_stat.stat.exists
+  ansible.builtin.assert:
+    that:
+      - podman_services_guard_stat.stat.isreg
+      - podman_services_guard_stat.stat.nlink == 1
+      - podman_services_guard_stat.stat.uid == 0
+      - podman_services_guard_stat.stat.checksum == (podman_services_guard_content | hash('sha1'))
+
+- name: Execution guard | Create the scoped Quadlet drop-in directory
+  when:
+    - podman_services_guard_blocked
+    - not podman_services_guard_directory.stat.exists
+  ansible.builtin.file:
+    path: "{{ podman_services_guard_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Execution guard | Block automatic and dependency-driven starts
+  when: podman_services_guard_blocked
+  ansible.builtin.copy:
+    dest: "{{ podman_services_guard_path }}"
+    content: "{{ podman_services_guard_content }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Execution guard | Release this exact guard
+  when: not podman_services_guard_blocked
+  ansible.builtin.file:
+    path: "{{ podman_services_guard_path }}"
+    state: absent
+
+- name: Execution guard | Load the guard state into the selected manager
+  when: podman_services_guard_reload | default(true)
+  become: true
+  become_user: "{{ podman_services_guard_execution.host_user | default('root') }}"
+  environment: "{{ podman_services_guard_environment }}"
+  ansible.builtin.systemd_service:
+    scope: "{{ 'user' if podman_services_guard_execution.mode == 'rootless' else 'system' }}"
+    daemon_reload: true

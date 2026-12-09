@@ -7,6 +7,7 @@
   loop:
     - /etc/exports.d/skynet-storage.exports
     - /etc/systemd/system/nfs-server.service.d/50-skynet-storage.conf
+    - /etc/.skynet-storage-nfs-retirement-pending
   loop_control:
     loop_var: system_storage_nfs_file
   register: system_storage_nfs_previous
@@ -14,6 +15,14 @@
 - name: Storage | Retire the role-owned NFS export declarations
   when: system_storage_nfs_previous.results | selectattr('stat.exists') | list | length > 0
   block:
+    - name: Storage | Checkpoint export withdrawal before changing files
+      ansible.builtin.copy:
+        dest: /etc/.skynet-storage-nfs-retirement-pending
+        content: "Managed by Ansible. Reconcile exports and reload systemd before clearing.\n"
+        owner: root
+        group: root
+        mode: "0600"
+
     - name: Storage | Remove the managed export file
       ansible.builtin.file:
         path: /etc/exports.d/skynet-storage.exports
@@ -25,8 +34,6 @@
         argv: [/usr/sbin/exportfs, -r]
       changed_when: system_storage_nfs_previous.results[0].stat.exists
 
-    # Keep the guard until exports are reconciled so a retry can still
-    # identify an interrupted withdrawal after the export file was removed.
     - name: Storage | Remove the retired mount guard
       ansible.builtin.file:
         path: /etc/systemd/system/nfs-server.service.d/50-skynet-storage.conf
@@ -36,6 +43,12 @@
       when: not ansible_check_mode
       ansible.builtin.systemd_service:
         daemon_reload: true
+
+    - name: Storage | Clear the completed withdrawal checkpoint
+      when: not ansible_check_mode
+      ansible.builtin.file:
+        path: /etc/.skynet-storage-nfs-retirement-pending
+        state: absent
   rescue:
     - name: Storage | Report an incomplete export withdrawal
       ansible.builtin.fail:

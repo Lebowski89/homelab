@@ -726,7 +726,25 @@ def test_transition_validates_target_before_stopping_previous_and_cleans_only_af
     transition = next(
         task for task in EXECUTION_TRANSITION_TASK_LIST if task["name"] == "Execution switch | Start service with new execution settings"
     )
+    assert PREPARE_TASK_NAMES.index("Quadlets | Guard the replacement before publishing its definition") < PREPARE_TASK_NAMES.index(
+        "Quadlets | Write container Quadlet"
+    )
+    assert EXECUTION_TRANSITION_TASK_NAMES.index("Execution switch | Block automatic revival of the previous writer") < (
+        EXECUTION_TRANSITION_TASK_NAMES.index("Execution switch | Stop previous system service")
+    )
+    assert EXECUTION_TRANSITION_TASK_NAMES.index("Execution switch | Prove the previous writer is absent") < (
+        EXECUTION_TRANSITION_TASK_NAMES.index(transition["name"])
+    )
+    start_names = [task["name"] for task in transition["block"]]
+    assert start_names.index("Execution switch | Refresh groups with both writers still guarded") < start_names.index(
+        "Execution switch | Release the replacement after verifying previous absence"
+    )
+    refresh = next(task for task in LIFECYCLE_TASK_LIST if task["name"] == "Service | Refresh groups for an unchanged execution account")
+    assert "not (podman_services_execution_transition | bool)" in refresh["when"]
     rescue_names = [task["name"] for task in transition["rescue"]]
+    assert rescue_names.index("Execution switch | Prove the failed replacement is absent before rollback") < rescue_names.index(
+        "Execution switch | Release the previous writer for rollback"
+    )
     report = rescue_names.index("Execution switch | Report failed switch after rollback")
     assert rescue_names.index("Execution switch | Restore previous system service") < report
     assert rescue_names.index("Execution switch | Restore previous user service") < report

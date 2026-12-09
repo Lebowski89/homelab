@@ -61,3 +61,9 @@
     name: nfs-server.service
     state: reloaded
   changed_when: system_storage_nfs_config.changed or system_storage_nfs_guard.changed
+
+- name: Storage | Clear superseded export withdrawal after applying the new exports
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    path: /etc/.skynet-storage-nfs-retirement-pending
+    state: absent
