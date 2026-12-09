@@ -102,7 +102,6 @@
 | Podman services ¦ Check managed network changes | ansible.builtin.include_tasks | False |  |
 | Podman services ¦ Start and verify the protected service operation | block | False |  |
 | Podman services ¦ Record the start or removal attempt | ansible.builtin.set_fact | False |  |
-| Podman services ¦ Refresh dedicated manager groups during runtime replacement | ansible.builtin.include_tasks | True |  |
 | Podman services ¦ Manage service state | ansible.builtin.include_tasks | False |  |
 | Podman services ¦ Configure Traefik integration | ansible.builtin.include_role | True |  |
 | Podman services ¦ Remove Podman service | ansible.builtin.include_tasks | True |  |
@@ -224,6 +223,20 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Read the account's current numeric groups | ansible.builtin.command | False |
 | Execution ¦ Restart only the dedicated manager if its supplementary groups changed | ansible.builtin.systemd_service | True |
 
+#### File: tasks/sub_tasks/execution_writer_guard.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Execution guard ¦ Select the transition-owned drop-in | ansible.builtin.set_fact | False |
+| Execution guard ¦ Inspect the scoped drop-in directory | ansible.builtin.stat | False |
+| Execution guard ¦ Reject a redirected drop-in directory | ansible.builtin.assert | False |
+| Execution guard ¦ Inspect the exact transition guard path | ansible.builtin.stat | False |
+| Execution guard ¦ Reject an unowned transition guard | ansible.builtin.assert | True |
+| Execution guard ¦ Create the scoped Quadlet drop-in directory | ansible.builtin.file | True |
+| Execution guard ¦ Block automatic and dependency-driven starts | ansible.builtin.copy | True |
+| Execution guard ¦ Release this exact guard | ansible.builtin.file | True |
+| Execution guard ¦ Load the guard state into the selected manager | ansible.builtin.systemd_service | True |
+
 #### File: tasks/sub_tasks/finish_remove.yml
 
 | Name | Module | Has Conditions | Tags |
@@ -287,6 +300,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Quadlets ¦ Read the obsolete environment marker privately | ansible.builtin.slurp | True |  |  |
 | Quadlets ¦ Require the generated marker before retiring the environment file | ansible.builtin.assert | True |  |  |
 | Quadlets ¦ Remove only the proved obsolete environment file | ansible.builtin.file | True |  |  |
+| Quadlets ¦ Guard the replacement before publishing its definition | ansible.builtin.include_tasks | True |  |  |
 | Quadlets ¦ Write container Quadlet | ansible.builtin.template | True |  |  |
 
 #### File: tasks/sub_tasks/remove.yml
@@ -338,6 +352,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Service ¦ Verify user units without the live manager socket | ansible.builtin.command | False |  |
 | Service ¦ Stop shared-network services before execution change | ansible.builtin.include_tasks | True |  |
 | Service ¦ Switch execution settings when needed | ansible.builtin.include_tasks | True |  |
+| Service ¦ Refresh groups for an unchanged execution account | ansible.builtin.include_tasks | True |  |
 | Service ¦ Start system service | ansible.builtin.systemd_service | True |  |
 | Service ¦ Stop shared-network services before update | ansible.builtin.include_tasks | True |  |
 | Service ¦ Stop system service before update replacement | ansible.builtin.systemd_service | True |  |
@@ -378,15 +393,22 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution switch ¦ Check previous rootless home | ansible.builtin.stat | True |  |
 | Execution switch ¦ Check previous rootless password lock | ansible.builtin.command | True |  |
 | Execution switch ¦ Check previous rootless group membership | ansible.builtin.command | True |  |
+| Execution switch ¦ Inspect the previous account marker without following links | ansible.builtin.stat | True |  |
+| Execution switch ¦ Require trusted previous account marker metadata | ansible.builtin.assert | True |  |
+| Execution switch ¦ Read the trusted previous account marker | ansible.builtin.slurp | True |  |
 | Execution switch ¦ Verify previous rootless account ownership | ansible.builtin.assert | True |  |
 | Execution switch ¦ Check previous system service state | ansible.builtin.command | True |  |
 | Execution switch ¦ Check previous user service state | ansible.builtin.command | True |  |
 | Execution switch ¦ Record previous service state | ansible.builtin.set_fact | False |  |
 | Execution switch ¦ Verify previous service state check succeeded | ansible.builtin.assert | False |  |
+| Execution switch ¦ Block automatic revival of the previous writer | ansible.builtin.include_tasks | False |  |
 | Execution switch ¦ Stop previous system service | ansible.builtin.systemd_service | True |  |
 | Execution switch ¦ Stop previous user service | ansible.builtin.systemd_service | True |  |
 | Execution switch ¦ Remove stopped previous rootful container | ansible.builtin.include_tasks | True |  |
+| Execution switch ¦ Prove the previous writer is absent | ansible.builtin.command | False |  |
 | Execution switch ¦ Start service with new execution settings | block | False |  |
+| Execution switch ¦ Refresh groups with both writers still guarded | ansible.builtin.include_tasks | True |  |
+| Execution switch ¦ Release the replacement after verifying previous absence | ansible.builtin.include_tasks | False |  |
 | Execution switch ¦ Start new system service | ansible.builtin.command | True |  |
 | Execution switch ¦ Start new user service | ansible.builtin.command | True |  |
 | Execution switch ¦ Verify new system service | ansible.builtin.command | True |  |
@@ -408,6 +430,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution switch ¦ Remove old Ansible-managed generated files | ansible.builtin.file | True |  |
 | Execution switch ¦ Reload previous systemd manager | ansible.builtin.systemd_service | True |  |
 | Execution switch ¦ Reload previous user systemd manager | ansible.builtin.command | True |  |
+| Execution switch ¦ Retire the old guard with the old definition absent | ansible.builtin.include_tasks | False |  |
 
 #### File: tasks/validate_definitions.yml
 

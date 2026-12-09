@@ -339,7 +339,6 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 
 | Name | Module | Has Conditions | Tags |
 | ---- | ------ | -------------- | -----|
-| Storage ¦ Refuse to renumber an existing storage group | ansible.builtin.command | False |  |
 | Storage ¦ Trust the published OpenZFS EL10 signing key | ansible.builtin.rpm_key | False |  |
 | Storage ¦ Check for the official repository configuration | ansible.builtin.stat | False |  |
 | Storage ¦ Install the official OpenZFS release package | ansible.builtin.dnf | True |  |
@@ -368,18 +367,20 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage ¦ Publish restricted read-only exports | ansible.builtin.template | False |
 | Storage ¦ Reconcile the NFS service | ansible.builtin.systemd_service | True |
 | Storage ¦ Reconcile active exports through the guarded unit | ansible.builtin.systemd_service | True |
+| Storage ¦ Clear superseded export withdrawal after applying the new exports | ansible.builtin.file | True |
 
 #### File: tasks/storage_nfs_retire.yml
 
-| Name | Module | Has Conditions | Comments |
-| ---- | ------ | -------------- | -------- |
-| Storage ¦ Identify previously managed NFS configuration | ansible.builtin.stat | False |  |
-| Storage ¦ Retire the role-owned NFS export declarations | block | True |  |
-| Storage ¦ Remove the managed export file | ansible.builtin.file | False |  |
-| Storage ¦ Reconcile configured exports without starting NFS | ansible.builtin.command | True |  |
-| Storage ¦ Remove the retired mount guard | ansible.builtin.file | False | Keep the guard until exports are reconciled so a retry can still
-identify an interrupted withdrawal after the export file was removed. |
-| Storage ¦ Load the NFS unit without the retired guard | ansible.builtin.systemd_service | True |  |
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Storage ¦ Identify previously managed NFS configuration | ansible.builtin.stat | False |
+| Storage ¦ Retire the role-owned NFS export declarations | block | True |
+| Storage ¦ Checkpoint export withdrawal before changing files | ansible.builtin.copy | False |
+| Storage ¦ Remove the managed export file | ansible.builtin.file | False |
+| Storage ¦ Reconcile configured exports without starting NFS | ansible.builtin.command | True |
+| Storage ¦ Remove the retired mount guard | ansible.builtin.file | False |
+| Storage ¦ Load the NFS unit without the retired guard | ansible.builtin.systemd_service | True |
+| Storage ¦ Clear the completed withdrawal checkpoint | ansible.builtin.file | True |
 
 #### File: tasks/storage_validate.yml
 
@@ -388,6 +389,7 @@ identify an interrupted withdrawal after the export file was removed. |
 | Storage ¦ Validate the host and OpenZFS inputs | ansible.builtin.assert | False |
 | Storage ¦ Validate restricted read-only export declarations | ansible.builtin.assert | False |
 | Storage ¦ Validate the dedicated storage group allocations | ansible.builtin.assert | False |
+| Storage ¦ Check existing allocations by group name and numeric GID | ansible.builtin.command | False |
 
 #### File: tasks/swap.yml
 
