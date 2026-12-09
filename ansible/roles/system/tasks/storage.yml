@@ -1,0 +1,184 @@
+---
+
+- name: Storage | Validate the host and OpenZFS inputs
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Rocky'
+      - ansible_facts.distribution_major_version == '10'
+      - ansible_facts.architecture == 'x86_64'
+      - ansible_facts.selinux.status == 'enabled'
+      - ansible_facts.selinux.mode == 'enforcing'
+      - system_storage_zfs_arc_max_mib is integer
+      - system_storage_zfs_arc_max_mib >= 128
+      - system_storage_zfs_arc_max_mib <= ansible_facts.memtotal_mb // 2
+      - system_storage_zfs_repository is match('^zfs-[0-9]+\.[0-9]+-kmod$')
+      - system_storage_groups is mapping
+      - system_storage_groups.values() | unique | length == system_storage_groups | length
+      - system_storage_nfs_exports is sequence
+      - system_storage_nfs_exports is not string
+      - system_storage_nfs_exports is not mapping
+
+- name: Storage | Validate restricted read-only export declarations
+  ansible.builtin.assert:
+    that:
+      - system_storage_export is mapping
+      - system_storage_export.keys() | list | sort == ['clients', 'dataset', 'mountpoint', 'path']
+      - system_storage_export.dataset is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+$')
+      - system_storage_export.mountpoint is match('^/mnt(/[A-Za-z0-9_-]+)+$')
+      - system_storage_export.path is match('^/mnt(/[A-Za-z0-9_-]+)+$')
+      - >-
+        system_storage_export.path == system_storage_export.mountpoint or
+        system_storage_export.path.startswith(system_storage_export.mountpoint ~ '/')
+      - system_storage_export.clients is sequence
+      - system_storage_export.clients is not string
+      - system_storage_export.clients is not mapping
+      - system_storage_export.clients | length > 0
+      - >-
+        system_storage_export.clients | select('match', ('^(?:' ~ system_storage_ipv4_octet ~ '[.]){3}' ~ system_storage_ipv4_octet ~ '$')) | list | length
+        == system_storage_export.clients | length
+  vars:
+    system_storage_ipv4_octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+  loop: "{{ system_storage_nfs_exports }}"
+  loop_control:
+    loop_var: system_storage_export
+
+- name: Storage | Validate the dedicated storage group allocations
+  ansible.builtin.assert:
+    that:
+      - system_storage_group.key is match('^skynet-storage-[a-z0-9-]{1,17}$')
+      - system_storage_group.value is integer
+      - system_storage_group.value >= 1000
+      - system_storage_group.value <= 60000
+  loop: "{{ system_storage_groups | dict2items }}"
+  loop_control:
+    loop_var: system_storage_group
+
+- name: Storage | Refuse to renumber an existing storage group
+  ansible.builtin.command:
+    argv: [getent, group, "{{ system_storage_group.key }}"]
+  register: system_storage_group_record
+  check_mode: false
+  changed_when: false
+  failed_when: >-
+    system_storage_group_record.rc not in [0, 2] or
+    (system_storage_group_record.rc == 0 and
+    system_storage_group_record.stdout.split(':')[2] | int != system_storage_group.value)
+  loop: "{{ system_storage_groups | dict2items }}"
+  loop_control:
+    loop_var: system_storage_group
+
+- name: Storage | Trust the published OpenZFS EL10 signing key
+  ansible.builtin.rpm_key:
+    key: https://raw.githubusercontent.com/zfsonlinux/zfsonlinux.github.com/master/zfs-release/RPM-GPG-KEY-openzfs-key2
+    fingerprint: 7DC7299DCF7C7FD9CD87701BA599FD5E9DB84141
+    state: present
+
+- name: Storage | Check for the official repository configuration
+  ansible.builtin.stat:
+    path: /etc/yum.repos.d/zfs.repo
+  register: system_storage_zfs_repo_file
+
+- name: Storage | Install the official OpenZFS release package
+  when: not system_storage_zfs_repo_file.stat.exists
+  ansible.builtin.dnf:
+    name: https://zfsonlinux.org/epel/zfs-release-3-0.el10.noarch.rpm
+    disable_gpg_check: false
+    state: present
+
+- name: Storage | Disable the default DKMS repository
+  when: not ansible_check_mode or system_storage_zfs_repo_file.stat.exists
+  community.general.ini_file:
+    path: /etc/yum.repos.d/zfs.repo
+    section: zfs
+    option: enabled
+    value: "0"
+    create: false
+    mode: "0644"
+
+- name: Storage | Install the selected signed kernel module and utilities
+  when: not ansible_check_mode or system_storage_zfs_repo_file.stat.exists
+  ansible.builtin.dnf:
+    name: [kmod-zfs, zfs]
+    enablerepo: "{{ system_storage_zfs_repository }}"
+    disablerepo: zfs
+    disable_gpg_check: false
+    install_weak_deps: false
+    state: present
+
+- name: Storage | Persist the OpenZFS ARC limit
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/99-skynet-zfs.conf
+    content: "options zfs zfs_arc_max={{ system_storage_zfs_arc_max_mib * 1048576 }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Storage | Load ZFS at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/99-skynet-zfs.conf
+    content: "zfs\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Storage | Load ZFS now
+  when: not ansible_check_mode or system_storage_zfs_repo_file.stat.exists
+  community.general.modprobe:
+    name: zfs
+    state: present
+    persistent: disabled
+
+- name: Storage | Inspect the user-space and running kernel module versions
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv: [zfs, version]
+  register: system_storage_zfs_version
+  changed_when: false
+
+- name: Storage | Reject disagreement between OpenZFS utilities and the loaded module
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - system_storage_zfs_version.stdout_lines | length == 2
+      - system_storage_zfs_version.stdout_lines[0] is match('^zfs-[0-9]')
+      - system_storage_zfs_version.stdout_lines[1] is match('^zfs-kmod-[0-9]')
+      - >-
+        system_storage_zfs_version.stdout_lines[0] | regex_replace('^zfs-', '') ==
+        system_storage_zfs_version.stdout_lines[1] | regex_replace('^zfs-kmod-', '')
+    fail_msg: The running kernel module must match the OpenZFS utilities before storage can be activated.
+
+- name: Storage | Read the active ARC limit
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv: [cat, /sys/module/zfs/parameters/zfs_arc_max]
+  register: system_storage_arc_active
+  changed_when: false
+
+- name: Storage | Reconcile the live ARC limit without unloading ZFS
+  when:
+    - not ansible_check_mode
+    - system_storage_arc_active.stdout | int != system_storage_zfs_arc_max_mib * 1048576
+  ansible.builtin.shell:
+    cmd: "printf '%s\n' {{ system_storage_zfs_arc_max_mib * 1048576 }} > /sys/module/zfs/parameters/zfs_arc_max"
+  changed_when: true
+
+- name: Storage | Install the exact ZFS mount check
+  ansible.builtin.copy:
+    src: skynet-require-zfs
+    dest: /usr/local/bin/skynet-require-zfs
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Storage | Ensure the approved storage groups exist
+  ansible.builtin.group:
+    name: "{{ system_storage_group.key }}"
+    gid: "{{ system_storage_group.value }}"
+    state: present
+  loop: "{{ system_storage_groups | dict2items }}"
+  loop_control:
+    loop_var: system_storage_group
+
+- name: Storage | Configure native read-only NFS exports
+  when: system_storage_nfs_exports | length > 0
+  ansible.builtin.include_tasks: storage_nfs.yml

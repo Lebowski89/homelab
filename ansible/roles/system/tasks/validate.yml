@@ -33,6 +33,7 @@
     fail_msg: System feature flags must be YAML booleans.
   loop:
     - "{{ system_packages_enabled }}"
+    - "{{ system_storage_zfs_enabled }}"
     - "{{ system_log_capacity_enabled }}"
     - "{{ system_journal_only_enabled }}"
     - "{{ system_alloy_journal_probe_enabled }}"
