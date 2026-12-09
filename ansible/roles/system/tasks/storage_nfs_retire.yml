@@ -1,0 +1,42 @@
+---
+
+- name: Storage | Identify previously managed NFS configuration
+  ansible.builtin.stat:
+    path: "{{ system_storage_nfs_file }}"
+    get_checksum: false
+  loop:
+    - /etc/exports.d/skynet-storage.exports
+    - /etc/systemd/system/nfs-server.service.d/50-skynet-storage.conf
+  loop_control:
+    loop_var: system_storage_nfs_file
+  register: system_storage_nfs_previous
+
+- name: Storage | Retire the role-owned NFS export declarations
+  when: system_storage_nfs_previous.results | selectattr('stat.exists') | list | length > 0
+  block:
+    - name: Storage | Remove the managed export file
+      ansible.builtin.file:
+        path: /etc/exports.d/skynet-storage.exports
+        state: absent
+
+    - name: Storage | Reconcile configured exports without starting NFS
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv: [/usr/sbin/exportfs, -r]
+      changed_when: system_storage_nfs_previous.results[0].stat.exists
+
+    # Keep the guard until exports are reconciled so a retry can still
+    # identify an interrupted withdrawal after the export file was removed.
+    - name: Storage | Remove the retired mount guard
+      ansible.builtin.file:
+        path: /etc/systemd/system/nfs-server.service.d/50-skynet-storage.conf
+        state: absent
+
+    - name: Storage | Load the NFS unit without the retired guard
+      when: not ansible_check_mode
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+  rescue:
+    - name: Storage | Report an incomplete export withdrawal
+      ansible.builtin.fail:
+        msg: Managed NFS export withdrawal failed. Inspect the preceding error and complete the export reconciliation before proceeding.

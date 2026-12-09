@@ -8,8 +8,8 @@ path=$3
 
 if [ -d "$path" ] &&
    [ "$(realpath -e -- "$path")" = "$path" ] &&
-   [ "$(findmnt -n -o SOURCE,FSTYPE --mountpoint "$mountpoint")" = "$dataset zfs" ] &&
-   [ "$(findmnt -n -o TARGET --target "$path")" = "$mountpoint" ]; then
+   [ "$(findmnt -rn -o SOURCE,FSTYPE --mountpoint "$mountpoint")" = "$dataset zfs" ] &&
+   [ "$(findmnt -rn -o TARGET --target "$path")" = "$mountpoint" ]; then
     exit 0
 fi
 printf '%s must be on ZFS dataset %s mounted at %s\n' "$path" "$dataset" "$mountpoint" >&2

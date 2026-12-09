@@ -146,3 +146,11 @@ def test_default_does_not_select_a_provider_or_change_operator_configuration(sys
     successful(result)
     assert not mutations(calls)
     assert not any(c["module"] in {"find", "slurp"} for c in calls)
+
+
+def test_rocky_nine_keeps_compatibility_without_the_rocky_ten_module_tasks(system_run):
+    result, calls, state = run(system_run, overrides={"ansible_facts": facts("Rocky", "9.7", "dnf")})
+    successful(result)
+    assert state["podman_files"][CONFIG] == CANONICAL
+    assert MODULES_CONFIG not in state["podman_files"]
+    assert not any(call["module"] == "command" and call["options"]["argv"][0] == "modinfo" for call in calls)

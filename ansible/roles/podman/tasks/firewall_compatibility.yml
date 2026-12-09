@@ -64,6 +64,7 @@
   when:
     - podman_docker_iptables_compatibility
     - ansible_facts.distribution | default('') == 'Rocky'
+    - ansible_facts.distribution_major_version | default('') == '10'
   ansible.builtin.import_tasks: firewall_compatibility_rocky.yml
 
 - name: Podman compatibility | Ensure the system configuration directory

@@ -915,8 +915,24 @@ def podman_rootless_account_contract(value: Any) -> dict[str, bool]:
         raise AnsibleFilterError(f"Existing account IDs for {host_user} are malformed") from error
     if uid == 0 or gid == 0:
         raise AnsibleFilterError(f"Rootless account {host_user} must not use UID or GID 0")
+    marker_proves_owner = (
+        isinstance(marker, Mapping)
+        and marker.get("managed_by") == "podman_services"
+        and marker.get("service") == service
+        and marker.get("host_user") == host_user
+        and marker.get("home") == expected_home
+        and str(marker.get("uid", "")) == str(uid)
+        and str(marker.get("gid", "")) == str(gid)
+    )
     group_names = context.get("group_names")
     expected_groups = {host_user, *context.get("storage_groups", [])}
+    if context.get("recover_storage_groups") is True and marker_proves_owner:
+        recorded_groups = marker.get("storage_groups", [])
+        if not isinstance(recorded_groups, list) or any(
+            not isinstance(name, str) or not re.fullmatch(r"skynet-storage-[a-z0-9-]{1,17}", name) for name in recorded_groups
+        ):
+            raise AnsibleFilterError(f"Invalid storage groups in the managed account marker for {host_user}")
+        expected_groups.update(recorded_groups)
     expected_id = context.get("host_id")
     locked = context.get("password_locked") is True
     exact_contract = (
@@ -934,15 +950,6 @@ def podman_rootless_account_contract(value: Any) -> dict[str, bool]:
     if not exact_contract:
         raise AnsibleFilterError(f"Existing account {host_user} does not match the dedicated managed contract")
 
-    marker_proves_owner = (
-        isinstance(marker, Mapping)
-        and marker.get("managed_by") == "podman_services"
-        and marker.get("service") == service
-        and marker.get("host_user") == host_user
-        and marker.get("home") == expected_home
-        and str(marker.get("uid", "")) == str(uid)
-        and str(marker.get("gid", "")) == str(gid)
-    )
     state_proves_owner = (
         isinstance(persisted, Mapping)
         and persisted.get("managed_by") == "podman_services"

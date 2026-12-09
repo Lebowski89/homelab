@@ -584,10 +584,12 @@ def test_rootless_account_preparation_is_separate_and_safe_in_check_mode():
         "shell": "{{ podman_services_nologin_shell }}",
         "password_lock": True,
         "group": "{{ podman_services_execution.host_user }}",
-        "groups": "{{ podman_services_execution.storage_groups | default([]) | join(',') }}",
-        "append": False,
         "state": "present",
     }
+    marker = next(task for task in tasks if task["name"] == "Execution | Save dedicated account ownership marker")
+    append = next(task for task in tasks if task["name"] == "Execution | Add declared storage groups to the proven account")
+    assert tasks.index(marker) < tasks.index(append)
+    assert not any(task.get("ansible.builtin.include_tasks", {}).get("file") == "execution_manager_groups.yml" for task in tasks)
     for task in (account, linger, manager):
         assert "not ansible_check_mode" in task["when"]
     assert "podman_services_rootless_account_plan.create | bool" in account["when"]
@@ -776,7 +778,7 @@ def test_rootless_account_is_inspected_before_any_account_mutation_and_uses_a_de
     assert "podman_rootless_account_contract" in str(tasks[decision])
     assert tasks[group]["ansible.builtin.group"]["name"] == "{{ podman_services_execution.host_user }}"
     assert tasks[account]["ansible.builtin.user"]["group"] == "{{ podman_services_execution.host_user }}"
-    assert tasks[account]["ansible.builtin.user"]["append"] is False
+    assert "groups" not in tasks[account]["ansible.builtin.user"]
 
 
 def test_remove_and_drift_select_persisted_active_owner_without_creating_rootless_state():

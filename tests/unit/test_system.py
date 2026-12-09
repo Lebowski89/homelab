@@ -1034,3 +1034,66 @@ def test_block_error_handling_preserves_failure_and_stops_later_changes(system_r
     assert result.returncode != 0
     assert error in result.stdout
     assert not any(call["module"] in {"template", "systemd_service"} for call in calls)
+
+
+@pytest.mark.parametrize("scenario", ["exact", "missing", "other", "symlink", "nested"])
+def test_zfs_mount_guard_requires_the_exact_dataset(tmp_path, monkeypatch, scenario):
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    child = mount / "data"
+    child.mkdir()
+    path = child
+    if scenario == "symlink":
+        path = mount / "alias"
+        path.symlink_to(child, target_is_directory=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tool = bin_dir / "findmnt"
+    tool.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *--mountpoint*) test "$1" = -rn || { printf "a/b    zfs\\n"; exit; } ;;\n'
+        "esac\n"
+        'case "$*" in\n'
+        '  *--mountpoint*) case "$SCENARIO" in missing) exit 1;; other) echo "c/d zfs";; *) echo "a/b zfs";; esac;;\n'
+        '  *--target*) if test "$SCENARIO" = nested; then printf "%s\\n" "$MOUNT/data"; else printf "%s\\n" "$MOUNT"; fi;;\n'
+        "esac\n"
+    )
+    tool.chmod(0o700)
+    monkeypatch.setenv("PATH", str(bin_dir) + ":" + os.environ["PATH"])
+    monkeypatch.setenv("MOUNT", str(mount))
+    monkeypatch.setenv("SCENARIO", scenario)
+    result = subprocess.run(
+        ["/bin/sh", str(REPO / "ansible/roles/system/files/skynet-require-zfs"), "a/b", str(mount), str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (0 if scenario == "exact" else 1), result.stderr
+
+
+def test_invalid_storage_input_stops_before_baseline_packages(system_run):
+    from test_container_installation import facts
+
+    rocky = facts("Rocky", "10.3", "dnf") | {"selinux": {"status": "enabled", "mode": "enforcing"}, "memtotal_mb": 4096}
+    result, calls, _ = system_run(
+        tags="system",
+        overrides={"ansible_facts": rocky, "system_storage_zfs_enabled": True, "system_storage_zfs_arc_max_mib": 64},
+    )
+    assert result.returncode != 0
+    assert not any(call["module"] in {"apt", "dnf", "systemd_service"} for call in calls)
+
+
+@pytest.mark.parametrize("previous", [False, True])
+def test_retiring_nfs_exports_does_not_start_the_server(system_run, previous):
+    paths = ["/etc/exports.d/skynet-storage.exports", "/etc/systemd/system/nfs-server.service.d/50-skynet-storage.conf"]
+    result, calls, _ = system_run(
+        tasks_from="storage_nfs_retire.yml",
+        tags="all",
+        overrides={"fixture_files": {path: "" for path in paths} if previous else {}},
+    )
+    successful(result)
+    commands = [call["options"].get("argv") for call in calls if call["module"] == "command"]
+    mutations = [call["options"] for call in calls if call["module"] in {"file", "systemd_service"}]
+    assert commands == ([["/usr/sbin/exportfs", "-r"]] if previous else [])
+    assert mutations == ([{"path": path, "state": "absent"} for path in paths] + [{"daemon_reload": True}] if previous else [])

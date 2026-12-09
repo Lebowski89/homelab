@@ -190,8 +190,10 @@ permission work, imports and application waves. This is a planning estimate
 and excludes an initial bulk-media backup. Use the final quiesced inventory
 and measured transfer times to schedule the window.
 
-Require fresh independent receipts or explicit acceptance of any quantified
-gap, a quiet and verified handoff, exclusive passthrough, clean Unraid pool
+Require fresh independent backup receipts for databases, application state,
+personal files and host recovery. Only a quantified bulk media backup gap
+may proceed with explicit operator acceptance. Require a quiet and verified
+handoff, exclusive passthrough, clean Unraid pool
 exports, feature-compatible Rocky imports, checked mount identities, and
 finished protected application and VPN rehearsals. Do not upgrade pool
 features. Establish exports first, then enable downloaders and applications

@@ -552,6 +552,18 @@
             podman_services_start_attempted: true
           tags: [deploy, update, recreate, bootstrap, remove]
 
+        - name: Podman services | Refresh dedicated manager groups during runtime replacement
+          when:
+            - not ansible_check_mode
+            - podman_services_execution.mode == 'rootless'
+            - podman_services_execution.storage_groups | default([]) | length > 0
+            - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+          ansible.builtin.include_tasks:
+            file: sub_tasks/execution_manager_groups.yml
+            apply:
+              tags: [deploy, update, recreate, bootstrap]
+          tags: [deploy, update, recreate, bootstrap]
+
         - name: Podman services | Manage service state
           ansible.builtin.include_tasks:
             file: sub_tasks/service_state.yml

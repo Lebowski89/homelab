@@ -52,6 +52,14 @@
   loop_control:
     loop_var: system_boolean_flag
 
+- name: System | Validate enabled storage before baseline changes
+  when: system_storage_zfs_enabled
+  ansible.builtin.include_tasks:
+    file: storage_validate.yml
+    apply:
+      tags: [system, system_storage]
+  tags: [system, system_storage]
+
 - name: System | Reject unsupported cache maintenance
   when: "'system_updates' in ansible_run_tags"
   ansible.builtin.assert:
