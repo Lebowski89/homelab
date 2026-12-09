@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/10 |
+| Readme update        | 2026/12/09 |
 
 
 
@@ -96,9 +96,12 @@
 | Podman compatibility ¦ Require the reviewed Netavark iptables provider | ansible.builtin.assert | False |
 | Podman compatibility ¦ Inspect both families of compatibility tools | ansible.builtin.command | False |
 | Podman compatibility ¦ Require consistent nf_tables tools | ansible.builtin.assert | False |
+| Podman compatibility ¦ Supply Rocky kernel bridge support | ansible.builtin.import_tasks | True |
 | Podman compatibility ¦ Ensure the system configuration directory | ansible.builtin.file | True |
 | Podman compatibility ¦ Persist the explicit compatibility provider | ansible.builtin.copy | True |
 | Podman compatibility ¦ Retire only this role's provider choice | ansible.builtin.file | True |
+| Podman compatibility ¦ Inspect the Rocky module boot configuration | ansible.builtin.stat | True |
+| Podman compatibility ¦ Retire the Rocky module boot configuration | ansible.builtin.file | True |
 
 #### File: tasks/firewall_compatibility_inspect.yml
 
@@ -127,6 +130,17 @@
 | Podman compatibility ¦ Determine ownership without publishing file contents | ansible.builtin.set_fact | False |
 | Podman compatibility ¦ Preserve externally edited configuration | ansible.builtin.assert | False |
 | Podman compatibility ¦ Inspect an explicit provider transition | ansible.builtin.import_tasks | True |
+
+#### File: tasks/firewall_compatibility_rocky.yml
+
+| Name | Module | Has Conditions | Comments |
+| ---- | ------ | -------------- | -------- |
+| Podman compatibility ¦ Verify the Rocky kernel identity | ansible.builtin.assert | False | Minimal Rocky cloud guests may boot with only kernel-modules-core. |
+| Podman compatibility ¦ Inspect the booted kernel's bridge modules | ansible.builtin.command | False |  |
+| Podman compatibility ¦ Install only the matching Rocky kernel supplement | ansible.builtin.dnf | True |  |
+| Podman compatibility ¦ Report missing module support in check mode | ansible.builtin.debug | True |  |
+| Podman compatibility ¦ Load compatibility modules before invoking rootless Netavark | community.general.modprobe | True |  |
+| Podman compatibility ¦ Load the Rocky bridge modules before rootless sessions at boot | ansible.builtin.copy | True |  |
 
 #### File: tasks/main.yml
 

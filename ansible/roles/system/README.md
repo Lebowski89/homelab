@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/27 |
+| Readme update        | 2026/12/09 |
 
 
 
@@ -36,71 +36,76 @@
 | [system_guest_agent_enabled](defaults/main.yml#L12)   | bool | `True` |    
 | [system_extra_packages](defaults/main.yml#L13)   | list | `[]` |    
 | [system_package_cache_valid_time](defaults/main.yml#L14)   | int | `3600` |    
-| [system_sysctl_file](defaults/main.yml#L17)   | str | `/etc/sysctl.d/99-ubuntu-tuning.conf` |    
-| [system_limits_file](defaults/main.yml#L18)   | str | `/etc/security/limits.d/99-ubuntu.conf` |    
-| [system_limits](defaults/main.yml#L19)   | list | `[]` |    
-| [system_limits.**0**](defaults/main.yml#L20)   | dict | `{}` |    
-| [system_limits.0.**domain**](defaults/main.yml#L20)   | str | `*` |    
-| [system_limits.0.**type**](defaults/main.yml#L21)   | str | `-` |    
-| [system_limits.0.**item**](defaults/main.yml#L22)   | str | `nofile` |    
-| [system_limits.0.**value**](defaults/main.yml#L23)   | int | `100000` |    
-| [system_swap_enabled](defaults/main.yml#L27)   | bool | `False` |    
-| [system_swap_path](defaults/main.yml#L28)   | str | `/swapfile` |    
-| [system_swap_size_mb](defaults/main.yml#L29)   | int | `2048` |    
-| [system_nic_interfaces](defaults/main.yml#L32)   | dict | `{}` |    
-| [system_nic_migrate_legacy](defaults/main.yml#L34)   | bool | `False` |    
-| [system_updates_upgrade](defaults/main.yml#L37)   | bool | `True` |    
-| [system_updates_autoremove](defaults/main.yml#L38)   | bool | `False` |    
-| [system_updates_autoclean](defaults/main.yml#L39)   | bool | `False` |    
-| [system_resolved_enabled](defaults/main.yml#L43)   | bool | `False` |    
-| [system_resolved_disable_stub](defaults/main.yml#L44)   | bool | `False` |    
-| [system_resolved_manage_resolv_conf](defaults/main.yml#L45)   | str | `{{ system_resolved_disable_stub }}` |    
-| [system_resolved_manage_nsswitch](defaults/main.yml#L46)   | str | `{{ ansible_facts.pkg_mgr ¦ default('') == 'apt' }}` |    
-| [system_resolved_nsswitch_path](defaults/main.yml#L47)   | str | `/etc/nsswitch.conf` |    
-| [system_resolved_nsswitch_backup](defaults/main.yml#L48)   | bool | `True` |    
-| [system_resolved_nsswitch_hosts_line](defaults/main.yml#L49)   | str | `hosts:          files resolve [!UNAVAIL=return] dns` |    
-| [system_resolved_packages](defaults/main.yml#L50)   | str | `{{ ['libnss-resolve'] if ansible_facts.pkg_mgr == 'apt' else ['systemd-resolved'] }}` |    
-| [system_resolved_service_name](defaults/main.yml#L51)   | str | `systemd-resolved` |    
-| [system_resolved_config_dir](defaults/main.yml#L52)   | str | `/etc/systemd/resolved.conf.d` |    
-| [system_resolved_dropin_path](defaults/main.yml#L53)   | str | `{{ system_resolved_config_dir }}/99-skynet.conf` |    
-| [system_resolved_resolv_conf_path](defaults/main.yml#L54)   | str | `/etc/resolv.conf` |    
-| [system_resolved_resolv_conf_target](defaults/main.yml#L55)   | str | `<multiline value: folded_strip>` |    
-| [system_resolved_fallback_dns](defaults/main.yml#L59)   | list | `[]` |    
-| [system_resolved_fallback_dns.**0**](defaults/main.yml#L59)   | str | `1.1.1.1` |    
-| [system_resolved_fallback_dns.**1**](defaults/main.yml#L59)   | str | `9.9.9.9` |    
-| [system_resolved_cleanup_dropins](defaults/main.yml#L60)   | str | `{{ ['/etc/systemd/resolved.conf.d/no-stub-listener.conf'] if ansible_facts.pkg_mgr == 'apt' else [] }}` |    
-| [system_apt_environment](defaults/main.yml#L62)   | dict | `{}` |    
-| [system_apt_environment.**DEBIAN_FRONTEND**](defaults/main.yml#L63)   | str | `noninteractive` |    
-| [system_apt_environment.**DEBIAN_PRIORITY**](defaults/main.yml#L64)   | str | `critical` |    
-| [system_sysctl_settings](defaults/main.yml#L66)   | dict | `{}` |    
-| [system_sysctl_settings.fs.inotify.**max_user_watches**](defaults/main.yml#L67)   | int | `524288` |    
-| [system_sysctl_settings.net.core.**default_qdisc**](defaults/main.yml#L68)   | str | `fq` |    
-| [system_sysctl_settings.net.core.**rmem_max**](defaults/main.yml#L69)   | int | `67108864` |    
-| [system_sysctl_settings.net.core.**somaxconn**](defaults/main.yml#L70)   | int | `4096` |    
-| [system_sysctl_settings.net.core.**wmem_max**](defaults/main.yml#L71)   | int | `67108864` |    
-| [system_sysctl_settings.net.ipv4.conf.all.**accept_redirects**](defaults/main.yml#L72)   | int | `0` |    
-| [system_sysctl_settings.net.ipv4.conf.all.**accept_source_route**](defaults/main.yml#L73)   | int | `0` |    
-| [system_sysctl_settings.net.ipv4.conf.all.**secure_redirects**](defaults/main.yml#L74)   | int | `0` |    
-| [system_sysctl_settings.net.ipv4.**tcp_congestion_control**](defaults/main.yml#L75)   | str | `bbr` |    
-| [system_sysctl_settings.net.ipv4.**tcp_fin_timeout**](defaults/main.yml#L76)   | int | `10` |    
-| [system_sysctl_settings.net.ipv4.**tcp_max_syn_backlog**](defaults/main.yml#L77)   | int | `30000` |    
-| [system_sysctl_settings.net.ipv4.**tcp_max_tw_buckets**](defaults/main.yml#L78)   | int | `2000000` |    
-| [system_sysctl_settings.net.ipv4.**tcp_mtu_probing**](defaults/main.yml#L79)   | int | `1` |    
-| [system_sysctl_settings.net.ipv4.**tcp_rfc1337**](defaults/main.yml#L80)   | int | `1` |    
-| [system_sysctl_settings.net.ipv4.**tcp_rmem**](defaults/main.yml#L81)   | str | `4096 87380 33554432` |    
-| [system_sysctl_settings.net.ipv4.**tcp_sack**](defaults/main.yml#L82)   | int | `1` |    
-| [system_sysctl_settings.net.ipv4.**tcp_slow_start_after_idle**](defaults/main.yml#L83)   | int | `0` |    
-| [system_sysctl_settings.net.ipv4.**tcp_tw_reuse**](defaults/main.yml#L84)   | int | `2` |    
-| [system_sysctl_settings.net.ipv4.**tcp_window_scaling**](defaults/main.yml#L85)   | int | `1` |    
-| [system_sysctl_settings.net.ipv4.**tcp_wmem**](defaults/main.yml#L86)   | str | `4096 87380 33554432` |    
-| [system_sysctl_settings.net.ipv4.**udp_rmem_min**](defaults/main.yml#L87)   | int | `8192` |    
-| [system_sysctl_settings.net.ipv4.**udp_wmem_min**](defaults/main.yml#L88)   | int | `8192` |    
-| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh1**](defaults/main.yml#L89)   | int | `1024` |    
-| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh2**](defaults/main.yml#L90)   | int | `2048` |    
-| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh3**](defaults/main.yml#L91)   | int | `4096` |    
-| [system_sysctl_settings.vm.**dirty_background_ratio**](defaults/main.yml#L92)   | int | `10` |    
-| [system_sysctl_settings.vm.**dirty_ratio**](defaults/main.yml#L93)   | int | `15` |    
-| [system_sysctl_settings.vm.**swappiness**](defaults/main.yml#L94)   | int | `10` |    
+| [system_storage_zfs_enabled](defaults/main.yml#L18)   | bool | `False` |    
+| [system_storage_zfs_arc_max_mib](defaults/main.yml#L19)   | int | `512` |    
+| [system_storage_zfs_repository](defaults/main.yml#L20)   | str | `zfs-2.4-kmod` |    
+| [system_storage_groups](defaults/main.yml#L21)   | dict | `{}` |    
+| [system_storage_nfs_exports](defaults/main.yml#L22)   | list | `[]` |    
+| [system_sysctl_file](defaults/main.yml#L25)   | str | `/etc/sysctl.d/99-ubuntu-tuning.conf` |    
+| [system_limits_file](defaults/main.yml#L26)   | str | `/etc/security/limits.d/99-ubuntu.conf` |    
+| [system_limits](defaults/main.yml#L27)   | list | `[]` |    
+| [system_limits.**0**](defaults/main.yml#L28)   | dict | `{}` |    
+| [system_limits.0.**domain**](defaults/main.yml#L28)   | str | `*` |    
+| [system_limits.0.**type**](defaults/main.yml#L29)   | str | `-` |    
+| [system_limits.0.**item**](defaults/main.yml#L30)   | str | `nofile` |    
+| [system_limits.0.**value**](defaults/main.yml#L31)   | int | `100000` |    
+| [system_swap_enabled](defaults/main.yml#L35)   | bool | `False` |    
+| [system_swap_path](defaults/main.yml#L36)   | str | `/swapfile` |    
+| [system_swap_size_mb](defaults/main.yml#L37)   | int | `2048` |    
+| [system_nic_interfaces](defaults/main.yml#L40)   | dict | `{}` |    
+| [system_nic_migrate_legacy](defaults/main.yml#L42)   | bool | `False` |    
+| [system_updates_upgrade](defaults/main.yml#L45)   | bool | `True` |    
+| [system_updates_autoremove](defaults/main.yml#L46)   | bool | `False` |    
+| [system_updates_autoclean](defaults/main.yml#L47)   | bool | `False` |    
+| [system_resolved_enabled](defaults/main.yml#L51)   | bool | `False` |    
+| [system_resolved_disable_stub](defaults/main.yml#L52)   | bool | `False` |    
+| [system_resolved_manage_resolv_conf](defaults/main.yml#L53)   | str | `{{ system_resolved_disable_stub }}` |    
+| [system_resolved_manage_nsswitch](defaults/main.yml#L54)   | str | `{{ ansible_facts.pkg_mgr ¦ default('') == 'apt' }}` |    
+| [system_resolved_nsswitch_path](defaults/main.yml#L55)   | str | `/etc/nsswitch.conf` |    
+| [system_resolved_nsswitch_backup](defaults/main.yml#L56)   | bool | `True` |    
+| [system_resolved_nsswitch_hosts_line](defaults/main.yml#L57)   | str | `hosts:          files resolve [!UNAVAIL=return] dns` |    
+| [system_resolved_packages](defaults/main.yml#L58)   | str | `{{ ['libnss-resolve'] if ansible_facts.pkg_mgr == 'apt' else ['systemd-resolved'] }}` |    
+| [system_resolved_service_name](defaults/main.yml#L59)   | str | `systemd-resolved` |    
+| [system_resolved_config_dir](defaults/main.yml#L60)   | str | `/etc/systemd/resolved.conf.d` |    
+| [system_resolved_dropin_path](defaults/main.yml#L61)   | str | `{{ system_resolved_config_dir }}/99-skynet.conf` |    
+| [system_resolved_resolv_conf_path](defaults/main.yml#L62)   | str | `/etc/resolv.conf` |    
+| [system_resolved_resolv_conf_target](defaults/main.yml#L63)   | str | `<multiline value: folded_strip>` |    
+| [system_resolved_fallback_dns](defaults/main.yml#L67)   | list | `[]` |    
+| [system_resolved_fallback_dns.**0**](defaults/main.yml#L67)   | str | `1.1.1.1` |    
+| [system_resolved_fallback_dns.**1**](defaults/main.yml#L67)   | str | `9.9.9.9` |    
+| [system_resolved_cleanup_dropins](defaults/main.yml#L68)   | str | `{{ ['/etc/systemd/resolved.conf.d/no-stub-listener.conf'] if ansible_facts.pkg_mgr == 'apt' else [] }}` |    
+| [system_apt_environment](defaults/main.yml#L70)   | dict | `{}` |    
+| [system_apt_environment.**DEBIAN_FRONTEND**](defaults/main.yml#L71)   | str | `noninteractive` |    
+| [system_apt_environment.**DEBIAN_PRIORITY**](defaults/main.yml#L72)   | str | `critical` |    
+| [system_sysctl_settings](defaults/main.yml#L74)   | dict | `{}` |    
+| [system_sysctl_settings.fs.inotify.**max_user_watches**](defaults/main.yml#L75)   | int | `524288` |    
+| [system_sysctl_settings.net.core.**default_qdisc**](defaults/main.yml#L76)   | str | `fq` |    
+| [system_sysctl_settings.net.core.**rmem_max**](defaults/main.yml#L77)   | int | `67108864` |    
+| [system_sysctl_settings.net.core.**somaxconn**](defaults/main.yml#L78)   | int | `4096` |    
+| [system_sysctl_settings.net.core.**wmem_max**](defaults/main.yml#L79)   | int | `67108864` |    
+| [system_sysctl_settings.net.ipv4.conf.all.**accept_redirects**](defaults/main.yml#L80)   | int | `0` |    
+| [system_sysctl_settings.net.ipv4.conf.all.**accept_source_route**](defaults/main.yml#L81)   | int | `0` |    
+| [system_sysctl_settings.net.ipv4.conf.all.**secure_redirects**](defaults/main.yml#L82)   | int | `0` |    
+| [system_sysctl_settings.net.ipv4.**tcp_congestion_control**](defaults/main.yml#L83)   | str | `bbr` |    
+| [system_sysctl_settings.net.ipv4.**tcp_fin_timeout**](defaults/main.yml#L84)   | int | `10` |    
+| [system_sysctl_settings.net.ipv4.**tcp_max_syn_backlog**](defaults/main.yml#L85)   | int | `30000` |    
+| [system_sysctl_settings.net.ipv4.**tcp_max_tw_buckets**](defaults/main.yml#L86)   | int | `2000000` |    
+| [system_sysctl_settings.net.ipv4.**tcp_mtu_probing**](defaults/main.yml#L87)   | int | `1` |    
+| [system_sysctl_settings.net.ipv4.**tcp_rfc1337**](defaults/main.yml#L88)   | int | `1` |    
+| [system_sysctl_settings.net.ipv4.**tcp_rmem**](defaults/main.yml#L89)   | str | `4096 87380 33554432` |    
+| [system_sysctl_settings.net.ipv4.**tcp_sack**](defaults/main.yml#L90)   | int | `1` |    
+| [system_sysctl_settings.net.ipv4.**tcp_slow_start_after_idle**](defaults/main.yml#L91)   | int | `0` |    
+| [system_sysctl_settings.net.ipv4.**tcp_tw_reuse**](defaults/main.yml#L92)   | int | `2` |    
+| [system_sysctl_settings.net.ipv4.**tcp_window_scaling**](defaults/main.yml#L93)   | int | `1` |    
+| [system_sysctl_settings.net.ipv4.**tcp_wmem**](defaults/main.yml#L94)   | str | `4096 87380 33554432` |    
+| [system_sysctl_settings.net.ipv4.**udp_rmem_min**](defaults/main.yml#L95)   | int | `8192` |    
+| [system_sysctl_settings.net.ipv4.**udp_wmem_min**](defaults/main.yml#L96)   | int | `8192` |    
+| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh1**](defaults/main.yml#L97)   | int | `1024` |    
+| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh2**](defaults/main.yml#L98)   | int | `2048` |    
+| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh3**](defaults/main.yml#L99)   | int | `4096` |    
+| [system_sysctl_settings.vm.**dirty_background_ratio**](defaults/main.yml#L100)   | int | `10` |    
+| [system_sysctl_settings.vm.**dirty_ratio**](defaults/main.yml#L101)   | int | `15` |    
+| [system_sysctl_settings.vm.**swappiness**](defaults/main.yml#L102)   | int | `10` |    
 
 
 ### Vars
@@ -223,6 +228,7 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | ---- | ------ | -------------- | -----|
 | System ¦ Validate platform and feature selection | ansible.builtin.include_tasks | False |  |
 | System ¦ Install baseline packages | ansible.builtin.include_tasks | True |  |
+| System ¦ Configure explicitly enabled ZFS storage | ansible.builtin.include_tasks | True |  |
 | System ¦ Configure kernel settings | ansible.builtin.include_tasks | True |  |
 | System ¦ Bound persistent logs and schedule rotation checks | ansible.builtin.include_tasks | True |  |
 | System ¦ Configure login-session limits | ansible.builtin.include_tasks | True |  |
@@ -328,6 +334,42 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | System resolver ¦ Inspect image-based deployment before direct imports | ansible.builtin.stat | False |
 | System resolver ¦ Reject image-based deployment before mutation | ansible.builtin.assert | False |
 | System resolver ¦ Validate RPM ownership before baseline or resolver changes | ansible.builtin.include_tasks | True |
+
+#### File: tasks/storage.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Storage ¦ Validate the host and OpenZFS inputs | ansible.builtin.assert | False |
+| Storage ¦ Validate restricted read-only export declarations | ansible.builtin.assert | False |
+| Storage ¦ Validate the dedicated storage group allocations | ansible.builtin.assert | False |
+| Storage ¦ Refuse to renumber an existing storage group | ansible.builtin.command | False |
+| Storage ¦ Trust the published OpenZFS EL10 signing key | ansible.builtin.rpm_key | False |
+| Storage ¦ Check for the official repository configuration | ansible.builtin.stat | False |
+| Storage ¦ Install the official OpenZFS release package | ansible.builtin.dnf | True |
+| Storage ¦ Disable the default DKMS repository | community.general.ini_file | True |
+| Storage ¦ Install the selected signed kernel module and utilities | ansible.builtin.dnf | True |
+| Storage ¦ Persist the OpenZFS ARC limit | ansible.builtin.copy | False |
+| Storage ¦ Load ZFS at boot | ansible.builtin.copy | False |
+| Storage ¦ Load ZFS now | community.general.modprobe | True |
+| Storage ¦ Inspect the user-space and running kernel module versions | ansible.builtin.command | True |
+| Storage ¦ Reject disagreement between OpenZFS utilities and the loaded module | ansible.builtin.assert | True |
+| Storage ¦ Read the active ARC limit | ansible.builtin.command | True |
+| Storage ¦ Reconcile the live ARC limit without unloading ZFS | ansible.builtin.shell | True |
+| Storage ¦ Install the exact ZFS mount check | ansible.builtin.copy | False |
+| Storage ¦ Ensure the approved storage groups exist | ansible.builtin.group | False |
+| Storage ¦ Configure native read-only NFS exports | ansible.builtin.include_tasks | True |
+
+#### File: tasks/storage_nfs.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Storage ¦ Install the native NFS server | ansible.builtin.dnf | False |
+| Storage ¦ Verify each export resides on its intended ZFS mount | ansible.builtin.command | True |
+| Storage ¦ Ensure NFS configuration directories exist | ansible.builtin.file | False |
+| Storage ¦ Install the NFS mount guard | ansible.builtin.template | False |
+| Storage ¦ Publish restricted read-only exports | ansible.builtin.template | False |
+| Storage ¦ Reconcile the NFS service | ansible.builtin.systemd_service | True |
+| Storage ¦ Reconcile active exports through the guarded unit | ansible.builtin.systemd_service | True |
 
 #### File: tasks/swap.yml
 

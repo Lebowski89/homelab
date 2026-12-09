@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/27 |
+| Readme update        | 2026/12/09 |
 
 
 
@@ -83,6 +83,7 @@
 | Podman services ¦ Add Podman secret definitions | ansible.builtin.set_fact | False |  |
 | Podman services ¦ Build application template values | ansible.builtin.include_role | True |  |
 | Podman services ¦ Store application template values | ansible.builtin.set_fact | False |  |
+| Podman services ¦ Check externally managed storage before preparing application files | ansible.builtin.command | True |  |
 | Podman services ¦ Prepare service files and directories | ansible.builtin.include_role | False |  |
 | Podman services ¦ Retire the blocking host logrotate start hook after switching Traefik policies | ansible.builtin.file | True |  |
 | Podman services ¦ Load the Traefik reopen unit and reconcile removal of the legacy hook | ansible.builtin.systemd_service | True |  |
@@ -186,6 +187,8 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Decide how to manage rootless account | ansible.builtin.set_fact | True |  |
 | Execution ¦ Ensure execution state directory exists | ansible.builtin.file | True |  |
 | Execution ¦ Ensure account marker directory exists | ansible.builtin.file | True |  |
+| Execution ¦ Verify requested storage group identities are provisioned | ansible.builtin.command | True |  |
+| Execution ¦ Add declared storage groups to an existing proven account | ansible.builtin.user | True |  |
 | Execution ¦ Create dedicated rootless primary group | ansible.builtin.group | True |  |
 | Execution ¦ Create dedicated rootless account | ansible.builtin.user | True |  |
 | Execution ¦ Read dedicated rootless account details | ansible.builtin.getent | True |  |
@@ -205,10 +208,20 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Check rootless account linger state | ansible.builtin.stat | True |  |
 | Execution ¦ Enable rootless account linger | ansible.builtin.command | True |  |
 | Execution ¦ Start rootless user systemd manager | ansible.builtin.systemd_service | True |  |
+| Execution ¦ Refresh group membership in the dedicated user manager | ansible.builtin.include_tasks | True |  |
 | Execution ¦ Verify rootless runtime directory exists | ansible.builtin.stat | True |  |
 | Execution ¦ Ensure rootless Podman directories exist | ansible.builtin.file | True |  |
 | Execution ¦ Manage rootless pasta network drop-in | ansible.builtin.template | True |  |
 | Execution ¦ Verify rootless user systemd manager | ansible.builtin.command | True |  |
+
+#### File: tasks/sub_tasks/execution_manager_groups.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Execution ¦ Read the dedicated user manager PID | ansible.builtin.command | False |
+| Execution ¦ Read the groups inherited by the dedicated user manager | ansible.builtin.command | False |
+| Execution ¦ Read the account's current numeric groups | ansible.builtin.command | False |
+| Execution ¦ Restart only the dedicated manager if its supplementary groups changed | ansible.builtin.systemd_service | True |
 
 #### File: tasks/sub_tasks/finish_remove.yml
 
