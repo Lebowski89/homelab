@@ -5,6 +5,8 @@ workloads. The Rocky OS disk remains independent of ZFS. The only ZFS pool on
 Rocky during the rehearsal is `phase1rocky`, created on the disposable 8 GiB
 virtual disk with serial `PHASE1ZFS9100`. Guest power state and the scratch disk
 are temporary Proxmox changes outside the VM's OpenTofu configuration.
+See [application rehearsal and cutover](rocky-storage-cutover.md) for the
+later bridge repair, application acceptance and production gates.
 
 ## OpenZFS and NFS
 
@@ -71,9 +73,8 @@ An ACL granting only read access does not permit a non-owner to link an
 ordinary file under Linux's protected-hardlink rule. Preserve that rule and
 SELinux enforcing.
 
-The scratch rootless Quadlet used direct pasta. The existing Rocky
-iptables-compatibility bridge failed its Netavark MASQUERADE setup. Validate
-the final protected traffic path before onboarding production containers.
+The Phase 1 scratch rootless Quadlet used direct pasta after the Rocky
+iptables-compatibility bridge failed its Netavark MASQUERADE setup.
 Assess qBittorrent separately. The existing rootless adapter rejects TUN and
 `CAP_NET_ADMIN` declarations. Prefer a scoped rootful Quadlet if an isolated
 trial cannot demonstrate PIA WireGuard, automatic port forwarding, DNS
@@ -88,9 +89,8 @@ inherited GID 24000. Filesystem probes in the Radarr, Sonarr and Qui images
 linked it under their effective identities. It retained one inode across
 four names, then three after removing the Qui link. Representative legacy
 `99:100` files with `0644` and `0664` both rejected non-owner links until scoped
-ACLs granted the required rights. Full Arr import queues, native Qui
-cross-seeding, and SABnzbd/Unpackerr extraction and cleanup remain
-application-level acceptance items.
+ACLs granted the required rights. Later application-level results are
+recorded in the cutover guide.
 
 ## FireCuda consolidation
 
