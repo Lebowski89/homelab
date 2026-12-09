@@ -345,6 +345,9 @@
       home: {{ podman_services_execution_home }}
       uid: "{{ podman_services_execution_uid }}"
       gid: "{{ podman_services_execution_gid }}"
+      {% if podman_services_execution.storage_groups | default([]) %}
+      storage_groups: {{ podman_services_execution.storage_groups | to_json }}
+      {% endif %}
       {% endif %}
       resources:
       {{ podman_services_execution_resource_state | to_nice_yaml(indent=2, sort_keys=false) | indent(2, true) }}

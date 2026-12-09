@@ -577,13 +577,14 @@ def test_rootless_account_preparation_is_separate_and_safe_in_check_mode():
 
     assert account["ansible.builtin.user"] == {
         "name": "{{ podman_services_execution.host_user }}",
+        "uid": "{{ podman_services_execution.host_id | default(omit) }}",
         "comment": "Managed rootless Podman account for {{ podman_services_service.name }}",
         "home": "{{ podman_services_execution_home }}",
         "create_home": True,
         "shell": "{{ podman_services_nologin_shell }}",
         "password_lock": True,
         "group": "{{ podman_services_execution.host_user }}",
-        "groups": "",
+        "groups": "{{ podman_services_execution.storage_groups | default([]) | join(',') }}",
         "append": False,
         "state": "present",
     }
@@ -775,7 +776,7 @@ def test_rootless_account_is_inspected_before_any_account_mutation_and_uses_a_de
     assert "podman_rootless_account_contract" in str(tasks[decision])
     assert tasks[group]["ansible.builtin.group"]["name"] == "{{ podman_services_execution.host_user }}"
     assert tasks[account]["ansible.builtin.user"]["group"] == "{{ podman_services_execution.host_user }}"
-    assert tasks[account]["ansible.builtin.user"]["groups"] == ""
+    assert tasks[account]["ansible.builtin.user"]["append"] is False
 
 
 def test_remove_and_drift_select_persisted_active_owner_without_creating_rootless_state():
