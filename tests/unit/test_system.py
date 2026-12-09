@@ -25,6 +25,7 @@ def _instrument_system_tasks(tasks):
         "community.general.sefcontext",
         "community.general.serestorecon",
         "community.general.listen_ports_facts",
+        "community.general.modprobe",
         "get_url",
         "unarchive",
         "rpm_key",
@@ -112,6 +113,8 @@ class ActionModule(ActionBase):
         if module == 'copy' and options.get('src') == 'docker-iptables-compat.conf':
             record['content'] = (Path(v['role_path']) / 'files' / options['src']).read_text()
         if module == 'copy' and options.get('dest') == '/etc/docker/daemon.json':
+            record['content'] = options['content']
+        if module == 'copy' and options.get('dest') == '/etc/modules-load.d/40-skynet-netavark-iptables.conf':
             record['content'] = options['content']
         if module == 'copy' and options.get('dest') == v.get('system_resolved_dropin_path', '/etc/systemd/resolved.conf.d/99-skynet.conf'):
             record['content'] = options['content']
@@ -265,7 +268,7 @@ class ActionModule(ActionBase):
                                    and Path(path).name != options.get('excludes')]
             else:
                 result['files'] = [{'path': '/etc/systemd/system/multi-user.target.wants/' + unit} for unit in v.get('fixture_nic_enabled', [])]
-        elif module == 'file' and options.get('path', '').endswith('/40-skynet-docker-compat.conf') and options.get('state') == 'absent':
+        elif module == 'file' and options.get('path', '').endswith(('/40-skynet-docker-compat.conf', '/40-skynet-netavark-iptables.conf')) and options.get('state') == 'absent':
             result['changed'] = options['path'] in state.get('podman_files', {})
             if not self._play_context.check_mode:
                 state.get('podman_files', {}).pop(options['path'], None)
@@ -387,9 +390,10 @@ class ActionModule(ActionBase):
                     result['stdout'] = v.get('fixture_podman_version', 'podman version 5.4.2')
                     result['rc'] = 0 if result['stdout'] else 2
             elif command == 'modinfo':
-                available = state.get('docker_addrtype_available', not v.get('fixture_addrtype_missing', False))
+                missing = v.get('fixture_addrtype_missing', False) if argv[-1] == 'xt_addrtype' else argv[-1] in v.get('fixture_bridge_modules_missing', [])
+                available = state.get('docker_addrtype_available', not missing)
                 result['rc'] = 0 if available else 1
-                result['stdout'] = '/fixture/xt_addrtype.ko.xz' if available else ''
+                result['stdout'] = '/fixture/' + argv[-1] + '.ko.xz' if available else ''
             elif command == 'rpm':
                 available = state.get('docker_addrtype_available', False)
                 kernel_package = 'kernel-modules-extra-' + v['ansible_facts']['kernel']

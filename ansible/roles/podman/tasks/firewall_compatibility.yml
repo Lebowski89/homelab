@@ -60,6 +60,12 @@
         loop_var: podman_docker_compat_tool_result
         label: "{{ podman_docker_compat_tool_result.podman_docker_compat_tool }}"
 
+- name: Podman compatibility | Supply Rocky kernel bridge support
+  when:
+    - podman_docker_iptables_compatibility
+    - ansible_facts.distribution | default('') == 'Rocky'
+  ansible.builtin.import_tasks: firewall_compatibility_rocky.yml
+
 - name: Podman compatibility | Ensure the system configuration directory
   when:
     - not ansible_check_mode
@@ -91,4 +97,19 @@
     - podman_docker_compat_file.stat.exists
   ansible.builtin.file:
     path: /etc/containers/containers.conf.d/40-skynet-docker-compat.conf
+    state: absent
+
+- name: Podman compatibility | Inspect the Rocky module boot configuration
+  when:
+    - not ansible_check_mode
+    - not podman_docker_iptables_compatibility
+    - ansible_facts.distribution | default('') == 'Rocky'
+  ansible.builtin.stat:
+    path: /etc/modules-load.d/40-skynet-netavark-iptables.conf
+  register: podman_rocky_module_boot_config
+
+- name: Podman compatibility | Retire the Rocky module boot configuration
+  when: podman_rocky_module_boot_config.stat.exists | default(false)
+  ansible.builtin.file:
+    path: /etc/modules-load.d/40-skynet-netavark-iptables.conf
     state: absent
