@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/09 |
+| Readme update        | 2026/12/10 |
 
 
 
@@ -102,6 +102,7 @@
 | Podman services ¦ Check managed network changes | ansible.builtin.include_tasks | False |  |
 | Podman services ¦ Start and verify the protected service operation | block | False |  |
 | Podman services ¦ Record the start or removal attempt | ansible.builtin.set_fact | False |  |
+| Podman services ¦ Refresh dedicated manager groups during runtime replacement | ansible.builtin.include_tasks | True |  |
 | Podman services ¦ Manage service state | ansible.builtin.include_tasks | False |  |
 | Podman services ¦ Configure Traefik integration | ansible.builtin.include_role | True |  |
 | Podman services ¦ Remove Podman service | ansible.builtin.include_tasks | True |  |
@@ -180,6 +181,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Check selected rootless primary group | ansible.builtin.getent | True |  |
 | Execution ¦ Check selected rootless home | ansible.builtin.stat | True |  |
 | Execution ¦ Check selected account marker | ansible.builtin.stat | True |  |
+| Execution ¦ Require a trusted account marker before reading it | ansible.builtin.assert | True |  |
 | Execution ¦ Read selected account marker | ansible.builtin.slurp | True |  |
 | Execution ¦ Load selected account marker | ansible.builtin.set_fact | True |  |
 | Execution ¦ Check existing account password lock | ansible.builtin.command | True |  |
@@ -188,7 +190,6 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Ensure execution state directory exists | ansible.builtin.file | True |  |
 | Execution ¦ Ensure account marker directory exists | ansible.builtin.file | True |  |
 | Execution ¦ Verify requested storage group identities are provisioned | ansible.builtin.command | True |  |
-| Execution ¦ Add declared storage groups to an existing proven account | ansible.builtin.user | True |  |
 | Execution ¦ Create dedicated rootless primary group | ansible.builtin.group | True |  |
 | Execution ¦ Create dedicated rootless account | ansible.builtin.user | True |  |
 | Execution ¦ Read dedicated rootless account details | ansible.builtin.getent | True |  |
@@ -198,6 +199,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Check dedicated account group membership | ansible.builtin.command | True |  |
 | Execution ¦ Verify dedicated rootless account settings | ansible.builtin.assert | True |  |
 | Execution ¦ Save dedicated account ownership marker | ansible.builtin.copy | True |  |
+| Execution ¦ Add declared storage groups to the proven account | ansible.builtin.user | True |  |
 | Execution ¦ Read subordinate UID ranges | ansible.builtin.slurp | True |  |
 | Execution ¦ Read subordinate GID ranges | ansible.builtin.slurp | True |  |
 | Execution ¦ Validate subordinate ID ranges | ansible.builtin.set_fact | True |  |
@@ -208,7 +210,6 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Check rootless account linger state | ansible.builtin.stat | True |  |
 | Execution ¦ Enable rootless account linger | ansible.builtin.command | True |  |
 | Execution ¦ Start rootless user systemd manager | ansible.builtin.systemd_service | True |  |
-| Execution ¦ Refresh group membership in the dedicated user manager | ansible.builtin.include_tasks | True |  |
 | Execution ¦ Verify rootless runtime directory exists | ansible.builtin.stat | True |  |
 | Execution ¦ Ensure rootless Podman directories exist | ansible.builtin.file | True |  |
 | Execution ¦ Manage rootless pasta network drop-in | ansible.builtin.template | True |  |

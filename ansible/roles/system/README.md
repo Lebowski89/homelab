@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/09 |
+| Readme update        | 2026/12/10 |
 
 
 
@@ -337,27 +337,25 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 
 #### File: tasks/storage.yml
 
-| Name | Module | Has Conditions |
-| ---- | ------ | -------------- |
-| Storage ¦ Validate the host and OpenZFS inputs | ansible.builtin.assert | False |
-| Storage ¦ Validate restricted read-only export declarations | ansible.builtin.assert | False |
-| Storage ¦ Validate the dedicated storage group allocations | ansible.builtin.assert | False |
-| Storage ¦ Refuse to renumber an existing storage group | ansible.builtin.command | False |
-| Storage ¦ Trust the published OpenZFS EL10 signing key | ansible.builtin.rpm_key | False |
-| Storage ¦ Check for the official repository configuration | ansible.builtin.stat | False |
-| Storage ¦ Install the official OpenZFS release package | ansible.builtin.dnf | True |
-| Storage ¦ Disable the default DKMS repository | community.general.ini_file | True |
-| Storage ¦ Install the selected signed kernel module and utilities | ansible.builtin.dnf | True |
-| Storage ¦ Persist the OpenZFS ARC limit | ansible.builtin.copy | False |
-| Storage ¦ Load ZFS at boot | ansible.builtin.copy | False |
-| Storage ¦ Load ZFS now | community.general.modprobe | True |
-| Storage ¦ Inspect the user-space and running kernel module versions | ansible.builtin.command | True |
-| Storage ¦ Reject disagreement between OpenZFS utilities and the loaded module | ansible.builtin.assert | True |
-| Storage ¦ Read the active ARC limit | ansible.builtin.command | True |
-| Storage ¦ Reconcile the live ARC limit without unloading ZFS | ansible.builtin.shell | True |
-| Storage ¦ Install the exact ZFS mount check | ansible.builtin.copy | False |
-| Storage ¦ Ensure the approved storage groups exist | ansible.builtin.group | False |
-| Storage ¦ Configure native read-only NFS exports | ansible.builtin.include_tasks | True |
+| Name | Module | Has Conditions | Tags |
+| ---- | ------ | -------------- | -----|
+| Storage ¦ Refuse to renumber an existing storage group | ansible.builtin.command | False |  |
+| Storage ¦ Trust the published OpenZFS EL10 signing key | ansible.builtin.rpm_key | False |  |
+| Storage ¦ Check for the official repository configuration | ansible.builtin.stat | False |  |
+| Storage ¦ Install the official OpenZFS release package | ansible.builtin.dnf | True |  |
+| Storage ¦ Disable the default DKMS repository | community.general.ini_file | True |  |
+| Storage ¦ Install the selected signed kernel module and utilities | ansible.builtin.dnf | True |  |
+| Storage ¦ Persist the OpenZFS ARC limit | ansible.builtin.copy | False |  |
+| Storage ¦ Load ZFS at boot | ansible.builtin.copy | False |  |
+| Storage ¦ Load ZFS now | community.general.modprobe | True |  |
+| Storage ¦ Inspect the user-space and running kernel module versions | ansible.builtin.command | True |  |
+| Storage ¦ Reject disagreement between OpenZFS utilities and the loaded module | ansible.builtin.assert | True |  |
+| Storage ¦ Read the active ARC limit | ansible.builtin.command | True |  |
+| Storage ¦ Reconcile the live ARC limit without unloading ZFS | ansible.builtin.shell | True |  |
+| Storage ¦ Install the exact ZFS mount check | ansible.builtin.copy | False |  |
+| Storage ¦ Ensure the approved storage groups exist | ansible.builtin.group | False |  |
+| Storage ¦ Configure native read-only NFS exports | ansible.builtin.include_tasks | True |  |
+| Storage ¦ Retire previously managed exports when the list is empty | ansible.builtin.include_tasks | True |  |
 
 #### File: tasks/storage_nfs.yml
 
@@ -370,6 +368,26 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage ¦ Publish restricted read-only exports | ansible.builtin.template | False |
 | Storage ¦ Reconcile the NFS service | ansible.builtin.systemd_service | True |
 | Storage ¦ Reconcile active exports through the guarded unit | ansible.builtin.systemd_service | True |
+
+#### File: tasks/storage_nfs_retire.yml
+
+| Name | Module | Has Conditions | Comments |
+| ---- | ------ | -------------- | -------- |
+| Storage ¦ Identify previously managed NFS configuration | ansible.builtin.stat | False |  |
+| Storage ¦ Retire the role-owned NFS export declarations | block | True |  |
+| Storage ¦ Remove the managed export file | ansible.builtin.file | False |  |
+| Storage ¦ Reconcile configured exports without starting NFS | ansible.builtin.command | True |  |
+| Storage ¦ Remove the retired mount guard | ansible.builtin.file | False | Keep the guard until exports are reconciled so a retry can still
+identify an interrupted withdrawal after the export file was removed. |
+| Storage ¦ Load the NFS unit without the retired guard | ansible.builtin.systemd_service | True |  |
+
+#### File: tasks/storage_validate.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Storage ¦ Validate the host and OpenZFS inputs | ansible.builtin.assert | False |
+| Storage ¦ Validate restricted read-only export declarations | ansible.builtin.assert | False |
+| Storage ¦ Validate the dedicated storage group allocations | ansible.builtin.assert | False |
 
 #### File: tasks/swap.yml
 
@@ -410,18 +428,19 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 
 #### File: tasks/validate.yml
 
-| Name | Module | Has Conditions |
-| ---- | ------ | -------------- |
-| System ¦ Inspect image-based deployment marker | ansible.builtin.stat | False |
-| System ¦ Reject unsupported platforms before changes | ansible.builtin.assert | False |
-| System ¦ Validate boolean feature flags | ansible.builtin.assert | False |
-| System ¦ Reject unsupported cache maintenance | ansible.builtin.assert | True |
-| System ¦ Validate optional resolver support | ansible.builtin.import_tasks | True |
-| System ¦ Validate swap inputs before discovery | ansible.builtin.assert | True |
-| System NIC ¦ Validate interface selection mapping | ansible.builtin.assert | False |
-| System NIC ¦ Validate selected names and independent boolean settings | ansible.builtin.assert | False |
-| System NIC ¦ Reset preflight result for this role invocation | ansible.builtin.set_fact | False |
-| System ¦ Select native package list | ansible.builtin.include_vars | False |
+| Name | Module | Has Conditions | Tags |
+| ---- | ------ | -------------- | -----|
+| System ¦ Inspect image-based deployment marker | ansible.builtin.stat | False |  |
+| System ¦ Reject unsupported platforms before changes | ansible.builtin.assert | False |  |
+| System ¦ Validate boolean feature flags | ansible.builtin.assert | False |  |
+| System ¦ Validate enabled storage before baseline changes | ansible.builtin.include_tasks | True |  |
+| System ¦ Reject unsupported cache maintenance | ansible.builtin.assert | True |  |
+| System ¦ Validate optional resolver support | ansible.builtin.import_tasks | True |  |
+| System ¦ Validate swap inputs before discovery | ansible.builtin.assert | True |  |
+| System NIC ¦ Validate interface selection mapping | ansible.builtin.assert | False |  |
+| System NIC ¦ Validate selected names and independent boolean settings | ansible.builtin.assert | False |  |
+| System NIC ¦ Reset preflight result for this role invocation | ansible.builtin.set_fact | False |  |
+| System ¦ Select native package list | ansible.builtin.include_vars | False |  |
 
 
 
