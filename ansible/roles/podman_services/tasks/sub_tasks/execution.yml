@@ -155,7 +155,7 @@
 
 - name: Execution | Read and validate any pending writer switch
   ansible.builtin.include_tasks:
-    file: execution_pending.yml
+    file: "{{ role_path }}/tasks/sub_tasks/execution_pending.yml"
     apply:
       tags: [deploy, update, remove, recreate, drift, bootstrap]
   tags: [deploy, update, remove, recreate, drift, bootstrap]
@@ -523,6 +523,26 @@
   loop: "{{ podman_services_execution.storage_groups | default([]) }}"
   loop_control:
     loop_var: podman_services_storage_group
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Execution | Require the requested UID and GID to be unused before creating either identity
+  when:
+    - not ansible_check_mode
+    - podman_services_execution.mode == 'rootless'
+    - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+    - podman_services_rootless_account_plan.create | bool
+    - podman_services_execution.host_id is defined
+  ansible.builtin.command:
+    argv: [getent, "{{ podman_services_identity_database }}", "{{ podman_services_execution.host_id }}"]
+  register: podman_services_identity_lookup
+  changed_when: false
+  failed_when: >-
+    podman_services_identity_lookup.rc != 2 or
+    podman_services_identity_lookup.stdout | trim | length > 0 or
+    podman_services_identity_lookup.stderr | trim | length > 0
+  loop: [passwd, group]
+  loop_control:
+    loop_var: podman_services_identity_database
   tags: [deploy, update, recreate, bootstrap]
 
 - name: Execution | Create dedicated rootless primary group

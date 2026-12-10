@@ -1410,7 +1410,27 @@ def test_reverting_interrupted_execution_switch_requires_proof_before_releasing_
         "fixture",
         "{{ fixture_runtime_status }}",
     ]
-    retire = read("service_state.yml")[-1]
+    lifecycle = {task["name"]: task for task in read("service_state.yml")}
+    start = lifecycle["Service | Start user service"]
+    start.pop("ansible.builtin.systemd_service")
+    start.pop("become_user")
+    start["become"] = False
+    start["ansible.builtin.command"] = {
+        "argv": [
+            "/bin/sh",
+            "-ec",
+            'test -f "$1" && test ! -e "$2" && printf "start rootless\\n" >> "$3"',
+            "fixture",
+            str(pending),
+            str(guards["rootless"]),
+            str(manager_log),
+        ]
+    }
+    verify = lifecycle["Service | Verify user service is active"]
+    verify.pop("become_user")
+    verify["become"] = False
+    verify["ansible.builtin.command"]["argv"] = ["/usr/bin/test", "{{ fixture_active }}", "=", "yes"]
+    retire = lifecycle["Service | Retire the pending switch after saving the successful execution state"]
     plays = [
         {
             "hosts": "localhost",
@@ -1432,21 +1452,95 @@ def test_reverting_interrupted_execution_switch_requires_proof_before_releasing_
         podman_services_execution_transition=False,
         podman_services_execution=active,
         podman_services_quadlet_dir=str(stores["rootless"]),
+        podman_services_state="update",
+        podman_services_common_action="update",
+        fixture_active="no",
+        podman_services_container_quadlet={"changed": False},
+        podman_services_env_file={"changed": False},
+        podman_services_network_quadlet={"changed": False},
+        podman_services_volume_quadlets={"changed": False},
+        podman_services_image_pull={"changed": False},
     )
-    plays[0]["tasks"] = load + revert + [retire]
+    plays[0]["tasks"] = load + [read("image.yml")[-1]] + revert + [start, verify, retire]
 
     for failure in ("query-failed", "busy"):
         variables["fixture_runtime_status"] = failure
         result = run_local_playbook(tmp_path, plays, check_mode=False)
         assert result.returncode != 0, result.stdout + result.stderr
-        assert "Prove the abandoned writer is absent" in result.stdout
+        assert "Prove the abandoned writer is absent" in result.stdout, result.stdout + result.stderr
         assert all(guard.read_text() == guard_content for guard in guards.values())
         assert pending.read_bytes() == saved
     assert manager_log.read_text().splitlines() == ["reload rootful", "reload rootful"]
 
     variables["fixture_runtime_status"] = "absent"
     result = run_local_playbook(tmp_path, plays, check_mode=False)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert pending.read_bytes() == saved
+    assert manager_log.read_text().splitlines()[-3:] == ["reload rootful", "reload rootless", "start rootless"]
+
+    variables["fixture_active"] = "yes"
+    result = run_local_playbook(tmp_path, plays, check_mode=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not guards["rootless"].exists() and not pending.exists()
     assert guards["rootful"].read_text() == guard_content
-    assert manager_log.read_text().splitlines()[-2:] == ["reload rootful", "reload rootless"]
+    assert manager_log.read_text().splitlines()[-3:] == ["reload rootful", "reload rootless", "start rootless"]
+
+    plays[0]["tasks"] = load + [read("image.yml")[-1], start, verify, retire]
+    result = run_local_playbook(tmp_path, plays, check_mode=False)
+    assert result.returncode == 0 and "changed=0" in result.stdout, result.stdout + result.stderr
+    assert manager_log.read_text().splitlines().count("start rootless") == 2
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("response", ["unused", "uid", "gid", "failed", "inconclusive"])
+def test_numeric_identity_lookup_precedes_both_account_mutations(tmp_path, response):
+    log = tmp_path / "calls"
+    lookup = tmp_path / "getent"
+    lookup.write_text(
+        """#!/bin/sh
+printf '%s\n' "$1" >> "$LOOKUP_LOG"
+case "$LOOKUP_RESPONSE:$1" in
+  uid:passwd) echo 'occupied:x:24001:24001::/:/bin/false'; exit 0 ;;
+  gid:group)  echo 'occupied:x:24001:'; exit 0 ;;
+  failed:passwd) exit 3 ;;
+  inconclusive:group) echo 'lookup unavailable' >&2; exit 2 ;;
+  *) exit 2 ;;
+esac
+"""
+    )
+    lookup.chmod(0o755)
+    path = REPO_ROOT / "ansible/roles/podman_services/tasks/sub_tasks/execution.yml"
+    tasks = yaml.safe_load(path.read_text())
+    selected = []
+    for task in tasks:
+        if task["name"].startswith("Execution | Require the requested UID"):
+            task["ansible.builtin.command"]["argv"][0] = str(lookup)
+            selected.append(task)
+        for module in ("ansible.builtin.group", "ansible.builtin.user"):
+            if module in task:
+                task.pop(module)
+                task["ansible.builtin.command"] = {"argv": ["/bin/sh", "-c", 'echo "$1" >> "$LOOKUP_LOG"', "fixture", module]}
+                selected.append(task)
+    result = run_local_playbook(
+        tmp_path,
+        [
+            {
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "environment": {"LOOKUP_LOG": str(log), "LOOKUP_RESPONSE": response},
+                "vars": {
+                    "podman_services_execution": {"mode": "rootless", "host_id": 24001},
+                    "podman_services_common_action": "deploy",
+                    "podman_services_rootless_account_plan": {"create": True},
+                },
+                "tasks": selected,
+            }
+        ],
+        check_mode=False,
+    )
+    assert (result.returncode == 0) == (response == "unused"), result.stdout + result.stderr
+    expected = ["passwd", "group"]
+    if response == "unused":
+        expected += ["ansible.builtin.group", "ansible.builtin.user"]
+    assert log.read_text().splitlines() == expected

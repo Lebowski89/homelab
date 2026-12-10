@@ -143,13 +143,16 @@
 - name: Service | Start system service
   when:
     - not ansible_check_mode
-    - podman_services_state in ['deploy', 'bootstrap']
+    - >-
+      podman_services_state in ['deploy', 'bootstrap'] or
+      (podman_services_state == 'update' and podman_services_pending_reverted
+       and not (podman_services_requires_restart | bool))
     - podman_services_execution.mode == 'rootful'
     - not (podman_services_execution_transition | bool)
   ansible.builtin.systemd_service:
     name: "{{ podman_services_unit_name }}"
     state: started
-  tags: [deploy, bootstrap]
+  tags: [deploy, update, bootstrap]
 
 - name: Service | Stop shared-network services before update
   when:
@@ -220,7 +223,10 @@
 - name: Service | Start user service
   when:
     - not ansible_check_mode
-    - podman_services_state in ['deploy', 'bootstrap']
+    - >-
+      podman_services_state in ['deploy', 'bootstrap'] or
+      (podman_services_state == 'update' and podman_services_pending_reverted
+       and not (podman_services_requires_restart | bool))
     - podman_services_execution.mode == 'rootless'
     - not (podman_services_execution_transition | bool)
   become: true
@@ -230,7 +236,7 @@
     scope: user
     name: "{{ podman_services_unit_name }}"
     state: started
-  tags: [deploy, bootstrap]
+  tags: [deploy, update, bootstrap]
 
 - name: Service | Restart user service when configuration changed
   when:
