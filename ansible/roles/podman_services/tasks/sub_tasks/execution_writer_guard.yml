@@ -33,6 +33,7 @@
       - podman_services_guard_stat.stat.isreg
       - podman_services_guard_stat.stat.nlink == 1
       - podman_services_guard_stat.stat.uid == 0
+      - podman_services_guard_stat.stat.mode == '0644'
       - podman_services_guard_stat.stat.checksum == (podman_services_guard_content | hash('sha1'))
 
 - name: Execution guard | Create the scoped Quadlet drop-in directory

@@ -1,0 +1,95 @@
+---
+
+- name: Execution revert | Verify the recorded replacement account still exists
+  when: podman_services_pending.replacement != 'root'
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ podman_services_pending.replacement }}"
+    fail_key: true
+  register: podman_services_pending_passwd
+
+- name: Execution revert | Derive the conflicting manager's home and UID
+  ansible.builtin.set_fact:
+    podman_services_pending_home: >-
+      {{ podman_services_rootless_home_root ~ '/' ~ podman_services_pending.replacement }}
+
+- name: Execution revert | Verify the recorded replacement identity and managed directory
+  ansible.builtin.assert:
+    that:
+      - >-
+        podman_services_quadlet_dir == (
+          podman_services_active_execution.quadlet_dir | default(
+            podman_services_active_execution.home ~ '/.config/containers/systemd'
+            if podman_services_active_execution.mode == 'rootless' else podman_services_system_quadlet_dir
+          )
+        )
+      - >-
+        podman_services_pending.replacement_quadlet_dir ==
+        (podman_services_system_quadlet_dir if podman_services_pending.replacement == 'root'
+         else podman_services_pending_home ~ '/.config/containers/systemd')
+      - >-
+        podman_services_pending.replacement == 'root'
+        or (
+          podman_services_pending_passwd.ansible_facts.getent_passwd[podman_services_pending.replacement][1] | int
+            == podman_services_pending.replacement_uid
+          and podman_services_pending_passwd.ansible_facts.getent_passwd[podman_services_pending.replacement][4]
+            == podman_services_pending_home
+        )
+    fail_msg: "The conflicting replacement account or managed Quadlet directory can no longer be verified."
+
+- name: Execution revert | Select the conflicting local Podman store
+  ansible.builtin.set_fact:
+    podman_services_pending_environment: >-
+      {{
+        {
+          'HOME': podman_services_pending_home,
+          'XDG_RUNTIME_DIR': '/run/user/' ~ podman_services_pending.replacement_uid,
+          'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/' ~ podman_services_pending.replacement_uid ~ '/bus'
+        } if podman_services_pending.replacement != 'root' else {}
+      }}
+
+- name: Execution revert | Guard the abandoned replacement and reload its manager
+  ansible.builtin.include_tasks:
+    file: execution_writer_guard.yml
+  vars:
+    podman_services_guard_quadlet_dir: "{{ podman_services_pending.replacement_quadlet_dir }}"
+    podman_services_guard_execution:
+      mode: "{{ 'rootful' if podman_services_pending.replacement == 'root' else 'rootless' }}"
+      host_user: "{{ podman_services_pending.replacement }}"
+    podman_services_guard_environment: "{{ podman_services_pending_environment }}"
+    podman_services_guard_blocked: true
+    podman_services_guard_reload: true
+
+- name: Execution revert | Prove the replacement manager has no active or starting service
+  become: true
+  become_user: "{{ podman_services_pending.replacement }}"
+  environment: "{{ podman_services_pending_environment }}"
+  ansible.builtin.command:
+    argv: >-
+      {{
+        ['systemctl'] + (['--user'] if podman_services_pending.replacement != 'root' else [])
+        + ['show', '--property=ActiveState', '--value', podman_services_unit_name]
+      }}
+  register: podman_services_pending_unit
+  changed_when: false
+  failed_when: podman_services_pending_unit.rc != 0 or podman_services_pending_unit.stdout | trim not in ['inactive', 'failed']
+
+- name: Execution revert | Prove the abandoned writer is absent
+  become: true
+  become_user: "{{ podman_services_pending.replacement }}"
+  environment: "{{ podman_services_pending_environment }}"
+  ansible.builtin.command:
+    argv: [podman, --remote=false, ps, --quiet, --filter, "name=^{{ podman_services_service.unit_name | regex_escape }}$"]
+  register: podman_services_pending_writer
+  changed_when: false
+  failed_when: podman_services_pending_writer.rc != 0 or podman_services_pending_writer.stdout | trim | length > 0
+
+- name: Execution revert | Release the persisted writer and reload its manager
+  ansible.builtin.include_tasks:
+    file: execution_writer_guard.yml
+  vars:
+    podman_services_guard_quadlet_dir: "{{ podman_services_quadlet_dir }}"
+    podman_services_guard_execution: "{{ podman_services_execution }}"
+    podman_services_guard_environment: "{{ podman_services_runtime_environment }}"
+    podman_services_guard_blocked: false
+    podman_services_guard_reload: true

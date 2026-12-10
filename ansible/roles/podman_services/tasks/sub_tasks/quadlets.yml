@@ -145,9 +145,20 @@
           Repair the reported permission/ownership or managed-file failure, then retry
           this operation or scoped removal. See the original failure above.
 
-- name: Quadlets | Guard the replacement before publishing its definition
+- name: Quadlets | Record transition ownership before guarding the replacement
   when:
     - podman_services_execution_transition | bool
+    - not ansible_check_mode
+    - podman_services_state in ['deploy', 'update', 'recreate', 'bootstrap']
+  ansible.builtin.include_tasks:
+    file: execution_pending_save.yml
+    apply:
+      tags: [deploy, update, recreate, bootstrap]
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Quadlets | Guard the replacement before publishing its definition
+  when:
+    - podman_services_execution_transition or podman_services_pending_reverted
     - not ansible_check_mode
     - podman_services_state in ['deploy', 'update', 'recreate', 'bootstrap']
   ansible.builtin.include_tasks:

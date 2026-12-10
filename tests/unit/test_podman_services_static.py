@@ -726,9 +726,13 @@ def test_transition_validates_target_before_stopping_previous_and_cleans_only_af
     transition = next(
         task for task in EXECUTION_TRANSITION_TASK_LIST if task["name"] == "Execution switch | Start service with new execution settings"
     )
-    assert PREPARE_TASK_NAMES.index("Quadlets | Guard the replacement before publishing its definition") < PREPARE_TASK_NAMES.index(
-        "Quadlets | Write container Quadlet"
+    guard = next(task for task in PREPARE_TASK_LIST if task["name"] == "Quadlets | Guard the replacement before publishing its definition")
+    assert (
+        PREPARE_TASK_NAMES.index("Quadlets | Record transition ownership before guarding the replacement")
+        < PREPARE_TASK_LIST.index(guard)
+        < PREPARE_TASK_NAMES.index("Quadlets | Write container Quadlet")
     )
+    assert "podman_services_execution_transition or podman_services_pending_reverted" in guard["when"]
     assert EXECUTION_TRANSITION_TASK_NAMES.index("Execution switch | Block automatic revival of the previous writer") < (
         EXECUTION_TRANSITION_TASK_NAMES.index("Execution switch | Stop previous system service")
     )

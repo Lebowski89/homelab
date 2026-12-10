@@ -61,6 +61,7 @@ def test_explicit_choice_converges_and_can_be_retired_without_runtime_lifecycle(
     provider = next(index for index, call in enumerate(calls) if call["module"] == "copy" and call["options"]["dest"] == CONFIG)
     modules = [(index, call["options"]["name"]) for index, call in enumerate(calls) if call["module"] == "community.general.modprobe"]
     assert [name for _, name in modules] == ["nft_compat", "xt_MASQUERADE"]
+    assert all(calls[index]["options"]["state"] == "present" for index, _ in modules)
     assert all(index < provider for index, _ in modules)
     commands = [call["options"]["argv"] for call in calls if call["module"] == "command"]
     assert all(command[0] not in {"nft", "firewall-cmd", "systemctl", "docker"} for command in commands)

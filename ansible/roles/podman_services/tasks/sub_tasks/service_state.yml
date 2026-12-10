@@ -116,6 +116,17 @@
       tags: [deploy, update, recreate, bootstrap]
   tags: [deploy, update, recreate, bootstrap]
 
+- name: Service | Recover the persisted writer when its pending switch was reverted
+  when:
+    - not ansible_check_mode
+    - podman_services_state in ['deploy', 'update', 'recreate', 'bootstrap']
+    - podman_services_pending_reverted
+  ansible.builtin.include_tasks:
+    file: execution_pending_revert.yml
+    apply:
+      tags: [deploy, update, recreate, bootstrap]
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Service | Refresh groups for an unchanged execution account
   when:
     - not ansible_check_mode
@@ -364,4 +375,14 @@
       {% endif %}
       resources:
       {{ podman_services_execution_resource_state | to_nice_yaml(indent=2, sort_keys=false) | indent(2, true) }}
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Service | Retire the pending switch after saving the successful execution state
+  when:
+    - not ansible_check_mode
+    - podman_services_state in ['deploy', 'update', 'recreate', 'bootstrap']
+    - podman_services_execution_transition or podman_services_pending | length > 0
+  ansible.builtin.file:
+    path: "{{ podman_services_execution_state_path }}.pending"
+    state: absent
   tags: [deploy, update, recreate, bootstrap]

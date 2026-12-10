@@ -153,6 +153,13 @@
       }}
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+- name: Execution | Read and validate any pending writer switch
+  ansible.builtin.include_tasks:
+    file: execution_pending.yml
+    apply:
+      tags: [deploy, update, remove, recreate, drift, bootstrap]
+  tags: [deploy, update, remove, recreate, drift, bootstrap]
+
 - name: Execution | Apply selected execution settings
   ansible.builtin.set_fact:
     podman_services_execution: "{{ podman_services_operation_execution }}"
