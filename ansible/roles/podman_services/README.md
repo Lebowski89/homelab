@@ -167,6 +167,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Determine current execution settings | ansible.builtin.set_fact | False |  |
 | Execution ¦ Store current execution settings | ansible.builtin.set_fact | False |  |
 | Execution ¦ Select execution settings for this action | ansible.builtin.set_fact | False |  |
+| Execution ¦ Read and validate any pending writer switch | ansible.builtin.include_tasks | False |  |
 | Execution ¦ Apply selected execution settings | ansible.builtin.set_fact | False |  |
 | Execution ¦ Validate managed rootless pasta configuration | ansible.builtin.set_fact | True |  |
 | Execution ¦ Report planned rootless pasta configuration | ansible.builtin.debug | True |  |
@@ -222,6 +223,39 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Read the groups inherited by the dedicated user manager | ansible.builtin.command | False |
 | Execution ¦ Read the account's current numeric groups | ansible.builtin.command | False |
 | Execution ¦ Restart only the dedicated manager if its supplementary groups changed | ansible.builtin.systemd_service | True |
+
+#### File: tasks/sub_tasks/execution_pending.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Execution pending ¦ Inspect the transition record without following links | ansible.builtin.stat | False |
+| Execution pending ¦ Require a trusted transition record | ansible.builtin.assert | True |
+| Execution pending ¦ Read the transition record | ansible.builtin.slurp | True |
+| Execution pending ¦ Select the persisted and declared writers | ansible.builtin.set_fact | False |
+| Execution pending ¦ Validate transition ownership and reject a third writer | ansible.builtin.assert | True |
+| Execution pending ¦ Detect a declaration reverted to the persisted writer | ansible.builtin.set_fact | False |
+
+#### File: tasks/sub_tasks/execution_pending_revert.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Execution revert ¦ Verify the recorded replacement account still exists | ansible.builtin.getent | True |
+| Execution revert ¦ Derive the conflicting manager's home and UID | ansible.builtin.set_fact | False |
+| Execution revert ¦ Verify the recorded replacement identity and managed directory | ansible.builtin.assert | False |
+| Execution revert ¦ Select the conflicting local Podman store | ansible.builtin.set_fact | False |
+| Execution revert ¦ Guard the abandoned replacement and reload its manager | ansible.builtin.include_tasks | False |
+| Execution revert ¦ Prove the replacement manager has no active or starting service | ansible.builtin.command | False |
+| Execution revert ¦ Prove the abandoned writer is absent | ansible.builtin.command | False |
+| Execution revert ¦ Release the persisted writer and reload its manager | ansible.builtin.include_tasks | False |
+
+#### File: tasks/sub_tasks/execution_pending_save.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Execution pending ¦ Identify the prepared replacement account | ansible.builtin.set_fact | False |
+| Execution pending ¦ Refuse a changed replacement identity on retry | ansible.builtin.assert | True |
+| Execution pending ¦ Ensure the managed state directory exists | ansible.builtin.file | False |
+| Execution pending ¦ Save the exact writer pair before writing guards | ansible.builtin.copy | False |
 
 #### File: tasks/sub_tasks/execution_writer_guard.yml
 
@@ -300,6 +334,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Quadlets ¦ Read the obsolete environment marker privately | ansible.builtin.slurp | True |  |  |
 | Quadlets ¦ Require the generated marker before retiring the environment file | ansible.builtin.assert | True |  |  |
 | Quadlets ¦ Remove only the proved obsolete environment file | ansible.builtin.file | True |  |  |
+| Quadlets ¦ Record transition ownership before guarding the replacement | ansible.builtin.include_tasks | True |  |  |
 | Quadlets ¦ Guard the replacement before publishing its definition | ansible.builtin.include_tasks | True |  |  |
 | Quadlets ¦ Write container Quadlet | ansible.builtin.template | True |  |  |
 
@@ -352,6 +387,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Service ¦ Verify user units without the live manager socket | ansible.builtin.command | False |  |
 | Service ¦ Stop shared-network services before execution change | ansible.builtin.include_tasks | True |  |
 | Service ¦ Switch execution settings when needed | ansible.builtin.include_tasks | True |  |
+| Service ¦ Recover the persisted writer when its pending switch was reverted | ansible.builtin.include_tasks | True |  |
 | Service ¦ Refresh groups for an unchanged execution account | ansible.builtin.include_tasks | True |  |
 | Service ¦ Start system service | ansible.builtin.systemd_service | True |  |
 | Service ¦ Stop shared-network services before update | ansible.builtin.include_tasks | True |  |
@@ -368,6 +404,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Service ¦ Ensure execution state directory exists | ansible.builtin.file | True |  |
 | Service ¦ Record managed resources after successful start | ansible.builtin.set_fact | True |  |
 | Service ¦ Save successful execution state | ansible.builtin.copy | True |  |
+| Service ¦ Retire the pending switch after saving the successful execution state | ansible.builtin.file | True |  |
 
 #### File: tasks/sub_tasks/stop_shared_network_services.yml
 
