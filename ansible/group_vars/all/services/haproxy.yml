@@ -129,3 +129,46 @@ haproxy:
         timeout_start_sec: 300s
         after:
           - network-online.target
+    media:
+      runtime: podman
+      tags: [haproxy-media]
+      name: haproxy-media
+      image: "docker.io/library/haproxy:3.4-alpine@sha256:7af8255207ee9964ccb4eec8ce4b7a40b777769665e3ae83897fb01b24d8a43a"
+      user: "99:99"
+      named_networks:
+        haproxy-media:
+          driver: bridge
+      paths:
+        - path: "{{ container_host_appdata_root }}/haproxy"
+          state: directory
+          mode: "0755"
+      templates:
+        - src: configs/haproxy.cfg.j2
+          dest: "{{ container_host_appdata_root }}/haproxy/haproxy.cfg"
+          mode: "0644"
+          force: true
+      volumes:
+        config:
+          type: bind
+          source: "{{ container_host_appdata_root }}/haproxy"
+          target: /usr/local/etc/haproxy
+          read_only: true
+          selinux: private
+      # PostgreSQL and exporter listeners stay inside this dedicated network.
+      # Add a managed private publication only with an explicit DB consumer.
+      deploy:
+        type: container
+        hosts: "{{ services_plex_host }}"
+        execution:
+          mode: rootless
+          host_user: podman-haproxy-media
+          userns:
+            mode: keep-id
+            uid: "99"
+            gid: "99"
+      systemd:
+        restart: always
+        restart_sec: 15s
+        timeout_start_sec: 300s
+        after:
+          - network-online.target

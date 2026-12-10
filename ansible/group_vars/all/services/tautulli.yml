@@ -1,75 +1,62 @@
 ---
 
 tautulli:
-  ################################
-  # IDENTITY
-  ################################
-  enabled: true
-  runtime: docker
-  tags: [plex, tautulli]
+  enabled: false
+  runtime: podman
+  tags:
+    - plex
+    - tautulli
   name: tautulli
-  stack: tautulli
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: ghcr.io/hotio/tautulli:release-v2.19.1
-  ################################
-  # ENVIRONMENT/SECRETS
-  ################################
+  image: ghcr.io/hotio/tautulli:release-v2.18.2@sha256:006f9e84505131e00b572964d3f89bbfbfa0dbc62b079a83cb07244e389432b2
+  user: 0:0
   environment:
-    TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_plex_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_plex_host].container_host_pgid }}"
-    UMASK: "022"
-    WEBUI_PORTS: "8181/tcp,8181/udp"
-  ################################
-  # CONNECTIVITY
-  ################################
+    TZ: '{{ timezone }}'
+    PUID: '1000'
+    PGID: '1000'
+    UMASK: '022'
+    WEBUI_PORTS: 8181/tcp,8181/udp
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    tautulli:
+      driver: bridge
+      enable_ipv6: true
   ports:
     web_backend:
       published: 22619
       target: 8181
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
+      exposure: private
+      callers:
+        - traefik
+      host_ip: '{{ local_ip }}'
   paths:
-    - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/tautulli"
+    - path: '{{ hostvars[services_plex_host].container_host_appdata_root }}/tautulli'
       state: directory
-      mode: "0755"
+      mode: '0755'
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_plex_host].container_host_appdata_root }}/tautulli"
+      source: '{{ hostvars[services_plex_host].container_host_appdata_root }}/tautulli'
       target: /config
       read_only: false
-  ################################
-  # INTEGRATIONS
-  ################################
+      selinux: private
   traefik:
     enable: true
     exposure: private
     port: 22619
     backend_mode: host
-    backend_host_inventory: "{{ services_plex_host }}"
-  themepark:
-    app: tautulli
-    theme: hotpink
-  ################################
-  # RUNTIME/LIFECYCLE
-  ################################
+    backend_host_inventory: '{{ services_plex_host }}'
+    themepark:
+      app: tautulli
+      theme: hotpink
   operational_requirements:
-    acl: [worker_backends]
-
+    ownership_transition: true
   deploy:
-    type: swarm
-    mode: replicated
-    replicas: 1
-    profile: standard
-    hosts: "{{ services_plex_host }}"
+    type: container
+    hosts: '{{ services_plex_host }}'
+    execution:
+      mode: rootless
+      host_user: podman-tautulli
+      host_id: 24202
+      userns:
+        mode: keep-id
+        uid: 1000
+        gid: 1000

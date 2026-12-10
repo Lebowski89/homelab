@@ -96,6 +96,15 @@ sockets. Rootless service logs are therefore collected through their systemd
 user units without sharing `/run/user/<uid>` runtime directories. See
 [Central logging](central-logging.md) for labels, topology, and queries.
 
+A system Quadlet can also declare `deploy.execution.storage_mount` with
+`nfs_export` and `mountpoint` for an exact pre-existing native NFS client
+mount. Use the verified server IPv4 address and export path. Bind the
+mount root without relabelling it. The adapter checks the exact mounted
+source and filesystem before preparing application files and before
+each service start. Systemd orders the service after the mount. The
+native mount remains managed separately, for example by
+[`ansible/plex-media.yml`](../ansible/plex-media.yml).
+
 ## Migration guardrails
 
 An execution-mode switch records the old and prepared writer before

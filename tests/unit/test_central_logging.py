@@ -216,7 +216,7 @@ def test_docker_file_collection_is_an_explicit_active_file_allowlist():
 
     assert paths == expected_paths
     assert all("**" not in path for path in paths)
-    assert all("*" not in path or path.endswith("/technitium/logs/*.log") for path in paths)
+    assert all("*" not in path or path.endswith(("/technitium/logs/*.log", "/technitium-recovery/logs/*.log")) for path in paths)
     assert all(not path.endswith((".gz", ".zip", ".bak")) for path in paths)
     assert not any("QUERY" in key.upper() and "LOG" in key.upper() for key in load_service("technitium")["environment"])
     assert 'ignore_older_than = "24h"' in config
@@ -230,7 +230,7 @@ def test_technitium_sources_keep_distinct_owners_when_nodes_share_appdata_root()
 
     assert technitium_targets == [
         ("/host/rootfs/opt/technitium/logs/*.log", "mgt"),
-        ("/host/rootfs/opt/technitium/logs/*.log", "plex"),
+        ("/host/rootfs/opt/technitium-recovery/logs/*.log", "plex"),
     ]
 
 

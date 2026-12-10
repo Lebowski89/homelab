@@ -39,10 +39,11 @@ def render_structure(value, variables):
     return value
 
 
-def availability_model():
+def availability_model(services=None):
     availability = load_module(REPO_ROOT / "ansible/filter_plugins/availability.py", "availability_filters")
     catalog = load_module(REPO_ROOT / "ansible/filter_plugins/service_catalog.py", "availability_catalog")
-    services = load_services()
+    if services is None:
+        services = load_services()
     selected = catalog.service_catalog_effective(services, "mgt")
     host_names = ["dns01", "dns02", "dns03", "mgt", "unraid", "plex", "pve1", "pg95", "pg96", "pg97"]
     hostvars = {host: {"local_ip": f"192.0.2.{index}"} for index, host in enumerate(host_names, start=1)}
@@ -99,8 +100,12 @@ def test_catalogue_variants_special_urls_and_categories_are_preserved():
     ):
         assert f"http.{variant}-private" in targets
 
-    assert targets["http.tautulli-private"]["targets"] == ["https://tautulli.internal.example:8443/status"]
-    assert targets["http.tautulli-private"]["labels"]["module"] == "http_2xx_no_redirects"
+    assert "http.tautulli-private" not in targets
+    services = load_services()
+    services["tautulli"]["enabled"] = True
+    restored = by_monitor_id(availability_model(services)["http"])["http.tautulli-private"]
+    assert restored["targets"] == ["https://tautulli.internal.example:8443/status"]
+    assert restored["labels"]["module"] == "http_2xx_no_redirects"
     assert targets["http.plex-direct"]["targets"][0].endswith(":32400/identity")
     assert targets["http.plex-direct"]["labels"]["module"] == "http_2xx"
     assert targets["http.proxmox"]["targets"][0].endswith(":8006")

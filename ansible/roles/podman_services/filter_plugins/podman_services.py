@@ -667,6 +667,8 @@ def _execution(value: Any, *, name: str) -> dict[str, Any]:
     result: dict[str, Any] = {"mode": mode}
     if "storage_mount" in execution:
         result["storage_mount"] = _storage_mount(execution["storage_mount"], name=f"{name}.storage_mount")
+        if mode != "rootful" and "nfs_export" in result["storage_mount"]:
+            raise AnsibleFilterError(f"{name}.storage_mount.nfs_export requires a system Quadlet with a native mount dependency")
     if mode == "rootful":
         for field in sorted(set(execution) & rootless_options):
             raise AnsibleFilterError(f"{name}.{field} is only valid when mode is rootless")
@@ -699,14 +701,32 @@ def _execution(value: Any, *, name: str) -> dict[str, Any]:
 
 def _storage_mount(value: Any, *, name: str) -> dict[str, str]:
     storage = _as_mapping(value, name=name)
-    if set(storage) != {"dataset", "mountpoint"}:
-        raise AnsibleFilterError(f"{name} requires exactly dataset and mountpoint")
-    dataset = _nonempty_string(storage["dataset"], name=f"{name}.dataset")
+    keys = set(storage)
+    if keys not in ({"dataset", "mountpoint"}, {"nfs_export", "mountpoint"}):
+        raise AnsibleFilterError(f"{name} requires mountpoint and exactly one of dataset or nfs_export")
     mountpoint = _nonempty_string(storage["mountpoint"], name=f"{name}.mountpoint")
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+", dataset):
-        raise AnsibleFilterError(f"{name}.dataset must be a ZFS child dataset")
     if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", mountpoint):
         raise AnsibleFilterError(f"{name}.mountpoint must be a literal path below /mnt")
+    if "nfs_export" in storage:
+        export = _nonempty_string(storage["nfs_export"], name=f"{name}.nfs_export")
+        host, separator, path = export.partition(":")
+        try:
+            address = ipaddress.IPv4Address(host)
+        except ValueError as error:
+            raise AnsibleFilterError(f"{name}.nfs_export must use a literal IPv4 server address") from error
+        if (
+            not separator
+            or address.is_multicast
+            or address.is_unspecified
+            or address.is_loopback
+            or not re.fullmatch(r"(/[A-Za-z0-9_.-]+)+", path)
+            or posixpath.normpath(path) != path
+        ):
+            raise AnsibleFilterError(f"{name}.nfs_export must identify a canonical remote NFS export")
+        return {"nfs_export": export, "mountpoint": mountpoint}
+    dataset = _nonempty_string(storage["dataset"], name=f"{name}.dataset")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+", dataset):
+        raise AnsibleFilterError(f"{name}.dataset must be a ZFS child dataset")
     return {"dataset": dataset, "mountpoint": mountpoint}
 
 
@@ -1070,7 +1090,11 @@ def _guarded_storage_binds(storage: Mapping[str, str] | None, mounts: list[dict[
         source = mount["source"]
         if not _canonical_absolute_path(source):
             raise AnsibleFilterError(f"{name}.volumes bind sources must be canonical absolute paths for guarded storage")
-        if source == prefix or source.startswith(prefix + "/"):
+        if "nfs_export" in storage and source.startswith("/mnt/"):
+            if source != prefix or mount.get("selinux", "preserve") != "preserve":
+                raise AnsibleFilterError(f"{name}.volumes must bind the exact native NFS mountpoint without relabelling")
+            sources.add(source)
+        elif source == prefix or source.startswith(prefix + "/"):
             if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", source) or mount.get("selinux", "preserve") != "preserve":
                 raise AnsibleFilterError(f"{name}.volumes must use a literal pre-labelled ZFS bind source")
             sources.add(source)
@@ -1417,7 +1441,7 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
                 if not _canonical_absolute_path(destination):
                     raise AnsibleFilterError(f"{entry_name}.{key} must be a canonical absolute path for guarded storage")
                 if destination == mountpoint or destination.startswith(mountpoint + "/"):
-                    raise AnsibleFilterError(f"{name} must leave guarded ZFS data outside managed filesystem preparation")
+                    raise AnsibleFilterError(f"{name} must leave guarded storage outside managed filesystem preparation")
     host_paths = _paths(cfg["paths"], name=f"{name}.paths") if "paths" in cfg else []
 
     volumes: list[dict[str, Any]] = []

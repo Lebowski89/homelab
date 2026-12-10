@@ -213,7 +213,7 @@ discovery.relabel "application_paths_owned" {
       source    = "file",
     },
     {
-      __path__ = "/host/rootfs{{ hostvars[services_plex_host].container_host_appdata_root }}/technitium/logs/*.log",
+      __path__ = "/host/rootfs{{ hostvars[services_plex_host].container_host_appdata_root }}/technitium-recovery/logs/*.log",
       __tmp_owner_host = "{{ services_plex_host }}",
       host      = sys.env("ALLOY_HOST"),
       log_type  = "application",

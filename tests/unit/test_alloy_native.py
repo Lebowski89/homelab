@@ -118,6 +118,7 @@ def test_native_alloy_optional_prometheus_url_keeps_other_validation():
     config = native["config"]
 
     config.pop("prometheus_url")
+    config.pop("application_logs")
     assert "prometheus_url" not in normalize(native)
     for endpoint in ("", "https://prometheus.example.test/api/v1/write"):
         config["prometheus_url"] = endpoint
@@ -136,6 +137,17 @@ def test_native_alloy_optional_prometheus_url_keeps_other_validation():
     config.update(prometheus_url="", service_name="")
     with pytest.raises(AnsibleFilterError, match=r"native.config.service_name"):
         normalize(native)
+
+    config["service_name"] = "alloy"
+    config["application_logs"] = {
+        "plex": "/opt/plex/Library/Application Support/Plex Media Server/Logs/Plex Media Server.log",
+        "technitium": "/opt/technitium-recovery/logs/*.log",
+    }
+    assert normalize(native)["application_logs"] == config["application_logs"]
+    for logs in ({"plex": "/opt/plex/*.log"}, {"plex": "/opt/plex/../other.log"}, {"mullvad-browser": "/opt/browser/output.log"}):
+        config["application_logs"] = logs
+        with pytest.raises(AnsibleFilterError, match=r"native.config.application_logs"):
+            normalize(native)
 
 
 def test_native_alloy_collects_journal_without_podman_socket_or_root_service_override():
@@ -200,11 +212,12 @@ def test_native_alloy_keeps_privacy_stack_visibility_to_systemd_lifecycle():
     assert 'source_labels = ["__journal_container_name"]' in config
     assert 'regex         = "jdownloader2|mullvad-browser"' in config
     assert 'action        = "drop"' in config
-    assert "loki.process" not in config
-    assert "local.file_match" not in config
-    assert "loki.source.file" not in config
     template = Environment(undefined=StrictUndefined).from_string(config)
-    assert "prometheus." not in template.render(alloy_native_loki_url="https://loki.example.test/loki/api/v1/push")
+    journal_only = template.render(alloy_native_loki_url="https://loki.example.test/loki/api/v1/push")
+    assert "prometheus." not in journal_only
+    assert "loki.process" not in journal_only
+    assert "local.file_match" not in journal_only
+    assert "loki.source.file" not in journal_only
     monitored = template.render(
         alloy_native_loki_url="https://loki.example.test/loki/api/v1/push",
         alloy_native_prometheus_url="https://prometheus.example.test/api/v1/write",
@@ -218,6 +231,17 @@ def test_native_alloy_keeps_privacy_stack_visibility_to_systemd_lifecycle():
     assert "https://prometheus.example.test/api/v1/write" in monitored
     assert "insecure_skip_verify" not in monitored
     assert "output.log" not in config
+    media = template.render(
+        alloy_native_loki_url="https://loki.example.test/loki/api/v1/push",
+        alloy_native_application_logs={"plex": "/opt/plex/Logs/Plex Media Server.log"},
+        inventory_hostname="plex",
+    )
+    assert 'loki.source.file "applications"' in media
+    assert '"/opt/plex/Logs/Plex Media Server.log"' in media
+    assert 'host     = "plex"' in media
+    assert 'service  = "plex"' in media
+    assert 'source   = "file"' in media
+    assert "tail_from_end           = true" in media
 
     forbidden_observability_keys = {
         "alloy",

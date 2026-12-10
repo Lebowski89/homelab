@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+[ "$#" -eq 2 ] || exit 2
+export_source=$1
+mountpoint=$2
+
+if [ -d "$mountpoint" ] &&
+   [ "$(realpath -e -- "$mountpoint")" = "$mountpoint" ] &&
+   observed=$(findmnt -rn -o SOURCE,FSTYPE --mountpoint "$mountpoint"); then
+    case "$observed" in
+        "$export_source nfs"|"$export_source nfs4") exit 0 ;;
+    esac
+fi
+
+printf '%s must be the native NFS mount of %s\n' "$mountpoint" "$export_source" >&2
+exit 1

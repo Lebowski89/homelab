@@ -89,7 +89,7 @@ NODE_DERIVED = {
     "extract_dir": "/tmp/node_exporter-{{ node_exporter_version }}.linux-{{ node_exporter_arch }}",
     "checksum": "sha256:{{ node_exporter_release_url }}/sha256sums.txt",
 }
-OPTIONAL_FIELDS = {"alloy": {"prometheus_url"}}
+OPTIONAL_FIELDS = {"alloy": {"prometheus_url", "application_logs"}}
 
 
 def native_services_inputs(native, inventory):
@@ -152,6 +152,22 @@ def native_services_normalize(native):
         elif key == "disable_resolved_stub":
             if type(value) is not bool:
                 raise AnsibleFilterError("native.config.disable_resolved_stub must be a boolean")
+        elif key == "application_logs":
+            if not isinstance(value, Mapping) or any(
+                not isinstance(service, str)
+                or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", service)
+                or service in {"jdownloader2", "mullvad-browser"}
+                or not isinstance(path, str)
+                or not path.startswith("/")
+                or not path.endswith(".log")
+                or ".." in PurePosixPath(path).parts
+                or any(char in path for char in "\n\r\0?[]{}")
+                or ("*" in path and not (service == "technitium" and path.endswith("/logs/*.log") and path.count("*") == 1))
+                for service, path in value.items()
+            ):
+                raise AnsibleFilterError(
+                    "native.config.application_logs needs absolute log file paths; only Technitium can use /logs/*.log"
+                )
         elif key == "instances":
             if not isinstance(value, Mapping):
                 raise AnsibleFilterError("native.config.instances must be a mapping")

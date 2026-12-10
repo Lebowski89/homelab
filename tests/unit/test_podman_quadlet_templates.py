@@ -1,4 +1,6 @@
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -630,3 +632,66 @@ def test_rootful_vpn_quadlet_guards_storage_and_applies_only_namespaced_sysctls(
     wrong_scope = dict(cfg, templates=[{"src": "file.j2", "dest": "/mnt/matrix/data/torrents/generated"}])
     with pytest.raises(AnsibleFilterError, match="outside managed filesystem preparation"):
         podman_services_filters.podman_service_normalize(wrong_scope, "qbittorrent")
+
+
+def test_nfs_bind_requires_the_exact_native_mount_before_start():
+    cfg = {
+        "runtime": "podman",
+        "image": "registry.example.invalid/media:1",
+        "deploy": {
+            "type": "container",
+            "execution": {
+                "mode": "rootful",
+                "storage_mount": {"nfs_export": "192.0.2.20:/data/media", "mountpoint": "/mnt/library"},
+            },
+        },
+        "volumes": {"media": {"type": "bind", "source": "/mnt/library", "target": "/data/media", "read_only": True}},
+    }
+    normalized = podman_services_filters.podman_service_normalize(cfg, "media")
+    quadlet = render("container.container.j2", normalized)
+    assert "RequiresMountsFor=/mnt/library\n" in quadlet
+    assert "ExecStartPre=/usr/local/bin/skynet-require-nfs 192.0.2.20:/data/media /mnt/library\n" in quadlet
+    assert "Volume=/mnt/library:/data/media:ro\n" in quadlet
+
+    volume = cfg["volumes"]["media"]
+    volume["source"] = "/mnt/library/subdirectory"
+    with pytest.raises(AnsibleFilterError, match="exact native NFS mountpoint"):
+        podman_services_filters.podman_service_normalize(cfg, "media")
+    volume["source"] = "/mnt/library"
+    volume["selinux"] = "private"
+    with pytest.raises(AnsibleFilterError, match="without relabelling"):
+        podman_services_filters.podman_service_normalize(cfg, "media")
+    volume.pop("selinux")
+    storage = cfg["deploy"]["execution"]["storage_mount"]
+    storage["nfs_export"] = "192.0.2.20:/data/../other"
+    with pytest.raises(AnsibleFilterError, match="canonical remote NFS export"):
+        podman_services_filters.podman_service_normalize(cfg, "media")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("mount_record", "accepted"),
+    [
+        ("192.0.2.20:/data/media nfs4", True),
+        ("192.0.2.21:/data/media nfs4", False),
+        ("192.0.2.20:/data/media ext4", False),
+        ("192.0.2.20:/data/media nfs4\n/dev/loop0 ext4", False),
+        ("", False),
+    ],
+)
+def test_native_nfs_guard_rejects_missing_wrong_or_overmounted_exports(tmp_path, monkeypatch, mount_record, accepted):
+    path = tmp_path / "library"
+    path.mkdir()
+    fake_findmnt = tmp_path / "findmnt"
+    fake_findmnt.write_text('#!/bin/sh\n[ -n "$MOUNT_RECORD" ] && printf "%s\n" "$MOUNT_RECORD"\n')
+    fake_findmnt.chmod(0o700)
+    monkeypatch.setenv("MOUNT_RECORD", mount_record)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    helper = REPO_ROOT / "ansible/roles/podman_services/files/skynet-require-nfs"
+    result = subprocess.run(
+        ["/bin/sh", str(helper), "192.0.2.20:/data/media", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) == accepted, result.stderr

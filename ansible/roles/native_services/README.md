@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/27 |
+| Readme update        | 2026/12/10 |
 
 
 
@@ -41,9 +41,10 @@
 | [alloy_native_journal_groups](defaults/alloy.yml#L15)   | str | `{{ native_services_config.journal_groups }}` |    
 | [alloy_native_loki_url](defaults/alloy.yml#L16)   | str | `{{ native_services_config.loki_url }}` |    
 | [alloy_native_prometheus_url](defaults/alloy.yml#L17)   | str | `{{ native_services_config.prometheus_url ¦ default('') }}` |    
-| [alloy_native_rpm_baseurl](defaults/alloy.yml#L21)   | str | `https://rpm.grafana.com` |    
-| [alloy_native_rpm_key_url](defaults/alloy.yml#L22)   | str | `{{ alloy_native_rpm_baseurl }}/gpg.key` |    
-| [alloy_native_rpm_key_fingerprint](defaults/alloy.yml#L23)   | str | `B53AE77BADB630A683046005963FA27710458545` |    
+| [alloy_native_application_logs](defaults/alloy.yml#L18)   | str | `{{ native_services_config.application_logs ¦ default({}) }}` |    
+| [alloy_native_rpm_baseurl](defaults/alloy.yml#L22)   | str | `https://rpm.grafana.com` |    
+| [alloy_native_rpm_key_url](defaults/alloy.yml#L23)   | str | `{{ alloy_native_rpm_baseurl }}/gpg.key` |    
+| [alloy_native_rpm_key_fingerprint](defaults/alloy.yml#L24)   | str | `B53AE77BADB630A683046005963FA27710458545` |    
 
 #### File: defaults/forgejo_runner.yml
 

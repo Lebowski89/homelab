@@ -218,6 +218,16 @@ alloy:
             - systemd-journal
           loki_url: https://loki.{{ services_internal_zone }}:{{ services_private_https_port }}/loki/api/v1/push
           prometheus_url: https://prometheus.{{ services_internal_zone }}:{{ services_private_https_port }}/api/v1/write
+          application_logs: >-
+            {{
+              {
+                'plex': container_host_appdata_root ~ '/plex/Library/Application Support/Plex Media Server/Logs/Plex Media Server.log',
+                'tautulli': container_host_appdata_root ~ '/tautulli/logs/tautulli.log',
+                'kometa': container_host_appdata_root ~ '/kometa/logs/meta.log',
+                'imagemaid': container_host_appdata_root ~ '/imagemaid/logs/imagemaid.log',
+                'technitium': container_host_appdata_root ~ '/technitium-recovery/logs/*.log'
+              } if inventory_hostname == services_plex_host else {}
+            }}
         update_policy: latest
       deploy:
         hosts: tags_podman

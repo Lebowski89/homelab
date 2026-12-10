@@ -83,6 +83,8 @@
 | Podman services ¦ Add Podman secret definitions | ansible.builtin.set_fact | False |  |
 | Podman services ¦ Build application template values | ansible.builtin.include_role | True |  |
 | Podman services ¦ Store application template values | ansible.builtin.set_fact | False |  |
+| Podman services ¦ Install the exact native NFS mount verifier | ansible.builtin.copy | True |  |
+| Podman services ¦ Check the native NFS mount before preparing application files | ansible.builtin.command | True |  |
 | Podman services ¦ Check externally managed storage before preparing application files | ansible.builtin.command | True |  |
 | Podman services ¦ Prepare service files and directories | ansible.builtin.include_role | False |  |
 | Podman services ¦ Retire the blocking host logrotate start hook after switching Traefik policies | ansible.builtin.file | True |  |

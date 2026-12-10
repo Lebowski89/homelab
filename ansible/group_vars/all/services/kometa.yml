@@ -1,83 +1,76 @@
 ---
 
 kometa:
-  ################################
-  # IDENTITY
-  ################################
   enabled: true
-  runtime: docker
-  tags: [plex, kometa]
+  runtime: podman
+  tags:
+    - plex
+    - kometa
   name: kometa
-  stack: kometa
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: kometateam/kometa:v2.5.4
-  ################################
-  # ENVIRONMENT/SECRETS
-  ################################
+  image: docker.io/kometateam/kometa:v2.5.4@sha256:e3f509c3044ac011e1938dae2f7e80ea3cfe9663720a9f98683d1ea28c127e64
+  user: 0:0
   environment:
-    TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_plex_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_plex_host].container_host_pgid }}"
-    UMASK: "022"
+    TZ: '{{ timezone }}'
+    PUID: '1000'
+    PGID: '1000'
+    UMASK: '022'
   infisical:
     secrets_map:
       - var: mdblist_api
-        path: "/Kometa"
+        path: /Kometa
         name: MDBLIST_API
       - var: tmdb_api
-        path: "/Kometa"
+        path: /Kometa
         name: TMDB_API
       - var: trakt_id
-        path: "/Kometa"
+        path: /Kometa
         name: TRAKT_ID
       - var: trakt_secret
-        path: "/Kometa"
+        path: /Kometa
         name: TRAKT_SECRET
       - var: radarr_api
-        path: "/Radarr"
+        path: /Radarr
         name: API
       - var: sonarr_api
-        path: "/Sonarr"
+        path: /Sonarr
         name: API
       - var: tautulli_api
-        path: "/Tautulli"
+        path: /Tautulli
         name: API
       - var: plex_token
-        path: "/Plex"
+        path: /Plex
         name: TOKEN
-  ################################
-  # CONNECTIVITY
-  ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    kometa:
+      driver: bridge
+      enable_ipv6: true
   paths:
-    - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/kometa"
+    - path: '{{ hostvars[services_plex_host].container_host_appdata_root }}/kometa'
       state: directory
-      mode: "0755"
+      mode: '0755'
   templates:
     - src: configs/kometa.yml.j2
       no_log: true
-      dest: "{{ hostvars[services_plex_host].container_host_appdata_root }}/kometa/config.yml"
-      mode: "0600"
+      dest: '{{ hostvars[services_plex_host].container_host_appdata_root }}/kometa/config.yml'
+      mode: '0600'
       force: false
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_plex_host].container_host_appdata_root }}/kometa"
+      source: '{{ hostvars[services_plex_host].container_host_appdata_root }}/kometa'
       target: /config
       read_only: false
-  ################################
-  # RUNTIME/LIFECYCLE
-  ################################
+      selinux: private
+  operational_requirements:
+    ownership_transition: true
   deploy:
-    type: swarm
-    mode: replicated
-    replicas: 1
-    profile: standard
-    hosts: "{{ services_plex_host }}"
+    type: container
+    hosts: '{{ services_plex_host }}'
+    execution:
+      mode: rootless
+      host_user: podman-kometa
+      host_id: 24201
+      userns:
+        mode: keep-id
+        uid: 1000
+        gid: 1000
