@@ -2006,19 +2006,37 @@ def test_access_withdrawal_and_shared_provider_declarations_keep_their_ownership
     assert store.current["callers"]["newapp"] == [client["runtime"]["binding"]]
 
 
-def test_explicit_provider_relationship_is_discovered_without_a_legacy_catalog():
+@pytest.mark.parametrize("target", ["manager", "rocky"])
+def test_explicit_provider_relationship_is_discovered_without_a_legacy_catalog(target):
     catalog = {
         name: {
             "runtime": "podman",
             "image": "registry.invalid/nonproduction:1",
-            "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-" + name}},
+            "deploy": {"hosts": target, "execution": {"mode": "rootless", "host_user": "podman-" + name}},
         }
         for name in ["provider", "client", "unrelated"]
     }
     catalog["provider"]["ports"] = {"api": {"exposure": "private", "callers": ["client", "unrelated"], "published": 18030, "target": 8080}}
-    result = DECL.plan("client", catalog, "manager", [], {"manager": {"local_ip": "192.0.2.48"}})
+    hosts = {
+        "manager": {"local_ip": "192.0.2.48"},
+        "rocky": {"local_ip": "192.0.2.49", "service_firewall_local_identity": True},
+    }
+    result = DECL.plan("client", catalog, "manager", [], hosts)
     assert result["managed"] and result["providers"][0]["endpoints"][0]["callers"] == ["client"]
     assert not result["endpoints"]
+    provider = DECL.plan("provider", catalog, "manager", [], hosts)
+    assert provider["probe_host"] == target
+    assert result["profile"][target] == "mgt"
+    assert result["access_hosts"] == [target]
+    assert provider["callers"]["client"]["binding"]["account"] == "podman-client"
+    if target == "rocky":
+        hosts["rocky"]["service_firewall_local_identity"] = False
+        with pytest.raises(ValueError, match="explicitly enabled local identity"):
+            DECL.plan("provider", catalog, "manager", [], hosts)
+        hosts["rocky"]["service_firewall_local_identity"] = True
+        catalog["client"]["deploy"]["hosts"] = "manager"
+        with pytest.raises(ValueError, match="verified local identity"):
+            DECL.plan("provider", catalog, "manager", [], hosts)
 
 
 def test_docker_containment_action_check_mode_and_transport_errors_are_safe(monkeypatch):

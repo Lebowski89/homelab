@@ -91,6 +91,12 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
     """Resolve logical callers, placement and collisions without secret fields."""
     require(selected in catalog, "selected service is absent from the effective catalog")
     records = {name: identity(name, cfg, controller) for name, cfg in catalog.items() if cfg.get("enabled", True)}
+    identity_hosts = {controller} | {
+        host
+        for record in records.values()
+        for host in record["hosts"]
+        if host in hostvars and hostvars[host].get("service_firewall_local_identity", False) is True
+    }
     require(selected in records, "selected service is disabled")
     aliases = {}
     for name, record in records.items():
@@ -136,7 +142,8 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
         and cfg.get("runtime") == "podman"
     ):
         require(
-            selected_record["hosts"] == [controller], "automatic private Podman publications currently require the mgt identity profile"
+            len(selected_record["hosts"]) == 1 and selected_record["hosts"][0] in identity_hosts,
+            "automatic private Podman publications require an explicitly enabled local identity profile",
         )
     if managed and legacy_endpoints is None:
         require(isinstance(cfg.get("image"), str) and bool(cfg["image"].strip()), "selected service requires an explicit image")
@@ -159,11 +166,12 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
             "new host-network callers require an explicit verified socket/cgroup binding; automatic shared host UID authorisation is unsupported",
         )
         for host in selected_record["hosts"]:
-            require(host == controller or host in workers, f"{host}: unsupported private endpoint host")
+            require(host in identity_hosts or host in workers, f"{host}: unsupported private endpoint host")
+            caller_host = host if host in identity_hosts else controller
             for caller in caller_keys:
                 require(
-                    records[caller]["hosts"] == [controller],
-                    "private callers must use the mgt identity profile; cross-worker or shared remote application identities are unsupported",
+                    records[caller]["hosts"] == [caller_host],
+                    "private callers must have a verified local identity or use the existing mgt-to-worker boundary",
                 )
                 require(host in hostvars and controller in hostvars, "endpoint/controller inventory identity missing")
             if cfg.get("runtime", "docker") == "docker" and cfg.get("deploy", {}).get("type", "swarm") == "swarm":
@@ -243,7 +251,9 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
                             else destination_host != endpoint["host"]
                         ):
                             continue
-                    require(selected_record["hosts"] == [controller], "automatic provider access requires a local mgt client identity")
+                    provider_host = endpoint["host"]
+                    caller_host = provider_host if provider_host in identity_hosts else controller
+                    require(selected_record["hosts"] == [caller_host], "automatic provider access requires a verified client identity")
                     require(
                         selected_record["network_mode"] != "host",
                         "automatic provider access cannot authorise shared host-network identities",
@@ -267,8 +277,10 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
             )
         managed = managed or bool(providers)
     access_hosts = {e["host"] for provider in providers for e in provider["endpoints"]}
-    if selected_record["hosts"] == [controller]:
-        access_hosts.add(controller)
+    local_identity = len(selected_record["hosts"]) == 1 and selected_record["hosts"][0] in identity_hosts
+    probe_host = selected_record["hosts"][0] if local_identity else controller
+    if local_identity:
+        access_hosts.add(probe_host)
     return {
         "providers": providers,
         "access_hosts": sorted(access_hosts),
@@ -281,15 +293,16 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
                 (
                     record
                     for record in records.values()
-                    if record["service"] == name and record["hosts"] == [controller] and record["network_mode"] != "host"
+                    if record["service"] == name and record["hosts"] == [probe_host] and record["network_mode"] != "host"
                 ),
                 {"binding": None, "legacy": True, "name": name},
             )
             for name in sorted({n for e in endpoints for n in e["callers"]})
         },
         "controller": controller,
+        "probe_host": probe_host,
         "hosts": selected_record["hosts"],
         "inventory": {h: hostvars[h]["local_ip"] for h in set(selected_record["hosts"] + [controller]) | access_hosts},
-        "profile": {h: "mgt" if h == controller else "workers" for h in set(selected_record["hosts"]) | access_hosts},
+        "profile": {h: "mgt" if h in identity_hosts else "workers" for h in set(selected_record["hosts"]) | access_hosts},
         "metadata": deepcopy(cfg),
     }

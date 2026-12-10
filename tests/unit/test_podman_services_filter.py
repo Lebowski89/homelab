@@ -1052,7 +1052,6 @@ UNSUPPORTED_PODMAN_TOP_LEVEL_FIELDS = [
     "extra_hosts",
     "group",
     "host_paths",
-    "hostname",
     "init",
     "labels",
     "named_volumes",
@@ -1068,7 +1067,6 @@ UNSUPPORTED_PODMAN_TOP_LEVEL_FIELDS = [
     "stop_signal",
     "swarm_configs",
     "swarm_env_templates",
-    "sysctls",
     "targets",
     "themepark",
     "ulimits",
@@ -1087,12 +1085,12 @@ def test_unsupported_top_level_fields_are_rejected_instead_of_discarded(field):
 
 def test_multiple_unsupported_top_level_fields_are_reported_in_sorted_order():
     cfg = minimal_canonical_cfg()
-    cfg.update({"privileged": True, "hostname": "portable", "entrypoint": ["serve"]})
+    cfg.update({"privileged": True, "labels": {}, "entrypoint": ["serve"]})
 
     with pytest.raises(AnsibleFilterError) as error:
         podman_services.podman_service_normalize(cfg, "portable")
 
-    assert str(error.value) == ("portable contains unsupported top-level fields for Podman: entrypoint, hostname, privileged")
+    assert str(error.value) == ("portable contains unsupported top-level fields for Podman: entrypoint, labels, privileged")
 
 
 def test_unknown_top_level_field_is_rejected():
@@ -1141,7 +1139,7 @@ def test_catalog_common_and_application_owned_fields_are_accepted_without_mutati
 
 def test_rejected_top_level_fields_do_not_mutate_source_mapping():
     cfg = minimal_canonical_cfg()
-    cfg.update({"hostname": "portable", "command": ["serve"]})
+    cfg.update({"entrypoint": ["portable"], "command": ["serve"]})
     original = deepcopy(cfg)
 
     with pytest.raises(AnsibleFilterError):
