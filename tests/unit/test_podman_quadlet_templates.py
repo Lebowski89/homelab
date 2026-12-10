@@ -617,9 +617,13 @@ def test_rootful_vpn_quadlet_guards_storage_and_applies_only_namespaced_sysctls(
     assert "ExecStartPre=/usr/local/bin/skynet-require-zfs matrix/data /mnt/matrix/data /mnt/matrix/data/torrents" in quadlet
     assert "Volume=/mnt/matrix/data/torrents:/data/torrents\n" in quadlet
 
-    external = dict(cfg, named_networks={"shared": {"external": True}})
-    with pytest.raises(AnsibleFilterError, match="managed rootful bridge"):
-        podman_services_filters.podman_service_normalize(external, "qbittorrent")
+    implicit_bridge = dict(cfg, named_networks={"qbit": {"enable_ipv6": False}})
+    implicit = podman_services_filters.podman_service_normalize(implicit_bridge, "qbittorrent")
+    assert implicit["container"]["sysctls"] == normalized["container"]["sysctls"]
+    for options in ({"external": True}, {"driver": "macvlan"}):
+        invalid_network = dict(cfg, named_networks={"qbit": options})
+        with pytest.raises(AnsibleFilterError, match="managed rootful bridge"):
+            podman_services_filters.podman_service_normalize(invalid_network, "qbittorrent")
     widening = dict(cfg, sysctls={"net.ipv6.conf.all.disable_ipv6": "0"})
     with pytest.raises(AnsibleFilterError, match="reviewed WireGuard and IPv6 confinement"):
         podman_services_filters.podman_service_normalize(widening, "qbittorrent")

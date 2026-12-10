@@ -331,7 +331,7 @@ workstation checkout:
 recovery_dir="$HOME/.config/homelab/infisical-recovery"
 ANSIBLE_CONFIG="$PWD/ansible/bootstrap.cfg" ansible-playbook \
   -i "$recovery_dir/inventory.yml" ansible/bootstrap.yml \
-  --limit mgt --tags infisical_deploy \
+  --limit application_host --tags infisical_deploy \
   --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass" \
   --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
   --extra-vars "@$recovery_dir/infisical.vault.yml"

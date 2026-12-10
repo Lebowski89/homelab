@@ -1762,6 +1762,34 @@ def test_rootless_shared_storage_keeps_bind_ownership_outside_the_adapter():
         podman_services.podman_service_normalize(cfg, "adminer")
 
 
+@pytest.mark.parametrize("mode", ["rootful", "rootless"])
+@pytest.mark.parametrize(("field", "key"), [("paths", "path"), ("copies", "dest"), ("templates", "dest")])
+def test_guarded_storage_rejects_noncanonical_managed_destinations(mode, field, key):
+    cfg = rootless_bind_cfg()
+    if mode == "rootful":
+        cfg["deploy"]["execution"] = {"mode": "rootful"}
+    cfg["deploy"]["execution"]["storage_mount"] = {"dataset": "scratch/data", "mountpoint": "/mnt/scratch/data"}
+    cfg["volumes"]["data"] = {"type": "bind", "source": "/mnt/scratch/data", "target": "/data"}
+    entry = {key: "/opt/appdata/thelounge/generated"}
+    if field != "paths":
+        entry["src"] = "fixture"
+    cfg.setdefault(field, []).append(entry)
+    podman_services.podman_service_normalize(cfg, "thelounge")
+
+    for path in (
+        "/mnt//scratch/data/generated",
+        "//mnt/scratch/data/generated",
+        "/mnt/scratch/./data/generated",
+        "/opt/../mnt/scratch/data/generated",
+    ):
+        entry[key] = path
+        with pytest.raises(AnsibleFilterError, match=rf"\.{field}\[\d+\]\.{key} must be a canonical absolute path"):
+            podman_services.podman_service_normalize(cfg, "thelounge")
+    entry[key] = "/mnt/scratch/data/generated"
+    with pytest.raises(AnsibleFilterError, match="outside managed filesystem preparation"):
+        podman_services.podman_service_normalize(cfg, "thelounge")
+
+
 def test_rootless_account_accepts_only_declared_storage_groups_and_fixed_identity():
     context = rootless_account_context()
     context.update(host_id=1001, storage_groups=["skynet-storage-media"])

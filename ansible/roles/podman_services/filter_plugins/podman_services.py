@@ -1002,8 +1002,19 @@ def _deploy(value: Any, *, name: str) -> dict[str, Any]:
     return deploy
 
 
+def _canonical_absolute_path(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and posixpath.isabs(value)
+        and not value.startswith("//")
+        and posixpath.normpath(value) == value
+        and value.strip() == value
+        and not any(char in value for char in "\r\n\0")
+    )
+
+
 def _proper_descendant(value: Any, roots: Iterable[str], *, name: str, root_description: str) -> str:
-    if not isinstance(value, str) or not value or not posixpath.isabs(value) or posixpath.normpath(value) != value:
+    if not _canonical_absolute_path(value):
         raise AnsibleFilterError(f"{name} must be a normalized absolute proper descendant of {root_description}; got {value!r}")
     for root in roots:
         try:
@@ -1072,7 +1083,7 @@ def _wireguard_sysctls(value: Any, *, name: str, execution: Mapping[str, Any], n
     settings = _as_mapping(value, name=f"{name}.sysctls")
     if not settings:
         return {}
-    if execution["mode"] != "rootful" or network is None or network.get("external") or network.get("driver") != "bridge":
+    if execution["mode"] != "rootful" or network is None or network.get("external") or network.get("driver", "bridge") != "bridge":
         raise AnsibleFilterError(f"{name}.sysctls require a managed rootful bridge")
     allowed = {"net.ipv4.conf.all.src_valid_mark", "net.ipv6.conf.all.disable_ipv6"}
     if settings.keys() - allowed or any(type(setting) not in (str, int) or str(setting) != "1" for setting in settings.values()):
@@ -1394,6 +1405,17 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
     if "shm_size" in cfg:
         container["shm_size"] = _shm_size(cfg["shm_size"], name=f"{name}.shm_size")
 
+    storage = deploy["execution"].get("storage_mount")
+    if storage:
+        mountpoint = storage["mountpoint"]
+        for field, key in (("paths", "path"), ("copies", "dest"), ("templates", "dest")):
+            for index, item in enumerate(_as_items(cfg.get(field, []), name=f"{name}.{field}")):
+                entry_name = f"{name}.{field}[{index}]"
+                destination = _as_mapping(item, name=entry_name).get(key)
+                if not _canonical_absolute_path(destination):
+                    raise AnsibleFilterError(f"{entry_name}.{key} must be a canonical absolute path for guarded storage")
+                if destination == mountpoint or destination.startswith(mountpoint + "/"):
+                    raise AnsibleFilterError(f"{name} must leave guarded ZFS data outside managed filesystem preparation")
     host_paths = _paths(cfg["paths"], name=f"{name}.paths") if "paths" in cfg else []
 
     volumes: list[dict[str, Any]] = []
@@ -1442,18 +1464,7 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
         raise AnsibleFilterError(f"{name}.named_networks cannot be combined with {name}.network_mode")
     if "sysctls" in cfg:
         container["sysctls"] = _wireguard_sysctls(cfg["sysctls"], name=name, execution=deploy["execution"], network=network)
-    storage = deploy["execution"].get("storage_mount")
     storage_binds = _guarded_storage_binds(storage, container.get("mounts", []), name=name)
-    if storage:
-        mountpoint = storage["mountpoint"]
-        destinations = [path["path"] for path in host_paths]
-        destinations += [
-            _as_mapping(item, name=f"{name}.{field} entry").get("dest", "")
-            for field in ("copies", "templates")
-            for item in _as_items(cfg.get(field, []), name=f"{name}.{field}")
-        ]
-        if any(isinstance(dest, str) and (dest == mountpoint or dest.startswith(mountpoint + "/")) for dest in destinations):
-            raise AnsibleFilterError(f"{name} must leave guarded ZFS data outside managed filesystem preparation")
     postgres = _as_mapping(cfg["postgres"], name=f"{name}.postgres") if "postgres" in cfg else {}
     traefik = _as_mapping(cfg["traefik"], name=f"{name}.traefik") if "traefik" in cfg else {}
 

@@ -50,10 +50,11 @@ accepted. Keep required Swarm workers and the remaining physical Plex host
 operational. The current Swarm census showed mgt as the sole manager,
 Plex and Unraid as ready workers, and the old `swarm` node down. Replace
 Plex's five running Swarm tasks before stopping VM104. Move or cleanly
-withdraw Unraid's remaining workloads during the combined cutover. Keep
-the existing manager through each acceptance gate and retire the cluster
-only after both source hosts are retired and external clients have
-verified service. Preserve the repository's Docker and Swarm adapters.
+withdraw Unraid's remaining workloads during the combined cutover.
+Use the existing VM104 manager through acceptance when the management-only
+option in the handoff checklist passes its gates. Otherwise complete all
+Swarm operations before VM104 shuts down. Preserve the repository's Docker,
+Compose and Swarm adapters.
 
 | Workflow | Isolated result |
 | --- | --- |
@@ -77,14 +78,13 @@ The disabled declaration is prepared separately on
 `cutover/rocky-qbittorrent`. It retains the running Hotio image digest,
 uses the existing Infisical references and reuses the integrated WireGuard
 and PIA port forwarding configuration. Rocky's Quadlet generator validated
-the candidate in dry-run mode. Live VPN acceptance will take place after the operator
-stops the Unraid qBittorrent writer during handoff. Keep the same image
-digest, torrent and fast-resume files, and application preferences. Start
-Rocky with the existing persisted state and pause the download queue for
-initial probes. A verified restart must preserve the torrent set and
-permissions. Test tunnel loss, including IPv4, IPv6 and DNS, before
-resuming transfers. The rollback procedure below keeps the two instances
-from competing for the same forwarding lease or writing the same data.
+the candidate in dry-run mode. Use the live VPN checkpoint after the operator
+stops the Unraid writer. Before that shutdown, record which torrents were
+running or stopped, stop every torrent including seeds, verify that
+transfers have ceased, and capture the final torrent and fast-resume state.
+Keep all production torrents stopped and integrations quiesced through the
+Rocky startup and tunnel-loss checks. Only controlled traffic is used for
+acceptance. Restore the recorded selections after the VPN gate passes.
 
 ## Declaration preparation
 
@@ -164,7 +164,8 @@ for about 4.04 GiB each at p95. The Proxmox host reported 62.69 GiB RAM and
 showed 55.47% data use and 2.00% metadata use with 16 GiB VG reserve.
 
 Keep preparation at 4 vCPU and 4 GiB. Plan for **8 vCPU, 32 GiB RAM and an
-initial 6 GiB ARC ceiling** after VM100 and VM104 are shut down. Check
+initial 6 GiB ARC ceiling** after VM100 and VM104's production workloads
+are shut down. Include the cost of retaining VM104 as manager if selected. Check
 physical CPU topology, remaining guests, real peak memory, swap, ARC
 pressure and host reserve at the gate before allocation. Increase ARC
 only after measuring production memory. Leave the 860 EVO and kernel pin
@@ -398,17 +399,21 @@ rollback checkpoint.
    library. Verify restores before relying on those receipts. Account for
    any gap explicitly before setting the outage time.
 2. **Freeze and take final backups.** Drain Forgejo and infrastructure
-   jobs, pause download queues, and stop mgt and Unraid app writers,
-   integrations, mover, schedules and clients with
-   write access. Record runtime state and confirm no remaining app, SMB or
+   jobs. Quiesce the download integrations, record the running and stopped
+   torrent selections on Unraid, and stop every qBittorrent torrent, including
+   seeds. Verify that all torrents are stopped and that upload and download
+   transfers have ceased before stopping qBittorrent. Stop the remaining mgt
+   and Unraid writers, mover, schedules and clients with write access.
+   Record runtime state and confirm no remaining app, SMB or
    NFS writer has the affected datasets open. Start the existing
    `postgres-logical-backup.service` through the PostgreSQL owner workflow
    and identify the successful leader's newly completed tree. Verify
    `SUCCESS` and `sha256sum --strict -c SHA256SUMS` within it. Copy the
    completed tree to the approved independent encrypted destination and
    check it there. Export appdata with numeric IDs, ACLs, xattrs, sparse
-   files and symlinks. Include qBittorrent's `BT_backup`, configuration,
-   WireGuard state and volume contents, and a consistent Vaultwarden
+   files and symlinks. Include the stopped qBittorrent configuration,
+   `BT_backup` fast-resume state, WireGuard state and volume contents,
+   and a consistent Vaultwarden
    database plus its separate attachments and configuration. Resolve RomM's
    anonymous `/romm` volume and all nested mounts from the actual container.
    Record Alloy's volume and component checkpoint paths. Include OpenCloud's
@@ -424,15 +429,44 @@ rollback checkpoint.
    Matrix destination inventories. Include all links, types, hashes at
    collisions, numeric IDs, modes, ACLs and xattrs. Inventory again if the
    freeze fails. Resolve content or topology conflicts before promotion.
-4. **Handoff.** Verify that independent DNS, trusted management and any
-   retained Swarm management work without VM104. Stop VM104 after its
-   writer and backup gates. Stop file exports and shares cleanly. Export
+4. **Handoff.** Verify that independent DNS and trusted management work
+   without the production services on VM104. While its existing Swarm
+   manager is available, record the services, replica counts, placements,
+   restart policies, network definitions and secure config and secret
+   recovery references. Stop and disable every migrating standalone and
+   native writer. Through the managed Swarm lifecycle, set migrating
+   replicated services to zero and withdraw global placements. Verify zero
+   eligible tasks and no running incumbent across the cluster, including
+   on worker rejoin. Preserve the recorded deployment inputs for rollback.
+
+   Prefer retaining VM104 in management-only mode through acceptance
+   when the measured Proxmox reserve can accommodate it and the reviewed
+   Rocky allocation. Keep VM104 as the only active manager with quorum
+   and preserve trusted access on an independent management address.
+   Verify management and Swarm reachability on that address, including
+   any dependence on the address originally advertised by the manager,
+   before transferring any production address. Disable VM104 application
+   units, timers, VIP ownership and conflicting application listeners.
+   Confirm the remaining connectivity serves management only and repeat
+   the zero-task check before admitting Rocky writers.
+
+   If reserve, quorum or address ownership makes that arrangement
+   unsuitable, finish all managed Swarm withdrawals and cluster cleanup
+   while VM104 is available. Verify the recorded definitions, network
+   metadata and independent access to the original config and secret
+   material can rebuild the original workloads for rollback. Confirm all
+   retained nodes have left cleanly and no production task or consumer
+   depends on Swarm. Then stop VM104. This route leaves no later operations
+   that require a manager.
+
+   Stop file exports and shares cleanly. Export
    each reviewed pool by name with `zpool export POOL` while Unraid
    exclusively owns the controllers. Verify the
    exports completed without force and that the device lists match. Shut
    down VM100. On pve1, transfer only the reviewed controller mappings to
    the stopped VM9100. Keep VM100's configuration and boot USB for rollback.
-   Verify the host memory reserve after VM100 and VM104 are stopped. Set
+   Recheck the host memory reserve after VM100 stops, accounting for VM104
+   if it remains in management-only mode. Set
    the reviewed Rocky CPU and memory allocation, then confirm controller
    exclusivity and unchanged vdev WWNs before booting Rocky with the
    mappings. Discover pools using `zpool import -d /dev/disk/by-id`.
@@ -473,20 +507,23 @@ rollback checkpoint.
    preserve the container bind at `/data/media`. Confirm sample
    library contents before restarting, so Plex cannot scan an empty library.
    Retain the Unraid export configuration and old volume metadata for rollback.
-8. **qBittorrent checkpoint.** With the Unraid instance stopped and its
-   recorded torrent state backed up, start the rootful Hotio Quadlet on
-   Rocky using the existing PIA references. Check the WireGuard handshake
-   and compare observed egress before restoring the workload. Verify the
-   forwarded port is bound to this session and externally reachable,
-   verify renewal, then intentionally interrupt the tunnel and verify
-   peer traffic and DNS cannot escape over IPv4 or IPv6. Restore the tunnel,
-   restart once through the managed lifecycle and verify the torrent set,
-   resume data, non-root UID/GID and shared permissions. If a probe fails,
-   keep the queue paused, stop the Rocky unit, confirm its process and
-   forwarding state are gone, and keep only one eligible writer. Restore
-   the prior protected route, mounts and ownership before restarting the
-   original Unraid instance. Carry forward any valid new torrent state
-   deliberately after verifying it remains compatible with the old image.
+8. **qBittorrent checkpoint.** With the Unraid instance stopped, start the
+   rootful Hotio Quadlet with the verified stopped torrent state and
+   existing PIA references. Keep dependent integrations stopped and
+   automatic resumption disabled. Confirm every production torrent stays
+   stopped. Use controlled non-production traffic to check the WireGuard
+   handshake and egress and to verify that the renewed PIA forward belongs
+   to this session and is externally reachable. Interrupt the tunnel and
+   verify that IPv4, IPv6 and DNS traffic cannot leak outside it. Recover
+   the tunnel and perform one managed restart. Verify forwarding returns,
+   every production torrent remains stopped, and the resume data,
+   non-root UID/GID and shared permissions are intact. After acceptance,
+   deliberately restore only the previously running torrents from the
+   receipt and leave previously stopped torrents stopped. If a probe fails,
+   keep every torrent stopped, stop the Rocky unit and verify its process
+   and forwarding state are gone. Restore the prior protected route, mounts
+   and ownership before restarting Unraid. Carry forward valid new state
+   only after verifying compatibility with the old image.
 9. **Application waves.** Start the downloaders first after the VPN gate,
    then the Arr applications, subtitle and post-processing tools, Qui and
    the other download integrations. Start OpenCloud, RomM and Stash only
@@ -511,6 +548,9 @@ rollback checkpoint.
     Only then cleanly export, stop VM9100, return the exact mappings and
     resume the recorded mgt and Unraid services. Keep only one owner of
     each production state, pool and IP address at every checkpoint. Once
-    Rocky acceptance, independent recovery and source retirement pass,
-    confirm the final Swarm service/secret/network inventory and remove
-    the remaining production cluster through its managed lifecycle.
+    Rocky acceptance and independent recovery pass, use VM104's retained
+    manager to confirm the final service, secret and network inventory
+    and retire the cluster through its managed lifecycle, then shut down
+    VM104. If Swarm was cleaned up before shutdown, verify the recorded
+    closeout evidence and keep VM104 offline. Preserve both source VMs
+    for rollback and keep zero migrating Swarm tasks until retirement.
