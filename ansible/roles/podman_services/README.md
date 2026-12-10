@@ -190,6 +190,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Ensure execution state directory exists | ansible.builtin.file | True |  |
 | Execution ¦ Ensure account marker directory exists | ansible.builtin.file | True |  |
 | Execution ¦ Verify requested storage group identities are provisioned | ansible.builtin.command | True |  |
+| Execution ¦ Require the requested UID and GID to be unused before creating either identity | ansible.builtin.command | True |  |
 | Execution ¦ Create dedicated rootless primary group | ansible.builtin.group | True |  |
 | Execution ¦ Create dedicated rootless account | ansible.builtin.user | True |  |
 | Execution ¦ Read dedicated rootless account details | ansible.builtin.getent | True |  |
