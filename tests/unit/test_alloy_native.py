@@ -9,6 +9,7 @@ import pytest
 import yaml
 from ansible.errors import AnsibleFilterError
 from jinja2 import Environment, StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROLE_DIR = REPO_ROOT / "ansible/roles/native_services"
@@ -213,7 +214,11 @@ def test_native_alloy_keeps_privacy_stack_visibility_to_systemd_lifecycle():
     assert 'regex         = "jdownloader2|mullvad-browser"' in config
     assert 'action        = "drop"' in config
     template = Environment(undefined=StrictUndefined).from_string(config)
-    journal_only = template.render(alloy_native_loki_url="https://loki.example.test/loki/api/v1/push")
+    log_paths = NativeEnvironment(undefined=StrictUndefined).from_string(defaults["alloy_native_application_logs"])
+    journal_only = template.render(
+        alloy_native_loki_url="https://loki.example.test/loki/api/v1/push",
+        alloy_native_application_logs=log_paths.render(inventory_hostname="mgt", services_plex_host="plex"),
+    )
     assert "prometheus." not in journal_only
     assert "loki.process" not in journal_only
     assert "local.file_match" not in journal_only
@@ -233,11 +238,13 @@ def test_native_alloy_keeps_privacy_stack_visibility_to_systemd_lifecycle():
     assert "output.log" not in config
     media = template.render(
         alloy_native_loki_url="https://loki.example.test/loki/api/v1/push",
-        alloy_native_application_logs={"plex": "/opt/plex/Logs/Plex Media Server.log"},
+        alloy_native_application_logs=log_paths.render(
+            inventory_hostname="plex", services_plex_host="plex", container_host_appdata_root="/opt"
+        ),
         inventory_hostname="plex",
     )
     assert 'loki.source.file "applications"' in media
-    assert '"/opt/plex/Logs/Plex Media Server.log"' in media
+    assert '"/opt/plex/Library/Application Support/Plex Media Server/Logs/Plex Media Server.log"' in media
     assert 'host     = "plex"' in media
     assert 'service  = "plex"' in media
     assert 'source   = "file"' in media

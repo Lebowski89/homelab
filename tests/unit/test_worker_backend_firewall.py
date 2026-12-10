@@ -125,7 +125,7 @@ def test_real_catalog_selects_physical_workers_without_templating_application_va
     # Syncthing/P2P/IRC/etc. listeners stay outside this temporary allocation.
     assert len(result["storage"]["ports"]) == 20
     assert result["media"]["ports"] == [22623]
-    assert all(endpoint["service"] == "haproxy" for endpoint in result["media"]["endpoints"])
+    assert result["media"]["endpoints"] == [{"service": "haproxy", "target": "workers", "publication": "metrics", "port": 22623}]
     assert any(endpoint["service"] == "blackbox_exporter" for endpoint in result["storage"]["endpoints"])
     assert all(22601 <= port <= 22623 for entry in result.values() for port in entry["ports"])
     assert len(observed) == 20

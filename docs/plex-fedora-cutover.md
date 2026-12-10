@@ -9,12 +9,9 @@ independent PostgreSQL nodes keep their existing platform decisions.
 
 The N100 is still running Ubuntu on the 512 GB SSD with serial
 `MP28B87215118`, WWN `0x53a5a27872092f0f` and root partition
-`/dev/sda2`. The operator selected reuse of this SSD after a verified
-offline image. The verified Unraid backup path currently resolves to the
-`skynet/skynetz1` ZFS dataset and has about 4.41 TB available. Use a new
-private migration directory there with capacity for the full
-512,110,190,592 bytes plus verification workspace. Protect this image
-through the later Unraid cutover.
+`/dev/sda2`. The operator chose a clean installation on this SSD.
+Recovery uses two independently verified encrypted application-state
+copies and a compatible operating system rebuild.
 
 An encrypted N100 seed on Blacktop contains 58,648 files, including the
 Plex and Tautulli SQLite snapshots, appdata, Alloy state, Technitium and
@@ -22,9 +19,9 @@ Keepalived state, network and SSH configuration and Tailscale state.
 It was read back successfully after encryption. Encrypted sidecar
 archives contain the actual rendered HAProxy and Alloy configurations,
 separately verified from their running tasks. Preserve the private
-receipts and recovery key independently of the N100. Refresh it with
-writers stopped. The complete disk image and the final stopped archives
-are separate acceptance gates.
+receipts and recovery key independently of the N100. Refresh the seed
+with writers stopped and verify both final copies before authorising
+the wipe.
 
 | Current workload | State and activation gate |
 | --- | --- |
@@ -61,189 +58,85 @@ unverified. Keep the existing certificates and records while establishing
 which input fails.
 [Technitium 15.6.2 internal cluster DNS client](https://github.com/TechnitiumSoftware/DnsServer/blob/v15.6.2/DnsServerCore/Cluster/InternalDnsClient.cs)
 
-## Final backup and disk image
+## Final application-state backups and shutdown
 
-1. Record the exact declarations and image IDs, Swarm replicas, scheduled
-   jobs, mount/export options, ports and network identity in the private
-   receipt. Capture the HAProxy and Alloy rendered configurations as
-   well as their deployment metadata. Confirm the independent backup
-   destination and trusted network access from the rescue environment.
-2. Quiesce Kometa and ImageMaid, then stop the other application writers
-   and their timers. Preserve the existing start intent and verify the
-   old writers are absent. Stream final application backups off the host,
-   including numeric owners, mode bits, ACLs, extended attributes, sparse
-   files, symlinks and the actual volume data. Capture dotenv files,
-   access material and certificates only in encrypted recovery archives.
-3. At the approved outage, confirm .53 and dns03 again. Withdraw .54
-   from its incumbent and shut the N100 down. Boot the trusted live USB
-   and complete the capture below. The live session may use DHCP and
-   must leave .54 unassigned.
-4. Install Fedora only after the final application and offline disk
-   receipts pass. If a gate fails before installation, boot the original
-   disk and restore the recorded service and DNS intent.
+Begin only after the cutover PR merges and the operator approves the
+installation window. Keep mgt and Unraid online. Before stopping the
+secondary Technitium instance, verify internal, external and direct
+TCP and UDP resolution through .53 and dns03.
 
-### Read-only full disk capture
+1. Record the incumbent service and volume declarations, exact running
+   image digests, Swarm placements and replicas, schedules, numeric
+   identities, mount definitions, exports, published ports, routes and
+   restoration prerequisites in the private receipt. Record the
+   original host and Tailscale identities, network settings and SSH
+   trust. Identify every persistent bind and named volume before stopping
+   the workloads.
+2. Quiesce all application writers and scheduled jobs. Stop Kometa and
+   ImageMaid before Plex, and stop the remaining applications and their
+   timers. Record the existing start intent and verify that no incumbent
+   task can write or reschedule. Take the final backup of the stopped
+   state.
+3. Create a new encrypted application-state archive on Blacktop. Include
+   every required data location and verify the source manifest against
+   the archive. Preserve numeric owners, modes, ACLs, extended
+   attributes, sparse files and symlinks. Include separately mounted
+   appdata and named volumes. Keep secrets, certificate private keys
+   and bootstrap material in encrypted recovery storage.
+4. Store a second complete encrypted copy in a new private directory
+   under `/mnt/skynet/skynetz1/_DOCKER/appdatabackups` on Unraid.
+   Verify the destination dataset and available space before writing.
+   Record the archive digest and backup manifests. Verify both
+   ciphertext digests, then decrypt and read each archive through to
+   the end, including a readback from Unraid. Compare the archived
+   paths, file contents and metadata against the stopped-source
+   manifest. Restore representative data into isolated scratch
+   storage, verify numeric ownership, modes, ACLs, xattrs and
+   symlinks, and check consistency of the recovered Plex and Tautulli
+   SQLite databases. Keep both archives usable from Blacktop with the
+   N100 offline. Verify independent access to decryption keys,
+   bootstrap credentials and trusted management access.
+5. Once both backup receipts pass, recheck .53 and dns03 and verify
+   representative clients can use the remaining DNS path. Withdraw .54
+   from the N100 and verify it has released the VIP. Shut down the N100
+   cleanly. Give the operator explicit clearance to wipe the verified
+   target SSD only after these gates pass.
 
-Use two verified x86_64 USB images. The
-[Fedora Workstation Live image](https://fedoraproject.org/workstation/download/)
-provides a live imaging session. The Fedora Server 45 DVD provides the
-installer. In the live session select **Try Fedora** and leave the
-Ubuntu volumes unmounted. Establish wired LAN access and temporarily
-allow Blacktop's SSH public key for the live account. Install
-`openssh-server` from signed Fedora packages in the live environment
-if necessary. Start `sshd` and allow SSH only from the intended
-management path. Read the live SSH host fingerprint locally using
-`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Pin that key in a
-separate Blacktop known-hosts file after comparing fingerprints.
+The final archive must cover the complete Plex application tree,
+including databases and sidecars, library metadata, preferences and
+server identity. Include Kometa, ImageMaid and the complete Tautulli
+configuration and historical database. Capture the active secondary
+Technitium configuration and authoritative zones, cluster identity,
+certificates, private keys and trust material, paired with the
+Keepalived configuration. Preserve Tailscale state, the rendered
+HAProxy and Alloy configurations, Alloy positions and checkpoints,
+and relevant host, network, SSH and scheduled-job configuration. Use
+the stopped Technitium backup to restore the existing member identity
+and zone state. A fresh cluster join alone cannot replace this backup.
 
-From the live console, run these checks. The source must show
-`512GB SSD`, serial `MP28B87215118`, WWN `0x53a5a27872092f0f`, and
-**512,110,190,592 bytes**. Verify that the disk and every child partition
-have empty mountpoints and none is active swap.
+### Recovery after a failed installation or cutover
 
-```bash
-source_disk=/dev/disk/by-id/wwn-0x53a5a27872092f0f
-lsblk -b -o PATH,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,MOUNTPOINTS "$source_disk"
-swapon --show
-sudo blockdev --getsize64 "$source_disk"
-sudo fdisk --list "$source_disk"
-sudo blockdev --setro "$source_disk"
-test "$(sudo blockdev --getro "$source_disk")" = 1
-```
-
-Retain the partition listing in the private receipt. The pipeline below
-reads the whole block device, including both GPT tables, EFI, every
-partition and unused sectors. Blacktop relays the stream. The live USB
-needs LAN access to Blacktop only. Blacktop needs pinned SSH access to
-both the live session and `root@100.93.76.1` on Unraid. The archive on
-Unraid contains ciphertext only.
-
-Set `rescue_ip`, `rescue_user` and `rescue_known_hosts` to the verified
-live-session values before running from Blacktop. Confirm that the
-variable for the rescue address differs from the Unraid destination.
-
-```bash
-set -euo pipefail
-umask 077
-: "${rescue_ip:?verified live session address}"
-: "${rescue_user:?verified live account}"
-: "${rescue_known_hosts:?separate pinned known-hosts file}"
-test "$rescue_ip" != 100.93.76.1
-
-rescue_ssh=(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes
-  -o "UserKnownHostsFile=$rescue_known_hosts" "$rescue_user@$rescue_ip")
-vault_ssh=(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes root@100.93.76.1)
-disk=/dev/disk/by-id/wwn-0x53a5a27872092f0f
-disk_bytes=512110190592
-parent=/mnt/skynet/skynetz1/_DOCKER/appdatabackups
-receipt=$(mktemp -d "$HOME/.config/homelab/consolidated-recovery/n100-image.XXXXXXXX")
-openssl rand -hex 32 > "$receipt/archive-key"
-
-remote_dir=$("${vault_ssh[@]}" "set -e
-  test \"\$(findmnt -n -o SOURCE,FSTYPE -T '$parent')\" = 'skynet/skynetz1 zfs'
-  test \"\$(df -B1 --output=avail '$parent' | tail -1)\" -ge 550000000000
-  umask 077
-  mktemp -d '$parent/n100-offline.XXXXXXXX'")
-[[ "$remote_dir" =~ ^/mnt/skynet/skynetz1/_DOCKER/appdatabackups/n100-offline\.[a-zA-Z0-9]+$ ]]
-printf '%s\n' "$remote_dir" > "$receipt/unraid-directory"
-"${rescue_ssh[@]}" "set -e
-  test \"\$(lsblk -dn -o SERIAL '$disk' | xargs)\" = MP28B87215118
-  test \"\$(sudo -n blockdev --getsize64 '$disk')\" = $disk_bytes
-  test -z \"\$(lsblk -nr -o MOUNTPOINTS '$disk' | tr -d '[:space:]')\"
-  test \"\$(sudo -n blockdev --getro '$disk')\" = 1
-  lsblk -b -o PATH,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,MOUNTPOINTS '$disk'" > "$receipt/disk-inventory"
-
-measure_image() {
-  python3 -c 'import hashlib,sys
-h=hashlib.sha256()
-n=0
-for b in iter(lambda:sys.stdin.buffer.read(1024*1024), b""):
-    h.update(b)
-    n+=len(b)
-print(n,h.hexdigest())'
-}
-
-gpg_opts=(--batch --no-options --pinentry-mode loopback
-  --passphrase-file "$receipt/archive-key")
-mkfifo "$receipt/digest.pipe"
-measure_image < "$receipt/digest.pipe" > "$receipt/source-digest" &
-digest_pid=$!
-"${rescue_ssh[@]}" "sudo -n dd if='$disk' bs=16M iflag=fullblock status=progress" \
-  | tee "$receipt/digest.pipe" \
-  | gpg "${gpg_opts[@]}" --cipher-algo AES256 --compress-algo none --symmetric \
-  | "${vault_ssh[@]}" "umask 077; set -C; cat > '$remote_dir/n100.raw.gpg'"
-wait "$digest_pid"
-test "$(cut -d' ' -f1 "$receipt/source-digest")" = "$disk_bytes"
-
-"${vault_ssh[@]}" "cat '$remote_dir/n100.raw.gpg'" \
-  | gpg "${gpg_opts[@]}" --decrypt \
-  | measure_image > "$receipt/readback-digest"
-cmp "$receipt/source-digest" "$receipt/readback-digest"
-printf 'Verified %s bytes, archive %s\n' "$disk_bytes" "$remote_dir/n100.raw.gpg" \
-  | tee "$receipt/VERIFIED"
-```
-
-The separate authenticated decrypt must consume the entire archive and
-match both its byte count and SHA-256. Preserve the encrypted archive,
-private key file, verified digest and destination receipt. Any failed
-command leaves the installation gate closed. Retain incomplete artifacts
-separately and use a fresh directory if another capture is necessary.
-
-Allow **4–8 hours** provisionally for the full N100 outage at 60–100
-MiB/s effective throughput. The capture and readback alone take about
-2¾–4½ hours at those speeds. The earlier Tailscale appdata seed averaged
-25 MiB/s including online database copies and directory traversal. If
-the raw capture and readback also run at 25 MiB/s, those two passes
-take nearly 11 hours. Measure the raw transfer early in the approved
-window before relying on the provisional estimate.
-
-### Restore the original disk only during an approved rollback
-
-Boot the same type of verified live USB. Freeze Fedora writers and
-preserve any newer appdata or DNS state. Reverify the destination image,
-both digests and the independently accessible key, then verify the
-exact physical target serial, WWN, capacity, no mounts and no swap.
-Only after approval, change that block device to read-write with
-`sudo blockdev --setrw "$disk"`. Keep the rescue and Unraid SSH aliases
-separate. In a fresh shell, recreate the two pinned SSH arrays, disk
-identifier, size and `measure_image` function from the capture example.
-Set `receipt` to the original verified receipt directory, set
-`remote_dir=$(cat "$receipt/unraid-directory")`, reapply the archive
-directory pattern check, and recreate `gpg_opts` from that receipt.
-The ciphertext comes from Unraid and only the N100 disk is the write
-target.
-
-```bash
-set -euo pipefail
-test -f "$receipt/VERIFIED"
-cmp "$receipt/source-digest" "$receipt/readback-digest"
-"${vault_ssh[@]}" "cat '$remote_dir/n100.raw.gpg'" \
-  | gpg "${gpg_opts[@]}" --decrypt \
-  | measure_image > "$receipt/rollback-input-digest"
-cmp "$receipt/source-digest" "$receipt/rollback-input-digest"
-"${rescue_ssh[@]}" "set -e
-  test \"\$(lsblk -dn -o SERIAL '$disk' | xargs)\" = MP28B87215118
-  test \"\$(sudo -n blockdev --getsize64 '$disk')\" = $disk_bytes
-  test -z \"\$(lsblk -nr -o MOUNTPOINTS '$disk' | tr -d '[:space:]')\"
-  test \"\$(sudo -n blockdev --getro '$disk')\" = 0"
-"${vault_ssh[@]}" "cat '$remote_dir/n100.raw.gpg'" \
-  | gpg "${gpg_opts[@]}" --decrypt \
-  | "${rescue_ssh[@]}" "sudo -n dd of='$disk' bs=16M iflag=fullblock conv=fsync status=progress"
-"${rescue_ssh[@]}" "sudo -n dd if='$disk' bs=16M iflag=fullblock status=progress" \
-  | measure_image > "$receipt/restored-disk-digest"
-cmp "$receipt/source-digest" "$receipt/restored-disk-digest"
-```
-
-The restore has its own destructive approval boundary. Never use it
-as a verification test. Boot Ubuntu and accept its previous identity
-only after reconciling changes made after the image was taken. Check
-DNS and firewall ownership before resuming stopped tasks.
+Before a wipe, return to Ubuntu using the recorded service and DNS
+intent. After the wipe, rollback requires rebuilding a compatible
+Ubuntu installation and restoring the original application state
+from a verified encrypted copy. Keep Fedora and its writers stopped
+before reassigning the host address, Tailscale identity or VIP.
+Preserve and reconcile any newer application or DNS state before
+restoring the paired backups. On the rebuilt host, restore trusted
+management access, the recorded mounts, supported runtime and
+network/firewall requirements, then restore the saved application
+data with its original metadata. Redeploy the recorded service
+definitions and exact images in dependency order. Verify Plex's
+identity and media, application permissions and protected routes.
+Verify Technitium's heartbeat, direct resolver responses and single
+VIP ownership before reinstating .54. Resume schedules after their
+services pass acceptance.
 
 ## Operator installer settings
 
 Download the official [Fedora Server 45 x86_64 DVD ISO](https://fedoraproject.org/server/download/)
-and verify it using the signed Fedora checksum. Write it to a separate
-USB. Use the Fedora Server software selection with no desktop or added
+and verify it using the signed Fedora checksum. Write it to one USB and
+use that USB for installation. Use the Fedora Server software selection with no desktop or added
 application roles.
 
 | Setting | Value |
@@ -283,6 +176,8 @@ Do not enable a Docker
 install or Swarm join on Fedora. Do not activate duplicate application
 writers. The following invocations use the normal NetBox inventory and
 existing become and Vault password files. Confirm the host list first.
+Set `plex_media_nfs_export` to the verified Unraid export from the
+cutover receipt, previously `192.168.80.20:/mnt/user/data/media`.
 
 ```bash
 export ANSIBLE_CONFIG="$PWD/ansible/ansible.cfg"
@@ -292,8 +187,9 @@ ansible-playbook -i ansible/netbox.yml ansible/playbook.yml --limit plex \
   --tags system_packages,podman_install \
   --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
   --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass"
+: "${plex_media_nfs_export:?set from the verified NFS export receipt}"
 ansible-playbook -i ansible/netbox.yml ansible/plex-media.yml --limit plex \
-  -e plex_media_nfs_export=192.168.80.20:/mnt/user/data/media \
+  -e "plex_media_nfs_export=$plex_media_nfs_export" \
   --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
   --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass"
 ```
@@ -378,13 +274,19 @@ IPv6 clients on the LAN cannot reach either listener. Add a host
 publication when a declared PostgreSQL client can be granted scoped
 access through the managed firewall.
 
-Use the same inventory, password files and host limit as the bootstrap
-commands above. After restoring application state and verifying the
-inventory tags, deploy the exact catalogue targets.
+Use the same inventory and password files as the bootstrap commands
+above. After restoring application state and verifying the inventory
+tags, deploy the exact catalogue targets. The container deployment
+uses mgt for catalogue planning and dispatches HAProxy to Plex. The
+separate native operation limits both collector deployments to Plex.
 
 ```bash
+ansible-playbook -i ansible/netbox.yml ansible/playbook.yml --limit mgt,plex \
+  --tags deploy,haproxy-media \
+  --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
+  --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass"
 ansible-playbook -i ansible/netbox.yml ansible/playbook.yml --limit plex \
-  --tags deploy,haproxy-media,alloy_native,node_exporter \
+  --tags deploy,alloy_native,node_exporter \
   --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
   --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass"
 ```
@@ -405,7 +307,7 @@ collector captured through Docker. Existing Loki history stays
 queryable. Keep both readers from collecting the same live application
 file during the switch.
 
-### Application acceptance
+### Application restoration and acceptance
 
 1. Verify SELinux enforcing, official packages and trusted SSH. Restore
    Tailscale state through the existing provisioning with the prior
@@ -430,25 +332,94 @@ file during the switch.
    itself still running as its non-root application user. Rootless GPU
    work requires separate device, group-after-privilege-drop and
    SELinux validation before changing this contract.
-4. Restore the pinned appdata with numeric ownership and reviewed
-   SELinux contexts. Bring up DNS redundancy separately after verifying
-   authority, HTTPS cluster trust, direct resolution and independent
-   resolver availability. Verify .54 has exactly one owner.
-5. Start Plex against its restored data and verify server ID, library,
+4. Restore the stopped Plex and secondary Technitium backups to the
+   verified bind and volume locations with numeric ownership and
+   reviewed SELinux contexts. Deploy only `technitium-secondary`.
+   Leave Keepalived stopped.
+   On Blacktop, define the shared invocation for container catalogue
+   operations. The `mgt` host supplies catalogue planning and each
+   selected application deploys to `plex`.
+
+   ```bash
+   media_deploy=(ansible-playbook -i ansible/netbox.yml ansible/playbook.yml
+     --limit mgt,plex
+     --become-password-file "$HOME/.config/homelab/.ansible_become_pass"
+     --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass")
+   "${media_deploy[@]}" --tags deploy,technitium-secondary
+   ```
+
+   Verify direct internal and external DNS over TCP and UDP, healthy
+   cluster heartbeat and trust, and continued availability of .53 and
+   dns03. Restore the recorded Keepalived configuration and verify .54
+   has no competing owner before applying the native role to Plex.
+   Verify a single owner and test resolution through .54 after startup.
+
+   ```bash
+   ansible-playbook -i ansible/netbox.yml ansible/playbook.yml --limit plex \
+     --tags deploy,keepalived \
+     --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
+     --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass"
+   ```
+
+5. With Plex appdata restored and the exact verified export mounted,
+   supply the selected render device and the same export used by the
+   mount playbook. The deployment starts the managed Plex unit. Its
+   startup guard checks the mounted export before the container runs.
+
+   ```bash
+   : "${plex_render_device:?set to the verified render-device path}"
+   : "${plex_media_nfs_export:?set from the verified NFS export receipt}"
+   "${media_deploy[@]}" --tags deploy,plex_server \
+     -e "plex_render_device=$plex_render_device" \
+     -e "plex_media_nfs_export=$plex_media_nfs_export"
+   ```
+
+   Verify Plex against its restored data, including server ID, library,
    authentication, LAN and Tailscale access, advertised remote
    endpoint and device access by the actual Plex process. Play media
    that requires hardware decode and encode and verify both in Plex
    session data. Check Nvidia Shield playback, discovery and off-LAN
-   streaming with the operator. Resume Kometa and ImageMaid after
-   accepting their integrations. Resume Tautulli after accepting its
-   protected route and restored state. Migrate monitoring and HAProxy
-   consumers using their managed paths.
-6. Confirm the Fedora host has no remaining Swarm task or network
+   streaming with the operator.
+6. Restore the independent Kometa and ImageMaid appdata and keep
+   their jobs paused until Plex and their shared-state permissions
+   pass acceptance. Prepare Kometa's dedicated account with the
+   documented execution-only operation if required. Verify access
+   under its effective `keep-id` mapping before acknowledging
+   ownership readiness. Check ImageMaid's actual application UID and
+   SELinux access to its declared Plex subtree. Keep any jobs that
+   require Tautulli paused. These commands start the selected services.
+
+   ```bash
+   "${media_deploy[@]}" --tags deploy,kometa \
+     -e '{"services_rootless_data_ready":{"kometa":true}}'
+   "${media_deploy[@]}" --tags deploy,imagemaid
+   ```
+
+   Verify both integrations before restoring schedules. Keep
+   Tautulli disabled through the accepted outage. Migrate monitoring
+   and HAProxy consumers using their managed paths.
+7. Confirm the Fedora host has no remaining Swarm task or network
    dependencies. Preserve mgt's Swarm manager and Unraid's worker
    until their separate coordinated cutover passes acceptance.
 
-For rollback after Fedora starts writing, stop its services, verify
-absence, and preserve newer appdata, DNS and client identity changes.
-Restore the verified image only in the approved recovery window after
-reconciling those deltas. Confirm the Fedora host no longer owns its
-addresses or Tailscale identity before resuming the original instance.
+### Recover Plex after an NFS timeout at boot
+
+The mount has a 30-second startup timeout. When it fails during boot,
+the dependency failure leaves Plex stopped. After Unraid is serving
+the library again, run on Fedora with `plex_media_nfs_export` set to
+the same verified value used for deployment. The command chain
+restarts the managed Plex service only after the mount and the exact
+export check succeed.
+
+```bash
+: "${plex_media_nfs_export:?set from the verified NFS export receipt}"
+mount_unit=$(systemd-escape --path --suffix=mount /mnt/plex-media)
+sudo systemctl reset-failed "$mount_unit" plex.service &&
+  sudo systemctl start "$mount_unit" &&
+  sudo /usr/local/bin/skynet-require-nfs "$plex_media_nfs_export" /mnt/plex-media &&
+  sudo systemctl restart plex.service
+```
+
+If the verifier rejects the mount, keep Plex stopped and reconcile the
+mount with the approved export. Check `systemctl is-active plex.service`,
+Plex's library identity and a sample media read after recovery.
