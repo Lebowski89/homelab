@@ -1052,7 +1052,6 @@ UNSUPPORTED_PODMAN_TOP_LEVEL_FIELDS = [
     "extra_hosts",
     "group",
     "host_paths",
-    "hostname",
     "init",
     "labels",
     "named_volumes",
@@ -1068,7 +1067,6 @@ UNSUPPORTED_PODMAN_TOP_LEVEL_FIELDS = [
     "stop_signal",
     "swarm_configs",
     "swarm_env_templates",
-    "sysctls",
     "targets",
     "themepark",
     "ulimits",
@@ -1087,12 +1085,12 @@ def test_unsupported_top_level_fields_are_rejected_instead_of_discarded(field):
 
 def test_multiple_unsupported_top_level_fields_are_reported_in_sorted_order():
     cfg = minimal_canonical_cfg()
-    cfg.update({"privileged": True, "hostname": "portable", "entrypoint": ["serve"]})
+    cfg.update({"privileged": True, "labels": {}, "entrypoint": ["serve"]})
 
     with pytest.raises(AnsibleFilterError) as error:
         podman_services.podman_service_normalize(cfg, "portable")
 
-    assert str(error.value) == ("portable contains unsupported top-level fields for Podman: entrypoint, hostname, privileged")
+    assert str(error.value) == ("portable contains unsupported top-level fields for Podman: entrypoint, labels, privileged")
 
 
 def test_unknown_top_level_field_is_rejected():
@@ -1141,7 +1139,7 @@ def test_catalog_common_and_application_owned_fields_are_accepted_without_mutati
 
 def test_rejected_top_level_fields_do_not_mutate_source_mapping():
     cfg = minimal_canonical_cfg()
-    cfg.update({"hostname": "portable", "command": ["serve"]})
+    cfg.update({"entrypoint": ["portable"], "command": ["serve"]})
     original = deepcopy(cfg)
 
     with pytest.raises(AnsibleFilterError):
@@ -1762,6 +1760,53 @@ def test_rootless_shared_storage_keeps_bind_ownership_outside_the_adapter():
     cfg["volumes"]["data"]["selinux"] = "private"
     with pytest.raises(AnsibleFilterError, match="pre-labelled ZFS bind source"):
         podman_services.podman_service_normalize(cfg, "adminer")
+
+
+@pytest.mark.parametrize("mode", ["rootful", "rootless"])
+def test_guarded_storage_classifies_only_canonical_bind_sources(mode):
+    cfg = rootless_bind_cfg()
+    if mode == "rootful":
+        cfg["deploy"]["execution"] = {"mode": "rootful"}
+    cfg["deploy"]["execution"]["storage_mount"] = {"dataset": "scratch/data", "mountpoint": "/mnt/scratch/data"}
+    cfg["volumes"]["data"] = {"type": "bind", "source": "/mnt/scratch/data", "target": "/data"}
+    normalized = podman_services.podman_service_normalize(cfg, "thelounge")
+    assert [mount["source"] for mount in normalized["container"]["mounts"]] == ["/opt/appdata/thelounge", "/mnt/scratch/data"]
+
+    for source in ("/opt/../mnt/other/data", "/mnt//scratch/data", "//mnt/other/data", "relative/data"):
+        cfg["volumes"]["config"]["source"] = source
+        with pytest.raises(AnsibleFilterError, match="bind sources must be canonical absolute paths"):
+            podman_services.podman_service_normalize(cfg, "thelounge")
+    cfg["volumes"]["config"]["source"] = "/mnt/other/data"
+    with pytest.raises(AnsibleFilterError, match="outside the declared ZFS mount"):
+        podman_services.podman_service_normalize(cfg, "thelounge")
+
+
+@pytest.mark.parametrize("mode", ["rootful", "rootless"])
+@pytest.mark.parametrize(("field", "key"), [("paths", "path"), ("copies", "dest"), ("templates", "dest")])
+def test_guarded_storage_rejects_noncanonical_managed_destinations(mode, field, key):
+    cfg = rootless_bind_cfg()
+    if mode == "rootful":
+        cfg["deploy"]["execution"] = {"mode": "rootful"}
+    cfg["deploy"]["execution"]["storage_mount"] = {"dataset": "scratch/data", "mountpoint": "/mnt/scratch/data"}
+    cfg["volumes"]["data"] = {"type": "bind", "source": "/mnt/scratch/data", "target": "/data"}
+    entry = {key: "/opt/appdata/thelounge/generated"}
+    if field != "paths":
+        entry["src"] = "fixture"
+    cfg.setdefault(field, []).append(entry)
+    podman_services.podman_service_normalize(cfg, "thelounge")
+
+    for path in (
+        "/mnt//scratch/data/generated",
+        "//mnt/scratch/data/generated",
+        "/mnt/scratch/./data/generated",
+        "/opt/../mnt/scratch/data/generated",
+    ):
+        entry[key] = path
+        with pytest.raises(AnsibleFilterError, match=rf"\.{field}\[\d+\]\.{key} must be a canonical absolute path"):
+            podman_services.podman_service_normalize(cfg, "thelounge")
+    entry[key] = "/mnt/scratch/data/generated"
+    with pytest.raises(AnsibleFilterError, match="outside managed filesystem preparation"):
+        podman_services.podman_service_normalize(cfg, "thelounge")
 
 
 def test_rootless_account_accepts_only_declared_storage_groups_and_fixed_identity():

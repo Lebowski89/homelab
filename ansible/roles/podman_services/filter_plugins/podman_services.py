@@ -44,6 +44,7 @@ _PODMAN_SERVICE_FIELDS = frozenset(
         "devices",
         "env_file",
         "healthcheck",
+        "hostname",
         "image",
         "log_driver",
         "name",
@@ -56,6 +57,7 @@ _PODMAN_SERVICE_FIELDS = frozenset(
         "secrets",
         "shm_size",
         "systemd",
+        "sysctls",
         "tmpfs",
         "notify_healthy",
         "user",
@@ -653,8 +655,8 @@ def _execution_userns(value: Any, *, name: str) -> dict[str, str]:
 
 def _execution(value: Any, *, name: str) -> dict[str, Any]:
     execution = _as_mapping(value, name=name)
-    rootless_options = {"host_user", "userns", "host_id", "storage_groups", "storage_mount"}
-    unsupported = sorted(set(execution) - ({"mode"} | rootless_options))
+    rootless_options = {"host_user", "userns", "host_id", "storage_groups"}
+    unsupported = sorted(set(execution) - ({"mode", "storage_mount"} | rootless_options))
     if unsupported:
         raise AnsibleFilterError(f"{name} contains unsupported fields: {', '.join(unsupported)}")
     if "mode" not in execution:
@@ -662,10 +664,13 @@ def _execution(value: Any, *, name: str) -> dict[str, Any]:
     mode = _nonempty_string(execution["mode"], name=f"{name}.mode")
     if mode not in {"rootful", "rootless"}:
         raise AnsibleFilterError(f'{name}.mode must be exactly "rootful" or "rootless"; got {mode!r}')
+    result: dict[str, Any] = {"mode": mode}
+    if "storage_mount" in execution:
+        result["storage_mount"] = _storage_mount(execution["storage_mount"], name=f"{name}.storage_mount")
     if mode == "rootful":
         for field in sorted(set(execution) & rootless_options):
             raise AnsibleFilterError(f"{name}.{field} is only valid when mode is rootless")
-        return {"mode": "rootful"}
+        return result
     if "host_user" not in execution:
         raise AnsibleFilterError(f"{name}.host_user is required when mode is rootless")
     host_user = _nonempty_string(execution["host_user"], name=f"{name}.host_user")
@@ -674,7 +679,7 @@ def _execution(value: Any, *, name: str) -> dict[str, Any]:
             f"{name}.host_user must be a dedicated account name using the reserved podman- prefix and matching "
             f"{_HOST_USER_RE.pattern}; got {host_user!r}"
         )
-    result: dict[str, Any] = {"mode": "rootless", "host_user": host_user}
+    result["host_user"] = host_user
     if "userns" in execution:
         result["userns"] = _execution_userns(execution["userns"], name=f"{name}.userns")
     if "host_id" in execution:
@@ -689,18 +694,20 @@ def _execution(value: Any, *, name: str) -> dict[str, Any]:
         if len(groups) != len(set(groups)):
             raise AnsibleFilterError(f"{name}.storage_groups must not contain duplicates")
         result["storage_groups"] = sorted(groups)
-    if "storage_mount" in execution:
-        storage = _as_mapping(execution["storage_mount"], name=f"{name}.storage_mount")
-        if set(storage) != {"dataset", "mountpoint"}:
-            raise AnsibleFilterError(f"{name}.storage_mount requires exactly dataset and mountpoint")
-        dataset = _nonempty_string(storage["dataset"], name=f"{name}.storage_mount.dataset")
-        mountpoint = _nonempty_string(storage["mountpoint"], name=f"{name}.storage_mount.mountpoint")
-        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+", dataset):
-            raise AnsibleFilterError(f"{name}.storage_mount.dataset must be a ZFS child dataset")
-        if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", mountpoint):
-            raise AnsibleFilterError(f"{name}.storage_mount.mountpoint must be a literal path below /mnt")
-        result["storage_mount"] = {"dataset": dataset, "mountpoint": mountpoint}
     return result
+
+
+def _storage_mount(value: Any, *, name: str) -> dict[str, str]:
+    storage = _as_mapping(value, name=name)
+    if set(storage) != {"dataset", "mountpoint"}:
+        raise AnsibleFilterError(f"{name} requires exactly dataset and mountpoint")
+    dataset = _nonempty_string(storage["dataset"], name=f"{name}.dataset")
+    mountpoint = _nonempty_string(storage["mountpoint"], name=f"{name}.mountpoint")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+", dataset):
+        raise AnsibleFilterError(f"{name}.dataset must be a ZFS child dataset")
+    if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", mountpoint):
+        raise AnsibleFilterError(f"{name}.mountpoint must be a literal path below /mnt")
+    return {"dataset": dataset, "mountpoint": mountpoint}
 
 
 def podman_subid_range(value: Any, account: Any, minimum_count: Any = 65536) -> dict[str, int]:
@@ -995,8 +1002,19 @@ def _deploy(value: Any, *, name: str) -> dict[str, Any]:
     return deploy
 
 
+def _canonical_absolute_path(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and posixpath.isabs(value)
+        and not value.startswith("//")
+        and posixpath.normpath(value) == value
+        and value.strip() == value
+        and not any(char in value for char in "\r\n\0")
+    )
+
+
 def _proper_descendant(value: Any, roots: Iterable[str], *, name: str, root_description: str) -> str:
-    if not isinstance(value, str) or not value or not posixpath.isabs(value) or posixpath.normpath(value) != value:
+    if not _canonical_absolute_path(value):
         raise AnsibleFilterError(f"{name} must be a normalized absolute proper descendant of {root_description}; got {value!r}")
     for root in roots:
         try:
@@ -1043,6 +1061,38 @@ def _validate_rootless_managed_files(cfg: Mapping[str, Any], *, name: str, bind_
                 raise AnsibleFilterError(f"{item_name} must omit owner and group; the dedicated execution account owns generated files")
 
 
+def _guarded_storage_binds(storage: Mapping[str, str] | None, mounts: list[dict[str, Any]], *, name: str) -> set[str]:
+    if storage is None:
+        return set()
+    prefix = storage["mountpoint"]
+    sources = set()
+    for mount in mounts:
+        source = mount["source"]
+        if not _canonical_absolute_path(source):
+            raise AnsibleFilterError(f"{name}.volumes bind sources must be canonical absolute paths for guarded storage")
+        if source == prefix or source.startswith(prefix + "/"):
+            if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", source) or mount.get("selinux", "preserve") != "preserve":
+                raise AnsibleFilterError(f"{name}.volumes must use a literal pre-labelled ZFS bind source")
+            sources.add(source)
+        elif source.startswith("/mnt/"):
+            raise AnsibleFilterError(f"{name}.volumes contains a /mnt bind outside the declared ZFS mount")
+    if not sources:
+        raise AnsibleFilterError(f"{name}.deploy.execution.storage_mount must protect at least one bind")
+    return sources
+
+
+def _wireguard_sysctls(value: Any, *, name: str, execution: Mapping[str, Any], network: Mapping[str, Any] | None) -> dict[str, str]:
+    settings = _as_mapping(value, name=f"{name}.sysctls")
+    if not settings:
+        return {}
+    if execution["mode"] != "rootful" or network is None or network.get("external") or network.get("driver", "bridge") != "bridge":
+        raise AnsibleFilterError(f"{name}.sysctls require a managed rootful bridge")
+    allowed = {"net.ipv4.conf.all.src_valid_mark", "net.ipv6.conf.all.disable_ipv6"}
+    if settings.keys() - allowed or any(type(setting) not in (str, int) or str(setting) != "1" for setting in settings.values()):
+        raise AnsibleFilterError(f"{name}.sysctls supports only the reviewed WireGuard and IPv6 confinement settings with value 1")
+    return dict.fromkeys(settings, "1")
+
+
 def _validate_rootless_subset(
     cfg: Mapping[str, Any],
     *,
@@ -1053,6 +1103,7 @@ def _validate_rootless_subset(
     network: Mapping[str, Any] | None,
     volumes: list[dict[str, Any]],
     host_paths: list[dict[str, Any]],
+    storage_binds: set[str],
 ) -> None:
     if deploy["execution"]["mode"] != "rootless":
         return
@@ -1078,17 +1129,12 @@ def _validate_rootless_subset(
     if volumes:
         raise AnsibleFilterError(f"{name}.volumes supports only bind mounts for rootless Podman in this phase")
     bind_sources: list[str] = []
-    storage = deploy["execution"].get("storage_mount")
-    storage_binds = []
     if host_paths or mounts or cfg.get("copies") or cfg.get("templates"):
         if "userns" not in deploy["execution"]:
             raise AnsibleFilterError(f"{name}.deploy.execution.userns keep-id mapping is required for rootless bind mounts")
         for index, mount in enumerate(mounts):
             source = mount["source"]
-            if storage and (source == storage["mountpoint"] or source.startswith(storage["mountpoint"] + "/")):
-                if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", source) or mount.get("selinux", "preserve") != "preserve":
-                    raise AnsibleFilterError(f"{name}.volumes[{index}] must use a literal pre-labelled ZFS bind source")
-                storage_binds.append(source)
+            if source in storage_binds:
                 continue
             bind_sources.append(
                 _proper_descendant(
@@ -1144,8 +1190,6 @@ def _validate_rootless_subset(
                 f"{name}.paths must declare each rootless bind-mount source exactly once so ownership can be reconciled safely"
             )
         _validate_rootless_managed_files(cfg, name=name, bind_sources=bind_sources)
-    if storage and not storage_binds:
-        raise AnsibleFilterError(f"{name}.deploy.execution.storage_mount must protect at least one bind")
     if container.get("cap_add"):
         raise AnsibleFilterError(f"{name}.cap_add is not supported for rootless Podman in this phase")
     if container.get("devices"):
@@ -1319,6 +1363,13 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
         raise AnsibleFilterError(f"{name}.image must be an exact, non-latest image tag")
     image = _image(cfg["image"], name=f"{name}.image")
     container["image"] = image
+    if "hostname" in cfg:
+        hostname = _nonempty_string(cfg["hostname"], name=f"{name}.hostname")
+        if len(hostname) > 253 or any(
+            not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in hostname.split(".")
+        ):
+            raise AnsibleFilterError(f"{name}.hostname must be a DNS hostname")
+        container["hostname"] = hostname
     container["log_driver"] = _log_driver(cfg.get("log_driver", "journald"), name=f"{name}.log_driver")
     if "command" in cfg:
         container["exec"] = podman_quadlet_argv(cfg["command"])
@@ -1356,6 +1407,17 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
     if "shm_size" in cfg:
         container["shm_size"] = _shm_size(cfg["shm_size"], name=f"{name}.shm_size")
 
+    storage = deploy["execution"].get("storage_mount")
+    if storage:
+        mountpoint = storage["mountpoint"]
+        for field, key in (("paths", "path"), ("copies", "dest"), ("templates", "dest")):
+            for index, item in enumerate(_as_items(cfg.get(field, []), name=f"{name}.{field}")):
+                entry_name = f"{name}.{field}[{index}]"
+                destination = _as_mapping(item, name=entry_name).get(key)
+                if not _canonical_absolute_path(destination):
+                    raise AnsibleFilterError(f"{entry_name}.{key} must be a canonical absolute path for guarded storage")
+                if destination == mountpoint or destination.startswith(mountpoint + "/"):
+                    raise AnsibleFilterError(f"{name} must leave guarded ZFS data outside managed filesystem preparation")
     host_paths = _paths(cfg["paths"], name=f"{name}.paths") if "paths" in cfg else []
 
     volumes: list[dict[str, Any]] = []
@@ -1402,6 +1464,9 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
     network = _named_networks(cfg["named_networks"], name=f"{name}.named_networks") if "named_networks" in cfg else None
     if network is not None and "network_mode" in container:
         raise AnsibleFilterError(f"{name}.named_networks cannot be combined with {name}.network_mode")
+    if "sysctls" in cfg:
+        container["sysctls"] = _wireguard_sysctls(cfg["sysctls"], name=name, execution=deploy["execution"], network=network)
+    storage_binds = _guarded_storage_binds(storage, container.get("mounts", []), name=name)
     postgres = _as_mapping(cfg["postgres"], name=f"{name}.postgres") if "postgres" in cfg else {}
     traefik = _as_mapping(cfg["traefik"], name=f"{name}.traefik") if "traefik" in cfg else {}
 
@@ -1414,6 +1479,7 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
         network=network,
         volumes=volumes,
         host_paths=host_paths,
+        storage_binds=storage_binds,
     )
 
     return {

@@ -17,6 +17,9 @@ After={{ wanted }}
 
 [Container]
 ContainerName={{ podman_service.unit_name }}
+{% if podman_service.container.hostname is defined %}
+HostName={{ podman_service.container.hostname }}
+{% endif %}
 Image={{ podman_service.image }}
 LogDriver={{ podman_service.container.log_driver | default("journald") }}
 {% if podman_service.container.exec is defined %}
@@ -74,6 +77,9 @@ AddCapability={{ cap }}
 {% endfor %}
 {% for cap in podman_service.container.cap_drop | default([]) %}
 DropCapability={{ cap }}
+{% endfor %}
+{% for key, value in podman_service.container.sysctls | default({}) | dictsort %}
+Sysctl={{ key }}={{ value }}
 {% endfor %}
 {% if podman_service.container.no_new_privileges | default(true) %}
 NoNewPrivileges=true

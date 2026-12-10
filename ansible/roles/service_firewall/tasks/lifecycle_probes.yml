@@ -18,8 +18,8 @@
   service_firewall_lifecycle:
     plan: "{{ service_firewall_adapter_plan }}"
     phase: probe
-    inventory_host: "{{ service_firewall_adapter_plan.controller }}"
-  delegate_to: "{{ service_firewall_adapter_plan.controller }}"
+    inventory_host: "{{ service_firewall_adapter_plan.probe_host | default(service_firewall_adapter_plan.controller) }}"
+  delegate_to: "{{ service_firewall_adapter_plan.probe_host | default(service_firewall_adapter_plan.controller) }}"
   register: service_firewall_qualified_access
   until: service_firewall_qualified_access is succeeded or not (service_firewall_qualified_access.probe_retryable | default(false))
   retries: 30

@@ -592,3 +592,41 @@ def test_vaultwarden_nonroot_listener_and_generated_publication_agree():
     assert "UserNS=keep-id:uid=1000,gid=1000" in container
     assert "AddCapability=NET_BIND_SERVICE" not in container
     assert all(":80/" not in line for line in container.splitlines() if line.startswith(("PublishPort=", "HealthCmd=")))
+
+
+def test_rootful_vpn_quadlet_guards_storage_and_applies_only_namespaced_sysctls():
+    cfg = {
+        "runtime": "podman",
+        "image": "registry.example.invalid/qbittorrent:1",
+        "hostname": "qbittorrent.internal",
+        "deploy": {
+            "type": "container",
+            "execution": {"mode": "rootful", "storage_mount": {"dataset": "matrix/data", "mountpoint": "/mnt/matrix/data"}},
+        },
+        "named_networks": {"qbit": {"driver": "bridge", "enable_ipv6": False}},
+        "devices": ["/dev/net/tun:/dev/net/tun"],
+        "cap_add": ["NET_ADMIN"],
+        "sysctls": {"net.ipv4.conf.all.src_valid_mark": "1", "net.ipv6.conf.all.disable_ipv6": "1"},
+        "volumes": {"media": {"type": "bind", "source": "/mnt/matrix/data/torrents", "target": "/data/torrents"}},
+    }
+    normalized = podman_services_filters.podman_service_normalize(cfg, "qbittorrent")
+    quadlet = render("container.container.j2", normalized)
+    assert "HostName=qbittorrent.internal" in quadlet
+    assert "Sysctl=net.ipv4.conf.all.src_valid_mark=1" in quadlet
+    assert "Sysctl=net.ipv6.conf.all.disable_ipv6=1" in quadlet
+    assert "ExecStartPre=/usr/local/bin/skynet-require-zfs matrix/data /mnt/matrix/data /mnt/matrix/data/torrents" in quadlet
+    assert "Volume=/mnt/matrix/data/torrents:/data/torrents\n" in quadlet
+
+    implicit_bridge = dict(cfg, named_networks={"qbit": {"enable_ipv6": False}})
+    implicit = podman_services_filters.podman_service_normalize(implicit_bridge, "qbittorrent")
+    assert implicit["container"]["sysctls"] == normalized["container"]["sysctls"]
+    for options in ({"external": True}, {"driver": "macvlan"}):
+        invalid_network = dict(cfg, named_networks={"qbit": options})
+        with pytest.raises(AnsibleFilterError, match="managed rootful bridge"):
+            podman_services_filters.podman_service_normalize(invalid_network, "qbittorrent")
+    widening = dict(cfg, sysctls={"net.ipv6.conf.all.disable_ipv6": "0"})
+    with pytest.raises(AnsibleFilterError, match="reviewed WireGuard and IPv6 confinement"):
+        podman_services_filters.podman_service_normalize(widening, "qbittorrent")
+    wrong_scope = dict(cfg, templates=[{"src": "file.j2", "dest": "/mnt/matrix/data/torrents/generated"}])
+    with pytest.raises(AnsibleFilterError, match="outside managed filesystem preparation"):
+        podman_services_filters.podman_service_normalize(wrong_scope, "qbittorrent")
