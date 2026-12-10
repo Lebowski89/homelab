@@ -299,7 +299,11 @@ def test_real_service_hosts_paths_and_base_target_inheritance_are_preserved():
     assert render(grafana["paths"][0]["path"], **variables) == "/opt/appdata/grafana"
     assert render(plex["deploy"]["hosts"], **variables) == "plex"
     assert render(plex["paths"][0]["path"], **variables) == "/opt/plex-appdata/plex"
-    assert render(plex["named_volumes"]["media_nfs"]["driver_opts"]["o"], **variables).startswith("addr=192.0.2.30,")
+    storage = plex["deploy"]["execution"]["storage_mount"]
+    assert render(storage["nfs_export"], **variables, plex_media_nfs_export="192.0.2.30:/mnt/user/data/media") == (
+        "192.0.2.30:/mnt/user/data/media"
+    )
+    assert plex["volumes"]["media"]["source"] == storage["mountpoint"]
 
     for service_name, target_name, api_var, path_suffix in (
         ("radarr", "radarr", "radarr_api", "/radarr"),

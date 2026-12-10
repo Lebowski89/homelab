@@ -1,0 +1,72 @@
+---
+
+- name: Prepare the native Plex library mount on the Fedora server
+  hosts: "{{ services_plex_host | default('plex') }}"
+  become: true
+  gather_facts: true
+  vars:
+    plex_media_mountpoint: /mnt/plex-media
+    plex_media_ipv4_octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+  tasks:
+    - name: Plex media | Validate the target and approved NFS export
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Fedora'
+          - ansible_facts.distribution_major_version == '45'
+          - ansible_facts.pkg_mgr == 'dnf5'
+          - ansible_play_hosts_all == [services_plex_host | default('plex')]
+          - >-
+            plex_media_nfs_export | default('') is match(
+              '^(?:' ~ plex_media_ipv4_octet ~ '[.]){3}' ~ plex_media_ipv4_octet ~ ':(/[A-Za-z0-9_.-]+)+$')
+          - "not plex_media_nfs_export.startswith(('0.', '127.'))"
+          - "'..' not in plex_media_nfs_export.split('/')"
+          - "'.' not in plex_media_nfs_export.split('/')"
+          - "'//' not in plex_media_nfs_export"
+        fail_msg: "Use the explicitly verified server address and export on the Fedora Plex host."
+
+    - name: Plex media | Inspect the dedicated mountpoint without following links
+      ansible.builtin.stat:
+        path: "{{ plex_media_mountpoint }}"
+        follow: false
+      register: plex_media_path
+
+    - name: Plex media | Reject an unrelated path
+      ansible.builtin.assert:
+        that:
+          - not plex_media_path.stat.exists or (plex_media_path.stat.isdir and not plex_media_path.stat.islnk)
+
+    - name: Plex media | Inspect the active native mount
+      ansible.builtin.command:
+        argv: [findmnt, -rn, -o, "SOURCE,FSTYPE", --mountpoint, "{{ plex_media_mountpoint }}"]
+      check_mode: false
+      changed_when: false
+      failed_when: plex_media_existing_mount.rc not in [0, 1]
+      register: plex_media_existing_mount
+
+    - name: Plex media | Refuse to replace any other live mount
+      ansible.builtin.assert:
+        that:
+          - >-
+            plex_media_existing_mount.rc == 1
+            or plex_media_existing_mount.stdout in [plex_media_nfs_export ~ ' nfs', plex_media_nfs_export ~ ' nfs4']
+        fail_msg: "Quiesce Plex and separately retire the old library mount before switching exports."
+
+    - name: Plex media | Install the distribution NFS client
+      ansible.builtin.dnf:
+        name: nfs-utils
+        state: present
+        use_backend: dnf5
+        disable_gpg_check: false
+
+    - name: Plex media | Mount the verified media export
+      ansible.posix.mount:
+        path: "{{ plex_media_mountpoint }}"
+        src: "{{ plex_media_nfs_export }}"
+        fstype: nfs4
+        opts: ro,hard,_netdev,nofail,nfsvers=4.2,x-systemd.mount-timeout=30s
+        state: mounted
+
+    - name: Plex media | Load the native mount definition into systemd
+      when: not ansible_check_mode
+      ansible.builtin.systemd_service:
+        daemon_reload: true

@@ -1,143 +1,110 @@
 ---
 
 plex:
-  ################################
-  # IDENTITY
-  ################################
   enabled: true
-  runtime: docker
-  tags: [plex, plex_server]
+  runtime: podman
+  tags:
+    - plex
+    - plex_server
   name: plex
-  stack: plex
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: lscr.io/linuxserver/plex:1.43.5
-  ################################
-  # ENVIRONMENT/SECRETS
-  ################################
+  image: lscr.io/linuxserver/plex:1.43.5@sha256:e9a7eb6f771e25099d09a6f8fbdbcc6fe0a1366287236685f3256c2e9304d73f
   environment:
-    PUID: "{{ hostvars[services_plex_host].container_host_puid | string }}"
-    PGID: "{{ hostvars[services_plex_host].container_host_pgid | string }}"
-    TZ: "{{ timezone }}"
-    VERSION: "docker"
-    PLEX_CLAIM: "{{ plex_claim_code | default(omit) }}"
-    ADVERTISE_IP: "http://{{ hostvars[services_plex_host].local_ip }}:32400/"
-  application_prepare:
-    handler: plex
-    bootstrap:
-      enabled: true
-  ################################
-  # CONNECTIVITY
-  ################################
+    PUID: '{{ hostvars[services_plex_host].container_host_puid | string }}'
+    PGID: '{{ hostvars[services_plex_host].container_host_pgid | string }}'
+    TZ: '{{ timezone }}'
+    VERSION: docker
+    ADVERTISE_IP: http://{{ hostvars[services_plex_host].local_ip }}:32400/
   named_networks:
-    overlay:
-      external: true
+    plex:
+      driver: bridge
+      enable_ipv6: true
   ports:
     web:
+      exposure: public
       published: 32400
       target: 32400
-      mode: host
     dlna_udp:
+      exposure: public
       published: 1900
       target: 1900
       protocol: udp
-      mode: host
     dlna_tcp:
+      exposure: public
       published: 32469
       target: 32469
-      mode: host
     avahi:
+      exposure: public
       published: 5353
       target: 5353
       protocol: udp
-      mode: host
     roku:
+      exposure: public
       published: 8324
       target: 8324
-      mode: host
     gdm_10:
+      exposure: public
       published: 32410
       target: 32410
       protocol: udp
-      mode: host
     gdm_12:
+      exposure: public
       published: 32412
       target: 32412
       protocol: udp
-      mode: host
     gdm_13:
+      exposure: public
       published: 32413
       target: 32413
       protocol: udp
-      mode: host
     gdm_14:
+      exposure: public
       published: 32414
       target: 32414
       protocol: udp
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
   paths:
-    - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/plex"
+    - path: '{{ hostvars[services_plex_host].container_host_appdata_root }}/plex'
       state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/plex/Library"
+      mode: '0755'
+    - path: '{{ hostvars[services_plex_host].container_host_appdata_root }}/plex/Library'
       state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/plex/Library/Application Support"
+      mode: '0755'
+    - path: '{{ hostvars[services_plex_host].container_host_appdata_root }}/plex/Library/Application Support'
       state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/plex/Library/Application Support/Plex Media Server"
+      mode: '0755'
+    - path: '{{ hostvars[services_plex_host].container_host_appdata_root }}/plex/Library/Application Support/Plex Media Server'
       state: directory
-      mode: "0755"
-    - path: >-
-        {{ hostvars[services_plex_host].container_host_appdata_root
-        }}/plex/Library/Application Support/Plex Media Server/Plug-ins
+      mode: '0755'
+    - path: '{{ hostvars[services_plex_host].container_host_appdata_root }}/plex/Library/Application Support/Plex Media Server/Plug-ins'
       state: directory
-      mode: "0755"
-    - path: >-
-        {{ hostvars[services_plex_host].container_host_appdata_root
-        }}/plex/Library/Application Support/Plex Media Server/Logs
+      mode: '0755'
+    - path: '{{ hostvars[services_plex_host].container_host_appdata_root }}/plex/Library/Application Support/Plex Media Server/Logs'
       state: directory
-      mode: "0755"
-  named_volumes:
-    media_nfs:
-      external: false
-      name: media_nfs
-      driver: local
-      driver_opts:
-        type: nfs
-        o: "addr={{ hostvars[services_storage_host].local_ip }},rw,nfsvers=4.2"
-        device: ":{{ hostvars[services_storage_host].container_host_data_root }}/media"
+      mode: '0755'
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_plex_host].container_host_appdata_root }}/plex"
+      source: '{{ hostvars[services_plex_host].container_host_appdata_root }}/plex'
       target: /config
       read_only: false
+      selinux: shared
     transcode:
-      type: bind
-      source: /dev/shm
+      type: tmpfs
       target: /transcode
-      read_only: false
+      tmpfs:
+        mode: '1777'
     media:
-      type: volume
-      source: media_nfs
+      type: bind
+      source: /mnt/plex-media
       target: /data/media
-      read_only: false
-  ################################
-  # DEVICES/SECURITY
-  ################################
+      read_only: true
+      selinux: preserve
   devices:
-    - /dev/dri:/dev/dri
-  ################################
-  # RUNTIME/LIFECYCLE
-  ################################
+    - '{{ plex_render_device }}'
   deploy:
-    type: swarm
-    mode: replicated
-    replicas: 1
-    profile: standard
-    hosts: "{{ services_plex_host }}"
+    type: container
+    hosts: '{{ services_plex_host }}'
+    execution:
+      mode: rootful
+      storage_mount:
+        nfs_export: '{{ plex_media_nfs_export }}'
+        mountpoint: /mnt/plex-media

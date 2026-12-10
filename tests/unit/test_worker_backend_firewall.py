@@ -98,6 +98,18 @@ def plan(services):
     return PLAN.build_plan(services, ["storage", "media"], "192.0.2.48", resolve, INVENTORY)
 
 
+def legacy_worker_ui():
+    return {
+        "enabled": True,
+        "name": "worker-ui",
+        "runtime": "docker",
+        "deploy": {"type": "swarm", "hosts": "{{ services_plex_host }}"},
+        "ports": {"web_backend": {"published": 22619, "target": 8181, "mode": "host"}},
+        "traefik": {"backend_host_inventory": "{{ services_plex_host }}"},
+        "operational_requirements": {"acl": ["worker_backends"]},
+    }
+
+
 def test_real_catalog_selects_physical_workers_without_templating_application_values():
     services = catalog()
     original = deepcopy(services)
@@ -112,11 +124,11 @@ def test_real_catalog_selects_physical_workers_without_templating_application_va
     # Whole catalog evaluated, but only host backend publications protected;
     # Syncthing/P2P/IRC/etc. listeners stay outside this temporary allocation.
     assert len(result["storage"]["ports"]) == 20
-    assert len(result["media"]["ports"]) == 2
-    assert any(endpoint["service"] == "tautulli" for endpoint in result["media"]["endpoints"])
+    assert result["media"]["ports"] == [22623]
+    assert result["media"]["endpoints"] == [{"service": "haproxy", "target": "workers", "publication": "metrics", "port": 22623}]
     assert any(endpoint["service"] == "blackbox_exporter" for endpoint in result["storage"]["endpoints"])
     assert all(22601 <= port <= 22623 for entry in result.values() for port in entry["ports"])
-    assert len(observed) == 21
+    assert len(observed) == 20
     assert services == original
     for service in services.values():
         service["tags"] = []
@@ -131,7 +143,7 @@ def test_real_catalog_selects_physical_workers_without_templating_application_va
 
 
 def test_effective_target_ports_and_placement_override_base():
-    service = catalog()["tautulli"]
+    service = legacy_worker_ui()
     service["targets"] = {
         "new": {
             "deploy": {"hosts": "storage"},
@@ -164,14 +176,14 @@ def test_effective_target_ports_and_placement_override_base():
     ],
 )
 def test_bad_or_unsupported_publication_fails_closed(change):
-    service = catalog()["tautulli"]
+    service = legacy_worker_ui()
     service.update(change)
     with pytest.raises(ValueError):
         plan({"example": service})
 
 
 def test_duplicate_host_publication_and_empty_worker_set_rejected():
-    service = catalog()["tautulli"]
+    service = legacy_worker_ui()
     with pytest.raises(ValueError, match="duplicate"):
         plan({"a": service, "b": service})
     with pytest.raises(ValueError):
@@ -655,7 +667,7 @@ def test_actual_ansible_guards_planning_and_recovery_are_local_and_do_not_deploy
     service_dir = tmp_path / "group_vars/all/services"
     service_dir.mkdir(parents=True)
     (service_dir / "README.md").write_text("# Service catalog\n\nDocumentation accompanies the service YAML files.\n")
-    declarations = {key: catalog()[key] for key in ["tautulli", "blackbox_exporter"]}
+    declarations = {"worker-ui": legacy_worker_ui(), "blackbox_exporter": catalog()["blackbox_exporter"]}
     for service in declarations.values():
         service["environment"] = {"POISON": "{{ lookup('must_never_be_evaluated') }}"}
     if operation != "remove":

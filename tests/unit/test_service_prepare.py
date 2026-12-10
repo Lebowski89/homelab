@@ -165,7 +165,6 @@ def test_real_migrated_services_declare_registered_application_handlers():
     expected = {
         "authelia": "authelia",
         "qbittorrent": "qbittorrent",
-        "plex": "plex",
         "bazarr": "bazarr",
         "nzbhydra2": "nzbhydra2",
         "vaultwarden": "vaultwarden",
@@ -194,7 +193,6 @@ def test_real_preparation_workflows_materialize_through_the_canonical_catalog():
     expected = {
         ("authelia", "main", "authelia"),
         ("qbittorrent", None, "qbittorrent"),
-        ("plex", None, "plex"),
         ("bazarr", None, "bazarr"),
         ("nzbhydra2", None, "nzbhydra2"),
         ("vaultwarden", None, "vaultwarden"),
@@ -460,14 +458,15 @@ def test_authelia_publishes_values_and_value_free_declarations_for_normal_materi
 
 def test_plex_volume_is_declarative_and_external_calls_are_bootstrap_only():
     plex = load_service("plex")
-    volume = plex["named_volumes"]["media_nfs"]
+    volume = plex["volumes"]["media"]
+    storage = plex["deploy"]["execution"]["storage_mount"]
     app_tasker = (ROLE / "tasks/applications/plex/tasker.yml").read_text()
     bootstrap = yaml.safe_load((ROLE / "tasks/bootstrap.yml").read_text())
     include = task_named(bootstrap, "Application bootstrap | Include explicit Plex bootstrap")
 
-    assert volume["external"] is False
-    assert volume["name"] == "media_nfs"
-    assert volume["driver"] == "local"
+    assert volume["type"] == "bind" and volume["read_only"]
+    assert volume["source"] == storage["mountpoint"]
+    assert storage["nfs_export"] == "{{ plex_media_nfs_export }}"
     assert "192.168." not in (SERVICES_DIR / "plex.yml").read_text()
     assert "community.docker.docker_volume" not in app_tasker
     assert set(include["tags"]) == {"never", "bootstrap"}

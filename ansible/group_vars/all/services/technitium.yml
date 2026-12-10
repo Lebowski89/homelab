@@ -83,49 +83,33 @@ technitium:
     # TECHNITIUM SECONDARY SERVICE
     ################################
     technitium_secondary:
-      ################################
-      # IDENTITY
-      ################################
+      runtime: podman
       tags: [technitium-secondary, dns-secondary]
       name: technitium-secondary
-      stack: technitium-secondary
-      ################################
-      # ENVIRONMENT/SECRETS
-      ################################
+      image: docker.io/technitium/dns-server:15.6.2@sha256:eb48ac5c135f4ab936b536f74f853d53e15ab39ef37fdbc9598a089b90d9f245
       environment:
         PUID: "{{ hostvars[services_plex_host].container_host_puid }}"
         PGID: "{{ hostvars[services_plex_host].container_host_pgid }}"
-      ################################
-      # FILESYSTEM
-      ################################
-      named_networks:
-        outside:
-          external: true
-          name: host
-  ################################
-  # RUNTIME/LIFECYCLE
-  ################################
+      network_mode: host
       paths:
-        - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/technitium"
+        - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/technitium-recovery"
           state: directory
           mode: "0755"
       volumes:
         config:
           type: bind
-          source: "{{ hostvars[services_plex_host].container_host_appdata_root }}/technitium"
+          source: "{{ hostvars[services_plex_host].container_host_appdata_root }}/technitium-recovery"
           target: /etc/dns
           read_only: false
-      ################################
-      # RUNTIME/LIFECYCLE
-      ################################
+          selinux: private
+      cap_add: [NET_RAW]
+      no_new_privileges: false
       deploy:
-        type: swarm
-        mode: replicated
-        replicas: 1
-        profile: careful
+        type: container
         hosts: "{{ services_plex_host }}"
-        constraints:
-          - "node.hostname == {{ services_plex_host }}"
+      systemd:
+        restart: always
+        restart_sec: 15s
     native:
       runtime: native
       tags:

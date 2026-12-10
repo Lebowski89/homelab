@@ -177,89 +177,13 @@ personal and backup storage. Reconcile existing FireCuda data and
 application mounts before allocating migration workspace. Avoid staging
 large production data on the OS thin pool.
 
-## Retire the physical Plex host's Swarm workloads first
+## Prepare the physical Plex hosts on Fedora
 
-The existing N100 host remains on Ubuntu. The live census found Plex
-1.43.5 in standalone Compose, and Kometa 2.5.4, ImageMaid 1.2.2,
-Tautulli 2.18.2, HAProxy 3.4-alpine and worker Alloy 1.19.2 in Swarm.
-The separate Technitium 15.6.2 recovery container is host-networked and
-serves the .54 DNS VIP. The old secondary Swarm task is 0/1. Protect the
-running recovery deployment until the DNS-specific gate passes. Preserve
-all live digests, including Tautulli and Alloy, which differ from the
-catalogue tags. Record the exact live image references and existing
-replicas in the private transition receipt.
-
-The configured Ubuntu 24.04 package sources offer Podman 4.9.3. The
-managed role requires 5.4.2 or newer. Confirm an approved package source
-or an in-place supported Ubuntu release and validate the managed Podman
-installation before stopping a workload. Keep the incumbent runtimes and
-firewall active until then. The target transitions go directly from each
-current runtime to Podman or a native service.
-
-1. **Inventory and stage.** Use `docker node ls` and `docker service ls`
-   on mgt and `docker ps --format '{{.Names}} {{.Image}}'` on Plex.
-   Inspect only the image, mount, device, restart and port fields needed
-   for each service. Verify the image digest in the target runtime before
-   stopping the incumbent. Confirm all target account IDs are free and
-   preflight each effective service declaration, its ingress policy,
-   scheduled work and integration endpoints.
-2. **Prepare the Plex data path.** Plex currently binds `/opt/plex` to
-   `/config`, `/dev/shm` to `/transcode` and the external Docker volume
-   `media_nfs` to `/data/media`. Keep the current Unraid NFS export
-   `192.168.80.20:/mnt/user/data/media` and NFS 4.2. Stage a native mount
-   for the Quadlet, guarded by an exact source and filesystem check.
-   Require the mount and prove a representative file readable as the
-   actual Plex UID before activation. Preserve the originals for rollback.
-3. **Stage GPU and network access.** The current render node is
-   `/dev/dri/renderD128`, owned by root with group 993 and mode 0660.
-   Verify the actual render-device path and numeric IDs on each host.
-   With the dedicated account, verify the application process still has
-   the necessary access after LinuxServer privilege dropping. Treat
-   `keep-groups` support and device mapping as prerequisites, then prove
-   real decoding and encoding. Preserve the existing nine TCP/UDP
-   publications and their IPv4/IPv6, LAN, remote and Tailscale semantics.
-   Preserve multicast discovery where clients depend on it.
-4. **Switch Plex with single-writer control.** Quiesce Kometa and
-   ImageMaid and record their original replicas. Stop Plex through its
-   managed Compose configuration and verify the old container is absent
-   from the running list. Stream a stopped appdata archive with numeric
-   IDs, ACLs, xattrs, symlinks and sparse data to a verified independent
-   destination. Activate the prepared Quadlet only after checking the
-   archive and the NFS mount. Verify the existing server and library
-   identities, exact ports, integrations, transcode tmpfs, application UID
-   access and a real transcoding session. Obtain Shield playback and
-   off-LAN streaming evidence with the operator. Resume paused
-   integrations by the receipt.
-5. **Remove Plex's remaining Swarm dependencies in dependency order.**
-   Preserve Tautulli's database and web route, the Kometa and ImageMaid
-   config, and ImageMaid's existing write scope into Plex state. Switch each
-   after its stopped-state backup and absence check. Replace the Plex
-   worker Alloy task with a managed collector after reproducing the
-   required Plex file sources, paths, privacy filters, labels and positions.
-   Settle HAProxy's two published ports by observing actual consumers
-   before moving or withdrawing the Plex task. Confirm the remaining
-   Kometa, Tautulli and ImageMaid relationships use supported protected
-   routes and have no Swarm network dependency.
-6. **Keep rollback scoped.** Stop a failed replacement, prove absence and
-   confirm the original mount, identities and firewall reachability
-   before restarting that one incumbent. Preserve existing Docker
-   definitions, volumes and replica counts until acceptance. Reconcile
-   post-transition application-state changes before changing the active
-   owner again. Only restore a backup where the current data requires it.
-
-The DNS handoff is an independent acceptance gate. Live `.53` is on mgt
-and `.54` is on Plex. Both answered TCP and UDP queries and validated the
-external DNSSEC probe. The authoritative application zone held serial 103
-and 50 records on mgt, Plex and dns03. The peer comparison found equal
-resource records with an SOA serial-generation metadata difference.
-Plex reported the primary unreachable, while dns03 reported it connected.
-The TLSA association matched across all three DNS nodes, and a DANE-EE
-probe verified the primary certificate from Plex. The Plex application
-still logged heartbeat failures with certificate name and chain errors.
-Resolve that management-plane validation asymmetry and prove failover
-without touching the currently working DNS listeners. Preserve the
-current zone contents and require verified cluster trust before changing
-certificates or resynchronising a zone.
+Use conventional Fedora Server on both the current Intel N100 and the future
+Ryzen 5600 / Arc B570 Plex and Frigate host. Rocky Linux 10 remains the
+consolidated VM9100 platform. Finish the [N100 Fedora handover](plex-fedora-cutover.md)
+before retiring VM104 and VM100. Keep the current Swarm manager and storage
+worker until the combined cutover has passed its acceptance gates.
 
 ## Inode-aware permissions change
 

@@ -100,11 +100,12 @@ class ActionModule(ActionBase):
                     }
                     value["application_prepare"] = {"handler": cfg.get("application_prepare", {}).get("handler")}
                     value["operational_requirements"] = cfg.get("operational_requirements", {})
-                    value["deploy"] = {
-                        field: cfg.get("deploy", {})[field]
-                        for field in ["hosts", "type", "mode", "replicas", "execution"]
-                        if field in cfg.get("deploy", {})
-                    }
+                    deploy = cfg.get("deploy", {})
+                    value["deploy"] = {field: deploy[field] for field in ["hosts", "type", "mode", "replicas"] if field in deploy}
+                    if "execution" in deploy:
+                        # Mount and account provisioning settings belong to the selected service's full validation.
+                        execution = deploy["execution"]
+                        value["deploy"]["execution"] = {field: execution[field] for field in ["mode", "host_user"] if field in execution}
                     value["_health_required"] = bool(cfg.get("healthcheck")) and not cfg.get("healthcheck", {}).get("disable", False)
                     value["enabled"] = base.get("enabled", True) and cfg.get("enabled", True)
                     concrete = self._templar.template(value, fail_on_undefined=True)

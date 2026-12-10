@@ -264,11 +264,37 @@
     # SHARED PREPARATION
     ################################
 
+    - name: Podman services | Install the exact native NFS mount verifier
+      when:
+        - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+        - (podman_services_execution.storage_mount | default({})).nfs_export is defined
+      ansible.builtin.copy:
+        src: skynet-require-nfs
+        dest: /usr/local/bin/skynet-require-nfs
+        owner: root
+        group: root
+        mode: "0755"
+        setype: _default
+      tags: [deploy, update, recreate, bootstrap]
+
+    - name: Podman services | Check the native NFS mount before preparing application files
+      when:
+        - not ansible_check_mode
+        - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+        - (podman_services_execution.storage_mount | default({})).nfs_export is defined
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/skynet-require-nfs
+          - "{{ podman_services_execution.storage_mount.nfs_export }}"
+          - "{{ podman_services_execution.storage_mount.mountpoint }}"
+      changed_when: false
+      tags: [deploy, update, recreate, bootstrap]
+
     - name: Podman services | Check externally managed storage before preparing application files
       when:
         - not ansible_check_mode
         - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
-        - podman_services_execution.storage_mount is defined
+        - (podman_services_execution.storage_mount | default({})).dataset is defined
         - >-
           podman_services_shared_bind.source == podman_services_execution.storage_mount.mountpoint or
           podman_services_shared_bind.source.startswith(podman_services_execution.storage_mount.mountpoint ~ '/')

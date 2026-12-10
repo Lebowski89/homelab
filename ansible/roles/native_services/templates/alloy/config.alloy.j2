@@ -55,6 +55,40 @@ loki.source.journal "system" {
   relabel_rules = discovery.relabel.journal.rules
   forward_to    = [loki.write.default.receiver]
 }
+{% if alloy_native_application_logs | default({}) %}
+
+local.file_match "applications" {
+  path_targets = [
+{% for service, path in alloy_native_application_logs | dictsort %}
+    {
+      __path__ = {{ path | tojson }},
+      host     = {{ inventory_hostname | tojson }},
+      service  = {{ service | tojson }},
+      source   = "file",
+      log_type = "application",
+    },
+{% endfor %}
+  ]
+
+  ignore_older_than = "24h"
+  sync_period       = "10s"
+}
+
+loki.source.file "applications" {
+  targets                 = local.file_match.applications.targets
+  forward_to              = [loki.process.application_files.receiver]
+  tail_from_end           = true
+  on_positions_file_error = "restart_from_end"
+}
+
+loki.process "application_files" {
+  stage.label_drop {
+    values = ["filename"]
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+{% endif %}
 {% if alloy_native_prometheus_url | default('') %}
 
 prometheus.scrape "native_metrics" {

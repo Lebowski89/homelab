@@ -242,6 +242,8 @@ class ActionModule(ActionBase):
         }
         if "alloy" in entries:
             variables.update(
+                services_plex_host="other",
+                container_host_appdata_root="/fixture/appdata",
                 services_internal_zone="private.example.test",
                 services_private_https_port=9443,
                 alloy_native_user="fixture-alloy",
