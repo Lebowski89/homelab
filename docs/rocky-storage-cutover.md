@@ -456,8 +456,9 @@ rollback checkpoint.
    metadata and independent access to the original config and secret
    material can rebuild the original workloads for rollback. Confirm all
    retained nodes have left cleanly and no production task or consumer
-   depends on Swarm. Then stop VM104. This route leaves no later operations
-   that require a manager.
+   depends on Swarm. Then stop VM104. If returning to the source hosts
+   after early cleanup, follow the [full combined rollback](#full-combined-rollback)
+   to reconstruct the cluster before resuming its workloads.
 
    Stop file exports and shares cleanly. Export
    each reviewed pool by name with `zpool export POOL` while Unraid
@@ -520,10 +521,11 @@ rollback checkpoint.
    non-root UID/GID and shared permissions are intact. After acceptance,
    deliberately restore only the previously running torrents from the
    receipt and leave previously stopped torrents stopped. If a probe fails,
-   keep every torrent stopped, stop the Rocky unit and verify its process
-   and forwarding state are gone. Restore the prior protected route, mounts
-   and ownership before restarting Unraid. Carry forward valid new state
-   only after verifying compatibility with the old image.
+   keep every production torrent stopped, stop the Rocky qBittorrent unit,
+   and verify its writer and VPN forwarding state are gone. If returning
+   to Unraid, complete the [full combined rollback](#full-combined-rollback)
+   to return exclusive storage ownership and restore the original
+   protected VPN route before resuming transfers.
 9. **Application waves.** Start the downloaders first after the VPN gate,
    then the Arr applications, subtitle and post-processing tools, Qui and
    the other download integrations. Start OpenCloud, RomM and Stash only
@@ -539,18 +541,48 @@ rollback checkpoint.
     locations and restoration receipts, timestamps, active export paths
     and remaining intentional gaps. Preserve the original VM100 and VM104
     configurations and disks, boot USB, FireCuda originals and snapshots
-    through acceptance. Before Rocky receives writes, rollback can restore
-    the recorded storage, service, VIP and route owners after stopping Rocky
-    and cleanly exporting its pools. After Rocky accepts writes, freeze its
-    services, record and reconcile database and file deltas, and reverse
-    UID/GID, ACL and label changes against the saved inode receipts. Resolve
-    application and DNS changes before restoring old service identities.
-    Only then cleanly export, stop VM9100, return the exact mappings and
-    resume the recorded mgt and Unraid services. Keep only one owner of
-    each production state, pool and IP address at every checkpoint. Once
-    Rocky acceptance and independent recovery pass, use VM104's retained
+    through acceptance. If acceptance fails and the operator chooses to
+    return to the source hosts, use the [full combined rollback](#full-combined-rollback).
+    Once Rocky acceptance and independent recovery pass, use VM104's retained
     manager to confirm the final service, secret and network inventory
     and retire the cluster through its managed lifecycle, then shut down
     VM104. If Swarm was cleaned up before shutdown, verify the recorded
     closeout evidence and keep VM104 offline. Preserve both source VMs
     for rollback and keep zero migrating Swarm tasks until retirement.
+
+### Full combined rollback
+
+1. Keep all production torrents stopped and integrations quiesced.
+   Stop all Rocky writers and verify they are absent. If Rocky accepted
+   writes, record and reconcile database, application and filesystem
+   changes for the original runtimes. Carry forward torrent state only
+   after verifying its compatibility with the original image.
+2. Reverse ownership, ACL and SELinux label changes using the saved
+   inode receipts. Restore the intended application and DNS state,
+   release Rocky's production addresses and VIPs, and cleanly export
+   the ZFS pools. Stop VM9100 and return the exact exclusive controller
+   mappings to VM100. Start the original hosts with application
+   writers and schedules still disabled. Verify the original pool
+   GUIDs, vdevs, mountpoints, permissions and application state before
+   allowing either host to write.
+3. Restore the original Swarm manager on VM104 and verify quorum and
+   membership if the cluster was retained. If it was retired early,
+   reconstruct it on VM104 through the managed `docker_swarm_init`
+   operation. Rejoin the required workers with `docker_swarm_join`
+   and restore the recorded node labels. Use `docker_swarm_network`
+   and each network's existing managed declaration to recreate the
+   recorded networks. Restore config and secret material from the
+   verified private recovery references, then use the existing
+   managed Docker/Swarm deploy operations with the recorded stack
+   definitions. Stage replicated stacks at zero replicas and keep
+   global placements withdrawn until their dependencies are ready.
+4. Verify storage, database and provider dependencies, external
+   routes, and caller-specific firewall access before activating
+   workloads. Restore the recorded placements and replica counts
+   in dependency order. Start Unraid qBittorrent with every torrent
+   stopped. Verify the original protected VPN route, tunnel and
+   forwarding before restoring only the previously running torrents
+   from the receipt. Leave previously stopped torrents stopped.
+   Resume dependent integrations and the recorded schedules after
+   their dependencies pass acceptance. Keep one active owner of
+   each production state, pool and IP address throughout rollback.

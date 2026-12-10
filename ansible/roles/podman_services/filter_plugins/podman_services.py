@@ -1068,6 +1068,8 @@ def _guarded_storage_binds(storage: Mapping[str, str] | None, mounts: list[dict[
     sources = set()
     for mount in mounts:
         source = mount["source"]
+        if not _canonical_absolute_path(source):
+            raise AnsibleFilterError(f"{name}.volumes bind sources must be canonical absolute paths for guarded storage")
         if source == prefix or source.startswith(prefix + "/"):
             if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", source) or mount.get("selinux", "preserve") != "preserve":
                 raise AnsibleFilterError(f"{name}.volumes must use a literal pre-labelled ZFS bind source")

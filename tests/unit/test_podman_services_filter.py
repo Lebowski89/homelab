@@ -1763,6 +1763,25 @@ def test_rootless_shared_storage_keeps_bind_ownership_outside_the_adapter():
 
 
 @pytest.mark.parametrize("mode", ["rootful", "rootless"])
+def test_guarded_storage_classifies_only_canonical_bind_sources(mode):
+    cfg = rootless_bind_cfg()
+    if mode == "rootful":
+        cfg["deploy"]["execution"] = {"mode": "rootful"}
+    cfg["deploy"]["execution"]["storage_mount"] = {"dataset": "scratch/data", "mountpoint": "/mnt/scratch/data"}
+    cfg["volumes"]["data"] = {"type": "bind", "source": "/mnt/scratch/data", "target": "/data"}
+    normalized = podman_services.podman_service_normalize(cfg, "thelounge")
+    assert [mount["source"] for mount in normalized["container"]["mounts"]] == ["/opt/appdata/thelounge", "/mnt/scratch/data"]
+
+    for source in ("/opt/../mnt/other/data", "/mnt//scratch/data", "//mnt/other/data", "relative/data"):
+        cfg["volumes"]["config"]["source"] = source
+        with pytest.raises(AnsibleFilterError, match="bind sources must be canonical absolute paths"):
+            podman_services.podman_service_normalize(cfg, "thelounge")
+    cfg["volumes"]["config"]["source"] = "/mnt/other/data"
+    with pytest.raises(AnsibleFilterError, match="outside the declared ZFS mount"):
+        podman_services.podman_service_normalize(cfg, "thelounge")
+
+
+@pytest.mark.parametrize("mode", ["rootful", "rootless"])
 @pytest.mark.parametrize(("field", "key"), [("paths", "path"), ("copies", "dest"), ("templates", "dest")])
 def test_guarded_storage_rejects_noncanonical_managed_destinations(mode, field, key):
     cfg = rootless_bind_cfg()
