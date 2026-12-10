@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+[ "$#" -eq 3 ] || exit 2
+dataset=$1
+mountpoint=$2
+path=$3
+
+if [ -d "$path" ] &&
+   [ "$(realpath -e -- "$path")" = "$path" ] &&
+   [ "$(findmnt -rn -o SOURCE,FSTYPE --mountpoint "$mountpoint")" = "$dataset zfs" ] &&
+   [ "$(findmnt -rn -o TARGET --target "$path")" = "$mountpoint" ]; then
+    exit 0
+fi
+printf '%s must be on ZFS dataset %s mounted at %s\n' "$path" "$dataset" "$mountpoint" >&2
+exit 1

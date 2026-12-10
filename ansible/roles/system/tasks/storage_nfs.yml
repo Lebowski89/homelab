@@ -1,0 +1,69 @@
+---
+
+- name: Storage | Install the native NFS server
+  ansible.builtin.dnf:
+    name: nfs-utils
+    state: present
+
+- name: Storage | Verify each export resides on its intended ZFS mount
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/skynet-require-zfs
+      - "{{ system_storage_export.dataset }}"
+      - "{{ system_storage_export.mountpoint }}"
+      - "{{ system_storage_export.path }}"
+  changed_when: false
+  loop: "{{ system_storage_nfs_exports }}"
+  loop_control:
+    loop_var: system_storage_export
+
+- name: Storage | Ensure NFS configuration directories exist
+  ansible.builtin.file:
+    path: "{{ system_storage_nfs_directory }}"
+    owner: root
+    group: root
+    mode: "0755"
+    state: directory
+  loop: [/etc/exports.d, /etc/systemd/system/nfs-server.service.d]
+  loop_control:
+    loop_var: system_storage_nfs_directory
+
+- name: Storage | Install the NFS mount guard
+  ansible.builtin.template:
+    src: storage-nfs-server.conf.j2
+    dest: /etc/systemd/system/nfs-server.service.d/50-skynet-storage.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: system_storage_nfs_guard
+
+- name: Storage | Publish restricted read-only exports
+  ansible.builtin.template:
+    src: storage.exports.j2
+    dest: /etc/exports.d/skynet-storage.exports
+    owner: root
+    group: root
+    mode: "0644"
+  register: system_storage_nfs_config
+
+- name: Storage | Reconcile the NFS service
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    name: nfs-server.service
+    daemon_reload: true
+    enabled: true
+    state: started
+
+- name: Storage | Reconcile active exports through the guarded unit
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    name: nfs-server.service
+    state: reloaded
+  changed_when: system_storage_nfs_config.changed or system_storage_nfs_guard.changed
+
+- name: Storage | Clear superseded export withdrawal after applying the new exports
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    path: /etc/.skynet-storage-nfs-retirement-pending
+    state: absent

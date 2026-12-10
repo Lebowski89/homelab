@@ -122,6 +122,33 @@
   failed_when: false
   tags: [deploy, update, recreate, bootstrap]
 
+- name: Execution switch | Inspect the previous account marker without following links
+  when: podman_services_previous_execution.mode == 'rootless'
+  ansible.builtin.stat:
+    path: "{{ podman_services_execution_state_dir }}/accounts/{{ podman_services_previous_execution.host_user }}.yml"
+    follow: false
+  register: podman_services_previous_account_marker_stat
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Execution switch | Require trusted previous account marker metadata
+  when: podman_services_previous_account_marker_stat.stat.exists | default(false)
+  ansible.builtin.assert:
+    that:
+      - podman_services_previous_account_marker_stat.stat.isreg
+      - podman_services_previous_account_marker_stat.stat.uid == 0
+      - podman_services_previous_account_marker_stat.stat.mode == '0600'
+      - podman_services_previous_account_marker_stat.stat.nlink == 1
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Execution switch | Read the trusted previous account marker
+  when: podman_services_previous_account_marker_stat.stat.exists | default(false)
+  ansible.builtin.slurp:
+    src: "{{ podman_services_previous_account_marker_stat.stat.path }}"
+  register: podman_services_previous_account_marker
+  no_log: true
+  diff: false
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Execution switch | Verify previous rootless account ownership
   when: podman_services_previous_execution.mode == 'rootless'
   no_log: true
@@ -145,7 +172,13 @@
               and podman_services_previous_password_status.stdout.split()[1] == 'L'
             ),
             'home_exists': podman_services_previous_home_stat.stat.exists | default(false) | bool,
-            'marker': {},
+            'marker': (
+              podman_services_previous_account_marker.content | b64decode | from_yaml
+              if podman_services_previous_account_marker_stat.stat.exists | default(false)
+              else {}
+            ),
+            'storage_groups': podman_services_previous_execution.storage_groups | default([]),
+            'recover_storage_groups': true,
             'persisted': podman_services_previous_execution
           }
           | podman_rootless_account_contract
@@ -201,6 +234,19 @@
     fail_msg: "Could not query the previous execution manager for {{ podman_services_service.name }}."
   tags: [deploy, update, recreate, bootstrap]
 
+- name: Execution switch | Block automatic revival of the previous writer
+  ansible.builtin.include_tasks:
+    file: execution_writer_guard.yml
+    apply:
+      tags: [deploy, update, recreate, bootstrap]
+  vars:
+    podman_services_guard_quadlet_dir: "{{ podman_services_previous_quadlet_dir }}"
+    podman_services_guard_execution: "{{ podman_services_previous_execution }}"
+    podman_services_guard_environment: "{{ podman_services_previous_runtime_environment }}"
+    podman_services_guard_blocked: true
+    podman_services_guard_reload: true
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Execution switch | Stop previous system service
   when:
     - podman_services_previous_execution.mode == 'rootful'
@@ -234,9 +280,43 @@
     podman_services_cleanup_container_name: "{{ podman_services_service.unit_name }}"
   tags: [deploy, update, recreate, bootstrap]
 
+- name: Execution switch | Prove the previous writer is absent
+  become: true
+  become_user: "{{ podman_services_previous_execution.host_user | default('root') }}"
+  environment: "{{ podman_services_previous_runtime_environment }}"
+  ansible.builtin.command:
+    argv: [podman, --remote=false, ps, --quiet, --filter, "name=^{{ podman_services_service.unit_name | regex_escape }}$"]
+  register: podman_services_previous_writer
+  changed_when: false
+  failed_when: podman_services_previous_writer.rc != 0 or podman_services_previous_writer.stdout | trim | length > 0
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Execution switch | Start service with new execution settings
   tags: [deploy, update, recreate, bootstrap]
   block:
+    - name: Execution switch | Refresh groups with both writers still guarded
+      when:
+        - podman_services_execution.mode == 'rootless'
+        - podman_services_execution.storage_groups | default([]) | length > 0
+      ansible.builtin.include_tasks:
+        file: execution_manager_groups.yml
+        apply:
+          tags: [deploy, update, recreate, bootstrap]
+      tags: [deploy, update, recreate, bootstrap]
+
+    - name: Execution switch | Release the replacement after verifying previous absence
+      ansible.builtin.include_tasks:
+        file: execution_writer_guard.yml
+        apply:
+          tags: [deploy, update, recreate, bootstrap]
+      vars:
+        podman_services_guard_quadlet_dir: "{{ podman_services_quadlet_dir }}"
+        podman_services_guard_execution: "{{ podman_services_execution }}"
+        podman_services_guard_environment: "{{ podman_services_runtime_environment }}"
+        podman_services_guard_blocked: false
+        podman_services_guard_reload: true
+      tags: [deploy, update, recreate, bootstrap]
+
     - name: Execution switch | Start new system service
       when: podman_services_execution.mode == 'rootful'
       ansible.builtin.command:
@@ -291,6 +371,19 @@
             )
         fail_msg: "Desired service start or active-state verification failed."
   rescue:
+    - name: Execution switch | Block a failed replacement before rollback
+      ansible.builtin.include_tasks:
+        file: execution_writer_guard.yml
+        apply:
+          tags: [deploy, update, recreate, bootstrap]
+      vars:
+        podman_services_guard_quadlet_dir: "{{ podman_services_quadlet_dir }}"
+        podman_services_guard_execution: "{{ podman_services_execution }}"
+        podman_services_guard_environment: "{{ podman_services_runtime_environment }}"
+        podman_services_guard_blocked: true
+        podman_services_guard_reload: true
+      tags: [deploy, update, recreate, bootstrap]
+
     - name: Execution switch | Stop failed new system service
       when: podman_services_execution.mode == 'rootful'
       ansible.builtin.command:
@@ -309,6 +402,29 @@
       register: podman_services_transition_user_stop_failed
       changed_when: false
       failed_when: false
+
+    - name: Execution switch | Prove the failed replacement is absent before rollback
+      become: true
+      become_user: "{{ podman_services_execution.host_user | default('root') }}"
+      environment: "{{ podman_services_runtime_environment }}"
+      ansible.builtin.command:
+        argv: [podman, --remote=false, ps, --quiet, --filter, "name=^{{ podman_services_service.unit_name | regex_escape }}$"]
+      register: podman_services_failed_writer
+      changed_when: false
+      failed_when: podman_services_failed_writer.rc != 0 or podman_services_failed_writer.stdout | trim | length > 0
+
+    - name: Execution switch | Release the previous writer for rollback
+      ansible.builtin.include_tasks:
+        file: execution_writer_guard.yml
+        apply:
+          tags: [deploy, update, recreate, bootstrap]
+      vars:
+        podman_services_guard_quadlet_dir: "{{ podman_services_previous_quadlet_dir }}"
+        podman_services_guard_execution: "{{ podman_services_previous_execution }}"
+        podman_services_guard_environment: "{{ podman_services_previous_runtime_environment }}"
+        podman_services_guard_blocked: false
+        podman_services_guard_reload: true
+      tags: [deploy, update, recreate, bootstrap]
 
     - name: Execution switch | Restore previous system service
       when:
@@ -589,4 +705,17 @@
   ansible.builtin.command:
     argv: [systemctl, --user, daemon-reload]
   changed_when: false
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Execution switch | Retire the old guard with the old definition absent
+  ansible.builtin.include_tasks:
+    file: execution_writer_guard.yml
+    apply:
+      tags: [deploy, update, recreate, bootstrap]
+  vars:
+    podman_services_guard_quadlet_dir: "{{ podman_services_previous_quadlet_dir }}"
+    podman_services_guard_execution: "{{ podman_services_previous_execution }}"
+    podman_services_guard_environment: "{{ podman_services_previous_runtime_environment }}"
+    podman_services_guard_blocked: false
+    podman_services_guard_reload: false
   tags: [deploy, update, recreate, bootstrap]

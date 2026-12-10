@@ -1,0 +1,74 @@
+---
+
+- name: Storage | Validate the host and OpenZFS inputs
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Rocky'
+      - ansible_facts.distribution_major_version == '10'
+      - ansible_facts.architecture == 'x86_64'
+      - ansible_facts.selinux.status == 'enabled'
+      - ansible_facts.selinux.mode == 'enforcing'
+      - system_storage_zfs_arc_max_mib is integer
+      - system_storage_zfs_arc_max_mib >= 128
+      - system_storage_zfs_arc_max_mib <= ansible_facts.memtotal_mb // 2
+      - system_storage_zfs_repository is match('^zfs-[0-9]+\.[0-9]+-kmod$')
+      - system_storage_groups is mapping
+      - system_storage_groups.values() | unique | length == system_storage_groups | length
+      - system_storage_nfs_exports is sequence
+      - system_storage_nfs_exports is not string
+      - system_storage_nfs_exports is not mapping
+
+- name: Storage | Validate restricted read-only export declarations
+  ansible.builtin.assert:
+    that:
+      - system_storage_export is mapping
+      - system_storage_export.keys() | list | sort == ['clients', 'dataset', 'mountpoint', 'path']
+      - system_storage_export.dataset is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+$')
+      - system_storage_export.mountpoint is match('^/mnt(/[A-Za-z0-9_-]+)+$')
+      - system_storage_export.path is match('^/mnt(/[A-Za-z0-9_-]+)+$')
+      - >-
+        system_storage_export.path == system_storage_export.mountpoint or
+        system_storage_export.path.startswith(system_storage_export.mountpoint ~ '/')
+      - system_storage_export.clients is sequence
+      - system_storage_export.clients is not string
+      - system_storage_export.clients is not mapping
+      - system_storage_export.clients | length > 0
+      - >-
+        system_storage_export.clients | select('match', ('^(?:' ~ system_storage_ipv4_octet ~ '[.]){3}' ~ system_storage_ipv4_octet ~ '$')) | list | length
+        == system_storage_export.clients | length
+  vars:
+    system_storage_ipv4_octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+  loop: "{{ system_storage_nfs_exports }}"
+  loop_control:
+    loop_var: system_storage_export
+
+- name: Storage | Validate the dedicated storage group allocations
+  ansible.builtin.assert:
+    that:
+      - system_storage_group.key is match('^skynet-storage-[a-z0-9-]{1,17}$')
+      - system_storage_group.value is integer
+      - system_storage_group.value >= 1000
+      - system_storage_group.value <= 60000
+  loop: "{{ system_storage_groups | dict2items }}"
+  loop_control:
+    loop_var: system_storage_group
+
+- name: Storage | Check existing allocations by group name and numeric GID
+  ansible.builtin.command:
+    argv:
+      - getent
+      - group
+      - "{{ system_storage_lookup.0[system_storage_lookup.1] | string }}"
+  register: system_storage_group_record
+  check_mode: false
+  changed_when: false
+  failed_when: >-
+    system_storage_group_record.rc not in [0, 2] or
+    (system_storage_group_record.rc == 0 and
+      (system_storage_group_record.stdout_lines | length != 1 or
+        system_storage_group_record.stdout.split(':')[:3:2] !=
+        [system_storage_lookup.0.key, system_storage_lookup.0.value | string]))
+  loop: "{{ system_storage_groups | dict2items | product(['key', 'value']) | list }}"
+  loop_control:
+    loop_var: system_storage_lookup
+    label: "{{ system_storage_lookup.0.key }} (lookup by {{ system_storage_lookup.1 }})"

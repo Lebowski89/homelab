@@ -1,0 +1,13 @@
+[Unit]
+Requires=zfs-mount.service
+After=zfs-mount.service
+
+[Service]
+ExecStartPre=
+ExecReload=
+{% for export in system_storage_nfs_exports %}
+ExecStartPre=/usr/local/bin/skynet-require-zfs {{ export.dataset }} {{ export.mountpoint }} {{ export.path }}
+ExecReload=/usr/local/bin/skynet-require-zfs {{ export.dataset }} {{ export.mountpoint }} {{ export.path }}
+{% endfor %}
+ExecStartPre=/usr/sbin/exportfs -r
+ExecReload=/usr/sbin/exportfs -r

@@ -577,16 +577,19 @@ def test_rootless_account_preparation_is_separate_and_safe_in_check_mode():
 
     assert account["ansible.builtin.user"] == {
         "name": "{{ podman_services_execution.host_user }}",
+        "uid": "{{ podman_services_execution.host_id | default(omit) }}",
         "comment": "Managed rootless Podman account for {{ podman_services_service.name }}",
         "home": "{{ podman_services_execution_home }}",
         "create_home": True,
         "shell": "{{ podman_services_nologin_shell }}",
         "password_lock": True,
         "group": "{{ podman_services_execution.host_user }}",
-        "groups": "",
-        "append": False,
         "state": "present",
     }
+    marker = next(task for task in tasks if task["name"] == "Execution | Save dedicated account ownership marker")
+    append = next(task for task in tasks if task["name"] == "Execution | Add declared storage groups to the proven account")
+    assert tasks.index(marker) < tasks.index(append)
+    assert not any(task.get("ansible.builtin.include_tasks", {}).get("file") == "execution_manager_groups.yml" for task in tasks)
     for task in (account, linger, manager):
         assert "not ansible_check_mode" in task["when"]
     assert "podman_services_rootless_account_plan.create | bool" in account["when"]
@@ -723,7 +726,29 @@ def test_transition_validates_target_before_stopping_previous_and_cleans_only_af
     transition = next(
         task for task in EXECUTION_TRANSITION_TASK_LIST if task["name"] == "Execution switch | Start service with new execution settings"
     )
+    guard = next(task for task in PREPARE_TASK_LIST if task["name"] == "Quadlets | Guard the replacement before publishing its definition")
+    assert (
+        PREPARE_TASK_NAMES.index("Quadlets | Record transition ownership before guarding the replacement")
+        < PREPARE_TASK_LIST.index(guard)
+        < PREPARE_TASK_NAMES.index("Quadlets | Write container Quadlet")
+    )
+    assert "podman_services_execution_transition or podman_services_pending_reverted" in guard["when"]
+    assert EXECUTION_TRANSITION_TASK_NAMES.index("Execution switch | Block automatic revival of the previous writer") < (
+        EXECUTION_TRANSITION_TASK_NAMES.index("Execution switch | Stop previous system service")
+    )
+    assert EXECUTION_TRANSITION_TASK_NAMES.index("Execution switch | Prove the previous writer is absent") < (
+        EXECUTION_TRANSITION_TASK_NAMES.index(transition["name"])
+    )
+    start_names = [task["name"] for task in transition["block"]]
+    assert start_names.index("Execution switch | Refresh groups with both writers still guarded") < start_names.index(
+        "Execution switch | Release the replacement after verifying previous absence"
+    )
+    refresh = next(task for task in LIFECYCLE_TASK_LIST if task["name"] == "Service | Refresh groups for an unchanged execution account")
+    assert "not (podman_services_execution_transition | bool)" in refresh["when"]
     rescue_names = [task["name"] for task in transition["rescue"]]
+    assert rescue_names.index("Execution switch | Prove the failed replacement is absent before rollback") < rescue_names.index(
+        "Execution switch | Release the previous writer for rollback"
+    )
     report = rescue_names.index("Execution switch | Report failed switch after rollback")
     assert rescue_names.index("Execution switch | Restore previous system service") < report
     assert rescue_names.index("Execution switch | Restore previous user service") < report
@@ -775,7 +800,7 @@ def test_rootless_account_is_inspected_before_any_account_mutation_and_uses_a_de
     assert "podman_rootless_account_contract" in str(tasks[decision])
     assert tasks[group]["ansible.builtin.group"]["name"] == "{{ podman_services_execution.host_user }}"
     assert tasks[account]["ansible.builtin.user"]["group"] == "{{ podman_services_execution.host_user }}"
-    assert tasks[account]["ansible.builtin.user"]["groups"] == ""
+    assert "groups" not in tasks[account]["ansible.builtin.user"]
 
 
 def test_remove_and_drift_select_persisted_active_owner_without_creating_rootless_state():

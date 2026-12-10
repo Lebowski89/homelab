@@ -653,7 +653,8 @@ def _execution_userns(value: Any, *, name: str) -> dict[str, str]:
 
 def _execution(value: Any, *, name: str) -> dict[str, Any]:
     execution = _as_mapping(value, name=name)
-    unsupported = sorted(set(execution) - {"mode", "host_user", "userns"})
+    rootless_options = {"host_user", "userns", "host_id", "storage_groups", "storage_mount"}
+    unsupported = sorted(set(execution) - ({"mode"} | rootless_options))
     if unsupported:
         raise AnsibleFilterError(f"{name} contains unsupported fields: {', '.join(unsupported)}")
     if "mode" not in execution:
@@ -662,10 +663,8 @@ def _execution(value: Any, *, name: str) -> dict[str, Any]:
     if mode not in {"rootful", "rootless"}:
         raise AnsibleFilterError(f'{name}.mode must be exactly "rootful" or "rootless"; got {mode!r}')
     if mode == "rootful":
-        if "host_user" in execution:
-            raise AnsibleFilterError(f"{name}.host_user is only valid when mode is rootless")
-        if "userns" in execution:
-            raise AnsibleFilterError(f"{name}.userns is only valid when mode is rootless")
+        for field in sorted(set(execution) & rootless_options):
+            raise AnsibleFilterError(f"{name}.{field} is only valid when mode is rootless")
         return {"mode": "rootful"}
     if "host_user" not in execution:
         raise AnsibleFilterError(f"{name}.host_user is required when mode is rootless")
@@ -678,6 +677,29 @@ def _execution(value: Any, *, name: str) -> dict[str, Any]:
     result: dict[str, Any] = {"mode": "rootless", "host_user": host_user}
     if "userns" in execution:
         result["userns"] = _execution_userns(execution["userns"], name=f"{name}.userns")
+    if "host_id" in execution:
+        host_id = int(_numeric_id(execution["host_id"], name=f"{name}.host_id"))
+        if not 1000 <= host_id <= 60000:
+            raise AnsibleFilterError(f"{name}.host_id must be an unprivileged UID/GID from 1000 to 60000")
+        result["host_id"] = host_id
+    if "storage_groups" in execution:
+        groups = _as_items(execution["storage_groups"], name=f"{name}.storage_groups")
+        if any(not isinstance(group, str) or not re.fullmatch(r"skynet-storage-[a-z0-9-]{1,17}", group) for group in groups):
+            raise AnsibleFilterError(f"{name}.storage_groups must name explicitly provisioned skynet-storage-* groups")
+        if len(groups) != len(set(groups)):
+            raise AnsibleFilterError(f"{name}.storage_groups must not contain duplicates")
+        result["storage_groups"] = sorted(groups)
+    if "storage_mount" in execution:
+        storage = _as_mapping(execution["storage_mount"], name=f"{name}.storage_mount")
+        if set(storage) != {"dataset", "mountpoint"}:
+            raise AnsibleFilterError(f"{name}.storage_mount requires exactly dataset and mountpoint")
+        dataset = _nonempty_string(storage["dataset"], name=f"{name}.storage_mount.dataset")
+        mountpoint = _nonempty_string(storage["mountpoint"], name=f"{name}.storage_mount.mountpoint")
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+", dataset):
+            raise AnsibleFilterError(f"{name}.storage_mount.dataset must be a ZFS child dataset")
+        if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", mountpoint):
+            raise AnsibleFilterError(f"{name}.storage_mount.mountpoint must be a literal path below /mnt")
+        result["storage_mount"] = {"dataset": dataset, "mountpoint": mountpoint}
     return result
 
 
@@ -893,20 +915,6 @@ def podman_rootless_account_contract(value: Any) -> dict[str, bool]:
         raise AnsibleFilterError(f"Existing account IDs for {host_user} are malformed") from error
     if uid == 0 or gid == 0:
         raise AnsibleFilterError(f"Rootless account {host_user} must not use UID or GID 0")
-    group_names = context.get("group_names")
-    locked = context.get("password_locked") is True
-    exact_contract = (
-        account[3] == expected_comment
-        and account[4] == expected_home
-        and account[5] == expected_shell
-        and group_gid == gid
-        and group_names == [host_user]
-        and locked
-        and home_exists
-    )
-    if not exact_contract:
-        raise AnsibleFilterError(f"Existing account {host_user} does not match the dedicated managed contract")
-
     marker_proves_owner = (
         isinstance(marker, Mapping)
         and marker.get("managed_by") == "podman_services"
@@ -916,6 +924,32 @@ def podman_rootless_account_contract(value: Any) -> dict[str, bool]:
         and str(marker.get("uid", "")) == str(uid)
         and str(marker.get("gid", "")) == str(gid)
     )
+    group_names = context.get("group_names")
+    expected_groups = {host_user, *context.get("storage_groups", [])}
+    if context.get("recover_storage_groups") is True and marker_proves_owner:
+        recorded_groups = marker.get("storage_groups", [])
+        if not isinstance(recorded_groups, list) or any(
+            not isinstance(name, str) or not re.fullmatch(r"skynet-storage-[a-z0-9-]{1,17}", name) for name in recorded_groups
+        ):
+            raise AnsibleFilterError(f"Invalid storage groups in the managed account marker for {host_user}")
+        expected_groups.update(recorded_groups)
+    expected_id = context.get("host_id")
+    locked = context.get("password_locked") is True
+    exact_contract = (
+        account[3] == expected_comment
+        and account[4] == expected_home
+        and account[5] == expected_shell
+        and group_gid == gid
+        and (expected_id is None or uid == gid == expected_id)
+        and isinstance(group_names, list)
+        and host_user in group_names
+        and set(group_names) <= expected_groups
+        and locked
+        and home_exists
+    )
+    if not exact_contract:
+        raise AnsibleFilterError(f"Existing account {host_user} does not match the dedicated managed contract")
+
     state_proves_owner = (
         isinstance(persisted, Mapping)
         and persisted.get("managed_by") == "podman_services"
@@ -1044,10 +1078,18 @@ def _validate_rootless_subset(
     if volumes:
         raise AnsibleFilterError(f"{name}.volumes supports only bind mounts for rootless Podman in this phase")
     bind_sources: list[str] = []
+    storage = deploy["execution"].get("storage_mount")
+    storage_binds = []
     if host_paths or mounts or cfg.get("copies") or cfg.get("templates"):
         if "userns" not in deploy["execution"]:
             raise AnsibleFilterError(f"{name}.deploy.execution.userns keep-id mapping is required for rootless bind mounts")
         for index, mount in enumerate(mounts):
+            source = mount["source"]
+            if storage and (source == storage["mountpoint"] or source.startswith(storage["mountpoint"] + "/")):
+                if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", source) or mount.get("selinux", "preserve") != "preserve":
+                    raise AnsibleFilterError(f"{name}.volumes[{index}] must use a literal pre-labelled ZFS bind source")
+                storage_binds.append(source)
+                continue
             bind_sources.append(
                 _proper_descendant(
                     mount["source"],
@@ -1102,6 +1144,8 @@ def _validate_rootless_subset(
                 f"{name}.paths must declare each rootless bind-mount source exactly once so ownership can be reconciled safely"
             )
         _validate_rootless_managed_files(cfg, name=name, bind_sources=bind_sources)
+    if storage and not storage_binds:
+        raise AnsibleFilterError(f"{name}.deploy.execution.storage_mount must protect at least one bind")
     if container.get("cap_add"):
         raise AnsibleFilterError(f"{name}.cap_add is not supported for rootless Podman in this phase")
     if container.get("devices"):

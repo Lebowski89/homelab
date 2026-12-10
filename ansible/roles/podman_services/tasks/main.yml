@@ -264,6 +264,26 @@
     # SHARED PREPARATION
     ################################
 
+    - name: Podman services | Check externally managed storage before preparing application files
+      when:
+        - not ansible_check_mode
+        - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+        - podman_services_execution.storage_mount is defined
+        - >-
+          podman_services_shared_bind.source == podman_services_execution.storage_mount.mountpoint or
+          podman_services_shared_bind.source.startswith(podman_services_execution.storage_mount.mountpoint ~ '/')
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/skynet-require-zfs
+          - "{{ podman_services_execution.storage_mount.dataset }}"
+          - "{{ podman_services_execution.storage_mount.mountpoint }}"
+          - "{{ podman_services_shared_bind.source }}"
+      changed_when: false
+      loop: "{{ podman_services_service.container.mounts | default([]) }}"
+      loop_control:
+        loop_var: podman_services_shared_bind
+      tags: [deploy, update, recreate, bootstrap]
+
     - name: Podman services | Prepare service files and directories
       no_log: true
       ansible.builtin.include_role:

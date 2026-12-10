@@ -33,6 +33,7 @@
     fail_msg: System feature flags must be YAML booleans.
   loop:
     - "{{ system_packages_enabled }}"
+    - "{{ system_storage_zfs_enabled }}"
     - "{{ system_log_capacity_enabled }}"
     - "{{ system_journal_only_enabled }}"
     - "{{ system_alloy_journal_probe_enabled }}"
@@ -50,6 +51,14 @@
     - "{{ system_updates_autoclean }}"
   loop_control:
     loop_var: system_boolean_flag
+
+- name: System | Validate enabled storage before baseline changes
+  when: system_storage_zfs_enabled
+  ansible.builtin.include_tasks:
+    file: storage_validate.yml
+    apply:
+      tags: [system, system_storage]
+  tags: [system, system_storage]
 
 - name: System | Reject unsupported cache maintenance
   when: "'system_updates' in ansible_run_tags"

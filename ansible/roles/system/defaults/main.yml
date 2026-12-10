@@ -13,6 +13,14 @@ system_guest_agent_enabled: true
 system_extra_packages: []
 system_package_cache_valid_time: 3600
 
+# An explicit opt-in for Rocky 10 storage hosts. Pool creation and device
+# selection are separate operator operations.
+system_storage_zfs_enabled: false
+system_storage_zfs_arc_max_mib: 512
+system_storage_zfs_repository: zfs-2.4-kmod
+system_storage_groups: {}
+system_storage_nfs_exports: []
+
 # Retain the old role-owned paths to avoid competing persisted settings.
 system_sysctl_file: /etc/sysctl.d/99-ubuntu-tuning.conf
 system_limits_file: /etc/security/limits.d/99-ubuntu.conf

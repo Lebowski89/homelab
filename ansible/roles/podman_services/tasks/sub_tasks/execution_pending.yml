@@ -1,0 +1,69 @@
+---
+
+- name: Execution pending | Inspect the transition record without following links
+  ansible.builtin.stat:
+    path: "{{ podman_services_execution_state_path }}.pending"
+    follow: false
+  register: podman_services_pending_stat
+
+- name: Execution pending | Require a trusted transition record
+  when: podman_services_pending_stat.stat.exists
+  ansible.builtin.assert:
+    that:
+      - podman_services_pending_stat.stat.isreg
+      - podman_services_pending_stat.stat.uid == 0
+      - podman_services_pending_stat.stat.mode == '0600'
+      - podman_services_pending_stat.stat.nlink == 1
+
+- name: Execution pending | Read the transition record
+  when: podman_services_pending_stat.stat.exists
+  ansible.builtin.slurp:
+    src: "{{ podman_services_execution_state_path }}.pending"
+  register: podman_services_pending_record
+
+- name: Execution pending | Select the persisted and declared writers
+  ansible.builtin.set_fact:
+    podman_services_pending: >-
+      {{
+        podman_services_pending_record.content | b64decode | from_yaml
+        if podman_services_pending_stat.stat.exists
+        else {}
+      }}
+    podman_services_pending_active_owner: >-
+      {{ podman_services_active_execution.host_user if podman_services_active_execution.mode == 'rootless' else 'root' }}
+    podman_services_pending_desired_owner: >-
+      {{ podman_services_desired_execution.host_user if podman_services_desired_execution.mode == 'rootless' else 'root' }}
+
+- name: Execution pending | Validate transition ownership and reject a third writer
+  when: podman_services_pending_stat.stat.exists
+  ansible.builtin.assert:
+    that:
+      - podman_services_pending is mapping
+      - podman_services_pending.version is integer
+      - podman_services_pending.version == 1
+      - podman_services_pending.service == podman_services_service.unit_name
+      - podman_services_pending.previous is match('^(root|podman-[a-z0-9][a-z0-9_-]*)$')
+      - podman_services_pending.replacement is match('^(root|podman-[a-z0-9][a-z0-9_-]*)$')
+      - podman_services_pending.previous != podman_services_pending.replacement
+      - podman_services_pending.replacement_uid is integer
+      - (podman_services_pending.replacement == 'root') == (podman_services_pending.replacement_uid == 0)
+      - podman_services_pending.replacement_uid >= 0
+      - podman_services_pending.replacement_quadlet_dir is match('^/')
+      - podman_services_active_execution.mode != 'none'
+      - podman_services_pending_active_owner in [podman_services_pending.previous, podman_services_pending.replacement]
+      - >-
+        podman_services_pending_active_owner == podman_services_pending.replacement or
+        podman_services_pending_desired_owner in [podman_services_pending.previous, podman_services_pending.replacement]
+      - podman_services_common_action != 'remove'
+    fail_msg: >-
+      Refusing to discard or replace an unresolved execution transition for {{ podman_services_service.unit_name }}.
+      Reconcile the recorded execution settings before removal or a different transition.
+
+- name: Execution pending | Detect a declaration reverted to the persisted writer
+  ansible.builtin.set_fact:
+    podman_services_pending_reverted: >-
+      {{
+        podman_services_pending_stat.stat.exists
+        and podman_services_pending_active_owner == podman_services_pending.previous
+        and not podman_services_execution_transition
+      }}

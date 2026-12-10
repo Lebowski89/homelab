@@ -98,6 +98,16 @@ user units without sharing `/run/user/<uid>` runtime directories. See
 
 ## Migration guardrails
 
+An execution-mode switch records the old and prepared writer before
+installing its startup guards. Retry the same switch or restore the
+persisted declaration if deployment was interrupted. With the reverted
+declaration, deployment verifies both the replacement's service state
+and local container absence before releasing the persisted writer. The
+abandoned replacement stays guarded. If its manager, account or
+container cannot be verified, resolve that condition before retrying.
+The transition record is retired only after successful execution state
+has been saved.
+
 The Podman adapter validates the complete effective service mapping. It accepts
 only catalog metadata, fields it renders or validates itself, runtime-neutral
 `service_common` fields, and real `service_prepare` inputs. Any Docker-only or

@@ -1,0 +1,41 @@
+---
+
+- name: Execution pending | Identify the prepared replacement account
+  ansible.builtin.set_fact:
+    podman_services_pending_uid: "{{ podman_services_execution_uid | int if podman_services_execution.mode == 'rootless' else 0 }}"
+
+- name: Execution pending | Refuse a changed replacement identity on retry
+  when:
+    - podman_services_pending | length > 0
+    - podman_services_pending_active_owner == podman_services_pending.previous
+  ansible.builtin.assert:
+    that:
+      - podman_services_pending.replacement_uid == podman_services_pending_uid
+      - podman_services_pending.replacement_quadlet_dir == podman_services_quadlet_dir
+    fail_msg: "The prepared replacement's account or Quadlet directory changed during the execution transition."
+
+- name: Execution pending | Ensure the managed state directory exists
+  ansible.builtin.file:
+    path: "{{ podman_services_execution_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Execution pending | Save the exact writer pair before writing guards
+  ansible.builtin.copy:
+    dest: "{{ podman_services_execution_state_path }}.pending"
+    owner: root
+    group: root
+    mode: "0600"
+    content: >-
+      {{
+        {
+          'version': 1,
+          'service': podman_services_service.unit_name,
+          'previous': podman_services_pending_active_owner,
+          'replacement': podman_services_pending_desired_owner,
+          'replacement_uid': podman_services_pending_uid,
+          'replacement_quadlet_dir': podman_services_quadlet_dir
+        } | to_nice_yaml
+      }}

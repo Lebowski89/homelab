@@ -153,6 +153,13 @@
       }}
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+- name: Execution | Read and validate any pending writer switch
+  ansible.builtin.include_tasks:
+    file: "{{ role_path }}/tasks/sub_tasks/execution_pending.yml"
+    apply:
+      tags: [deploy, update, remove, recreate, drift, bootstrap]
+  tags: [deploy, update, remove, recreate, drift, bootstrap]
+
 - name: Execution | Apply selected execution settings
   ansible.builtin.set_fact:
     podman_services_execution: "{{ podman_services_operation_execution }}"
@@ -364,7 +371,21 @@
     - podman_services_execution.mode == 'rootless'
   ansible.builtin.stat:
     path: "{{ podman_services_account_marker_path }}"
+    follow: false
   register: podman_services_account_marker_stat
+  tags: [deploy, update, remove, recreate, drift, bootstrap]
+
+- name: Execution | Require a trusted account marker before reading it
+  when:
+    - not ansible_check_mode
+    - podman_services_execution.mode == 'rootless'
+    - podman_services_account_marker_stat.stat.exists | bool
+  ansible.builtin.assert:
+    that:
+      - podman_services_account_marker_stat.stat.isreg
+      - podman_services_account_marker_stat.stat.uid == 0
+      - podman_services_account_marker_stat.stat.mode == '0600'
+      - podman_services_account_marker_stat.stat.nlink == 1
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
 - name: Execution | Read selected account marker
@@ -433,6 +454,9 @@
       {{
         {
           'host_user': podman_services_execution.host_user,
+          'host_id': podman_services_execution.host_id | default(none),
+          'storage_groups': podman_services_execution.storage_groups | default([]),
+          'recover_storage_groups': podman_services_common_action in ['remove', 'drift'],
           'service': podman_services_service.unit_name,
           'comment': 'Managed rootless Podman account for ' ~ podman_services_service.name,
           'home': podman_services_execution_home,
@@ -484,6 +508,43 @@
     mode: "0700"
   tags: [deploy, update, recreate, bootstrap]
 
+- name: Execution | Verify requested storage group identities are provisioned
+  when:
+    - not ansible_check_mode
+    - podman_services_execution.mode == 'rootless'
+    - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+  ansible.builtin.command:
+    argv: [getent, group, "{{ podman_services_storage_group }}"]
+  register: podman_services_storage_group_record
+  changed_when: false
+  failed_when: >-
+    podman_services_storage_group_record.rc != 0 or
+    podman_services_storage_group_record.stdout.split(':')[2] | int < 1000
+  loop: "{{ podman_services_execution.storage_groups | default([]) }}"
+  loop_control:
+    loop_var: podman_services_storage_group
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Execution | Require the requested UID and GID to be unused before creating either identity
+  when:
+    - not ansible_check_mode
+    - podman_services_execution.mode == 'rootless'
+    - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+    - podman_services_rootless_account_plan.create | bool
+    - podman_services_execution.host_id is defined
+  ansible.builtin.command:
+    argv: [getent, "{{ podman_services_identity_database }}", "{{ podman_services_execution.host_id }}"]
+  register: podman_services_identity_lookup
+  changed_when: false
+  failed_when: >-
+    podman_services_identity_lookup.rc != 2 or
+    podman_services_identity_lookup.stdout | trim | length > 0 or
+    podman_services_identity_lookup.stderr | trim | length > 0
+  loop: [passwd, group]
+  loop_control:
+    loop_var: podman_services_identity_database
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Execution | Create dedicated rootless primary group
   when:
     - not ansible_check_mode
@@ -492,6 +553,7 @@
     - podman_services_rootless_account_plan.create | bool
   ansible.builtin.group:
     name: "{{ podman_services_execution.host_user }}"
+    gid: "{{ podman_services_execution.host_id | default(omit) }}"
     state: present
   tags: [deploy, update, recreate, bootstrap]
 
@@ -503,14 +565,13 @@
     - podman_services_rootless_account_plan.create | bool
   ansible.builtin.user:
     name: "{{ podman_services_execution.host_user }}"
+    uid: "{{ podman_services_execution.host_id | default(omit) }}"
     comment: "Managed rootless Podman account for {{ podman_services_service.name }}"
     home: "{{ podman_services_execution_home }}"
     create_home: true
     shell: "{{ podman_services_nologin_shell }}"
     password_lock: true
     group: "{{ podman_services_execution.host_user }}"
-    groups: ""
-    append: false
     state: present
   tags: [deploy, update, recreate, bootstrap]
 
@@ -584,7 +645,7 @@
       - ansible_facts.getent_passwd[podman_services_execution.host_user][4] == podman_services_execution_home
       - ansible_facts.getent_passwd[podman_services_execution.host_user][5] == podman_services_nologin_shell
       - ansible_facts.getent_group[podman_services_execution.host_user][1] | int == podman_services_execution_gid | int
-      - podman_services_rootless_group_membership.stdout.split() == [podman_services_execution.host_user]
+      - podman_services_execution.host_user in podman_services_rootless_group_membership.stdout.split()
       - podman_services_rootless_password_status.stdout.split() | length > 1
       - podman_services_rootless_password_status.stdout.split()[1] == 'L'
     fail_msg: >-
@@ -610,6 +671,21 @@
       home: {{ podman_services_execution_home }}
       uid: "{{ podman_services_execution_uid }}"
       gid: "{{ podman_services_execution_gid }}"
+      {% if podman_services_execution.storage_groups | default([]) %}
+      storage_groups: {{ podman_services_execution.storage_groups | to_json }}
+      {% endif %}
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Execution | Add declared storage groups to the proven account
+  when:
+    - not ansible_check_mode
+    - podman_services_execution.mode == 'rootless'
+    - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+    - podman_services_execution.storage_groups | default([]) | length > 0
+  ansible.builtin.user:
+    name: "{{ podman_services_execution.host_user }}"
+    groups: "{{ podman_services_execution.storage_groups }}"
+    append: true
   tags: [deploy, update, recreate, bootstrap]
 
 - name: Execution | Read subordinate UID ranges

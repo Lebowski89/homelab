@@ -15,6 +15,7 @@
         - system_cleanup
         - system_nic
         - system_logging
+        - system_storage
   tags: *system_feature_tags
 
 - name: System | Install baseline packages
@@ -24,6 +25,14 @@
     apply:
       tags: [system, system_packages]
   tags: [system, system_packages]
+
+- name: System | Configure explicitly enabled ZFS storage
+  when: system_storage_zfs_enabled
+  ansible.builtin.include_tasks:
+    file: storage.yml
+    apply:
+      tags: [system, system_storage]
+  tags: [system, system_storage]
 
 - name: System | Configure kernel settings
   when: system_sysctl_enabled

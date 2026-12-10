@@ -1,0 +1,4 @@
+# Managed by Ansible.
+{% for export in system_storage_nfs_exports %}
+{{ export.path }}{% for client in export.clients %} {{ client }}(ro,sync,root_squash,no_subtree_check){% endfor %}{{ '\n' }}
+{% endfor %}

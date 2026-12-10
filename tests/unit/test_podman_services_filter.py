@@ -1744,6 +1744,60 @@ def test_rootless_account_contract_adopts_the_exact_existing_adminer_account_fro
     assert podman_services.podman_rootless_account_contract(rootless_account_context()) == {"create": False}
 
 
+def test_rootless_shared_storage_keeps_bind_ownership_outside_the_adapter():
+    cfg = rootless_cfg()
+    cfg["user"] = "1000:1000"
+    cfg["deploy"]["execution"].update(
+        host_id=24101,
+        userns={"mode": "keep-id", "uid": 1000, "gid": 1000},
+        storage_groups=["skynet-storage-media"],
+        storage_mount={"dataset": "scratch/data", "mountpoint": "/mnt/scratch/data"},
+    )
+    cfg["volumes"] = {"data": {"type": "bind", "source": "/mnt/scratch/data", "target": "/data"}}
+    normalized = podman_services.podman_service_normalize(cfg, "adminer")
+    assert normalized["execution"]["host_id"] == 24101
+    assert not normalized["host_paths"]
+    assert normalized["container"]["mounts"][0]["source"] == "/mnt/scratch/data"
+
+    cfg["volumes"]["data"]["selinux"] = "private"
+    with pytest.raises(AnsibleFilterError, match="pre-labelled ZFS bind source"):
+        podman_services.podman_service_normalize(cfg, "adminer")
+
+
+def test_rootless_account_accepts_only_declared_storage_groups_and_fixed_identity():
+    context = rootless_account_context()
+    context.update(host_id=1001, storage_groups=["skynet-storage-media"])
+    assert podman_services.podman_rootless_account_contract(context) == {"create": False}
+    context["group_names"].insert(0, "skynet-storage-media")
+    assert podman_services.podman_rootless_account_contract(context) == {"create": False}
+    context["host_id"] = 24101
+    with pytest.raises(AnsibleFilterError, match="dedicated managed contract"):
+        podman_services.podman_rootless_account_contract(context)
+    context["host_id"] = 1001
+    context["group_names"].append("wheel")
+    with pytest.raises(AnsibleFilterError, match="dedicated managed contract"):
+        podman_services.podman_rootless_account_contract(context)
+
+
+def test_interrupted_storage_group_append_can_be_removed_using_the_owned_marker():
+    context = rootless_account_context()
+    context["group_names"].append("skynet-storage-media")
+    context["recover_storage_groups"] = True
+    context["marker"] = {
+        "managed_by": "podman_services",
+        "service": "adminer",
+        "host_user": "podman-adminer",
+        "home": "/var/lib/podman-adminer",
+        "uid": "1001",
+        "gid": "1001",
+        "storage_groups": ["skynet-storage-media"],
+    }
+    assert podman_services.podman_rootless_account_contract(context) == {"create": False}
+    context["marker"]["service"] = "other"
+    with pytest.raises(AnsibleFilterError, match="dedicated managed contract"):
+        podman_services.podman_rootless_account_contract(context)
+
+
 def test_rootless_account_contract_adopts_an_exact_marker_owned_account_without_state():
     context = rootless_account_context()
     context["persisted"] = {}

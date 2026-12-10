@@ -1,0 +1,60 @@
+---
+
+# Minimal Rocky cloud guests may boot with only kernel-modules-core.
+- name: Podman compatibility | Verify the Rocky kernel identity
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution_major_version == '10'
+      - ansible_facts.kernel is match('^[0-9][A-Za-z0-9_.+-]+$')
+
+- name: Podman compatibility | Inspect the booted kernel's bridge modules
+  ansible.builtin.command:
+    argv: [modinfo, -k, "{{ ansible_facts.kernel }}", -F, filename, "{{ podman_bridge_module }}"]
+  loop: [nft_compat, xt_MASQUERADE]
+  loop_control:
+    loop_var: podman_bridge_module
+  register: podman_rocky_bridge_modules
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: Podman compatibility | Install only the matching Rocky kernel supplement
+  when:
+    - not ansible_check_mode
+    - podman_rocky_bridge_modules.results | rejectattr('rc', 'equalto', 0) | list | length > 0
+  ansible.builtin.dnf:
+    name: "kernel-modules-extra-uname-r = {{ ansible_facts.kernel }}"
+    state: present
+    disable_gpg_check: false
+    allowerasing: false
+    install_weak_deps: false
+
+- name: Podman compatibility | Report missing module support in check mode
+  when:
+    - ansible_check_mode
+    - podman_rocky_bridge_modules.results | rejectattr('rc', 'equalto', 0) | list | length > 0
+  ansible.builtin.debug:
+    msg: "Would require signed kernel-modules-extra for the booted Rocky kernel {{ ansible_facts.kernel }}."
+  changed_when: true
+
+- name: Podman compatibility | Load compatibility modules before invoking rootless Netavark
+  when: not ansible_check_mode
+  community.general.modprobe:
+    name: "{{ podman_bridge_module }}"
+    state: present
+    persistent: disabled
+  loop: [nft_compat, xt_MASQUERADE]
+  loop_control:
+    loop_var: podman_bridge_module
+
+- name: Podman compatibility | Load the Rocky bridge modules before rootless sessions at boot
+  when: not ansible_check_mode
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/40-skynet-netavark-iptables.conf
+    content: |
+      nft_compat
+      xt_MASQUERADE
+    owner: root
+    group: root
+    mode: "0644"
+    setype: _default

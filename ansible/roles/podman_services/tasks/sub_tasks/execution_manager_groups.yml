@@ -1,0 +1,28 @@
+---
+
+- name: Execution | Read the dedicated user manager PID
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=MainPID, --value, "user@{{ podman_services_execution_uid }}.service"]
+  register: podman_services_manager_pid
+  changed_when: false
+  failed_when: podman_services_manager_pid.rc != 0 or podman_services_manager_pid.stdout is not match('^[1-9][0-9]*$')
+
+- name: Execution | Read the groups inherited by the dedicated user manager
+  ansible.builtin.command:
+    argv: [awk, '/^Groups:/ { $1 = ""; print }', "/proc/{{ podman_services_manager_pid.stdout }}/status"]
+  register: podman_services_manager_group_ids
+  changed_when: false
+
+- name: Execution | Read the account's current numeric groups
+  ansible.builtin.command:
+    argv: [id, -G, "{{ podman_services_execution.host_user }}"]
+  register: podman_services_account_group_ids
+  changed_when: false
+
+- name: Execution | Restart only the dedicated manager if its supplementary groups changed
+  when: >-
+    (podman_services_manager_group_ids.stdout.split() | union([podman_services_execution_gid | string]) | sort) !=
+    (podman_services_account_group_ids.stdout.split() | sort)
+  ansible.builtin.systemd_service:
+    name: "user@{{ podman_services_execution_uid }}.service"
+    state: restarted

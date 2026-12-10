@@ -66,6 +66,7 @@
         - system_cleanup
         - system_nic
         - system_logging
+        - system_storage
 
     - name: Include shared system role
       # Preserve full-run Ubuntu scope; other platforms explicitly opt in.

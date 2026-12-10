@@ -40,6 +40,9 @@ EnvironmentFile={{ podman_services_quadlet_dir }}/{{ podman_service.unit_name }}
 {% if podman_service.execution.userns is defined %}
 UserNS={{ podman_service.execution.userns.mode }}:uid={{ podman_service.execution.userns.uid }},gid={{ podman_service.execution.userns.gid }}
 {% endif %}
+{% if podman_service.execution.storage_groups | default([]) %}
+GroupAdd=keep-groups
+{% endif %}
 {% if podman_service.container.uid is defined %}
 User={{ podman_service.container.uid }}
 Group={{ podman_service.container.gid }}
@@ -94,6 +97,12 @@ HealthStartPeriod={{ podman_service.container.healthcheck.start_period | default
 {% endif %}
 
 [Service]
+{% set storage = podman_service.execution.storage_mount | default(none) %}
+{% if storage %}
+{% for mount in podman_service.container.mounts | default([]) if mount.source == storage.mountpoint or mount.source.startswith(storage.mountpoint ~ '/') %}
+ExecStartPre=/usr/local/bin/skynet-require-zfs {{ storage.dataset }} {{ storage.mountpoint }} {{ mount.source }}
+{% endfor %}
+{% endif %}
 Restart={{ container_systemd.restart | default('on-failure') }}
 RestartSec={{ container_systemd.restart_sec | default('15s') }}
 {% if podman_service.container.cgroup is defined %}
