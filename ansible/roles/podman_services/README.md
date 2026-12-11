@@ -66,6 +66,7 @@
 | Podman services ¦ Reset this operation's firewall progress | ansible.builtin.set_fact | False |  |
 | Podman services ¦ Prepare and run the scoped service operation | block | False |  |
 | Podman services ¦ Initialize service | ansible.builtin.include_tasks | False |  |
+| Podman services ¦ Refuse host listener removal while dependents remain active | service_firewall_lifecycle | True |  |
 | Podman services ¦ Validate explicit storage labeling before mutation | ansible.builtin.set_fact | True |  |
 | Podman services ¦ Validate and prepare declared storage contexts | ansible.builtin.include_role | True |  |
 | Podman services ¦ Validate managed file policy before mutation | ansible.builtin.include_role | False |  |
