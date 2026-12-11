@@ -22,6 +22,19 @@
           tags: [deploy, update, remove, recreate, drift, bootstrap]
       tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+    - name: Podman services | Refuse host listener removal while dependents remain active
+      when:
+        - podman_services_common_action == 'remove'
+        - (podman_services_common_context.firewall_plan | default({})).dependents | default([]) | length > 0
+        - (podman_services_common_context.firewall_plan | default({})).host_listeners is defined
+      become: true
+      become_user: root
+      service_firewall_lifecycle:
+        phase: check_dependents
+        plan: "{{ podman_services_common_context.firewall_plan }}"
+        inventory_host: "{{ inventory_hostname }}"
+      tags: [remove]
+
     - name: Podman services | Validate explicit storage labeling before mutation
       when: podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
       ansible.builtin.set_fact:

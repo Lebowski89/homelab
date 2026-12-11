@@ -53,6 +53,13 @@
   ansible.builtin.set_fact:
     native_services_record: '{{ native_services_record | combine({"selinux": native_services_previous.selinux}) }}'
 
+- name: Native services | Preserve Keepalived peer allowance ownership
+  when:
+    - native_services_application == 'keepalived'
+    - native_services_previous.keepalived_peer_rules is defined
+  ansible.builtin.set_fact:
+    native_services_record: '{{ native_services_record | combine({"keepalived_peer_rules": native_services_previous.keepalived_peer_rules}) }}'
+
 # Save recovery state before installation. Claim files only after their
 # successful template/copy task; a failed download must not adopt an old file.
 - name: Native services | Record the selected installation's owned files

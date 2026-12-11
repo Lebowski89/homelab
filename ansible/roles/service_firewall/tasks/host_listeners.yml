@@ -1,7 +1,7 @@
 ---
 
 - name: Service firewall | Ensure the local helper directory exists
-  when: service_firewall_host_listener_action == 'apply'
+  when: service_firewall_host_listener_action in ['apply', 'remove']
   ansible.builtin.file:
     path: /usr/local/libexec
     state: directory
@@ -10,7 +10,7 @@
     mode: '0755'
 
 - name: Service firewall | Install the host listener policy helper
-  when: service_firewall_host_listener_action == 'apply'
+  when: service_firewall_host_listener_action in ['apply', 'remove']
   ansible.builtin.copy:
     src: host_listeners.py
     dest: /usr/local/libexec/skynet-host-listeners

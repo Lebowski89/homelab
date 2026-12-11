@@ -402,7 +402,10 @@ host. The application's local bind must include that primary address.
 
 Deployment installs a per-Quadlet firewalld policy before unit activation.
 The unit verifies active protection and address availability at startup,
-then checks that its processes own the declared listeners. Changes reload
+then checks that its processes own the declared listeners. Source-only ACL
+changes can be applied live. Stop the Quadlet and verify its container is
+absent before changing the bind addresses or VIPs, then deploy the new
+configuration through the catalogue. Changes reload
 firewalld and restore Netavark's runtime networks without restarting the
 containers. A failed start leaves protection in place. Remove the service
 through its catalogue lifecycle before dropping the declaration or changing

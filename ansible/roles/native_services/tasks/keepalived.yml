@@ -89,30 +89,13 @@
         native_services_adopted_files:
           - "{{ keepalived_config_path }}"
 
-    - name: Keepalived native | Identify the firewalld zone for unicast VRRP
+    - name: Keepalived native | Reconcile owned firewalld peer allowances
       when:
-        - native_services_keepalived_manage_firewalld | default(false)
         - not ansible_check_mode
-      ansible.builtin.command:
-        argv:
-          - firewall-cmd
-          - "--get-zone-of-interface={{ native_services_keepalived_host_cfg.interface }}"
-      register: native_services_keepalived_firewalld_zone
-      changed_when: false
-
-    - name: Keepalived native | Permit VRRP only from the declared peers
-      when:
-        - native_services_keepalived_manage_firewalld | default(false)
-        - not ansible_check_mode
-      ansible.posix.firewalld:
-        zone: "{{ native_services_keepalived_firewalld_zone.stdout }}"
-        rich_rule: 'rule family="ipv4" source address="{{ hostvars[native_services_keepalived_peer].local_ip }}/32" protocol value="vrrp" accept'
-        state: enabled
-        immediate: true
-        permanent: true
-      loop: "{{ native_services_keepalived_dns_hosts | difference([inventory_hostname]) | sort }}"
-      loop_control:
-        loop_var: native_services_keepalived_peer
+        - >-
+          native_services_keepalived_manage_firewalld | default(false) or
+          native_services_previous.keepalived_peer_rules | default([]) | length > 0
+      ansible.builtin.include_tasks: keepalived/peer_firewall.yml
 
     - name: Keepalived native | Enable and start keepalived
       when: not ansible_check_mode

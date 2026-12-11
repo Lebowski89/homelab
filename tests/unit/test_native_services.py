@@ -46,6 +46,7 @@ def native_run(tmp_path):
         "stat",
         "slurp",
         "service_facts",
+        "firewalld",
     }
 
     def instrument(tasks):
@@ -55,7 +56,7 @@ def native_run(tmp_path):
             if "forgejo_runner_maintenance" in task:
                 task["fixture_operation"] = {"module": "forgejo_runner_maintenance", "options": task.pop("forgejo_runner_maintenance")}
             for module in operations:
-                key = f"ansible.builtin.{module}"
+                key = "ansible.posix.firewalld" if module == "firewalld" else f"ansible.builtin.{module}"
                 if key in task:
                     task["fixture_operation"] = {"module": module, "options": task.pop(key) or {}}
 
@@ -147,6 +148,13 @@ class ActionModule(ActionBase):
                 if v['fixture_account']:
                     groups[v['alloy_native_group']] = ['x', '1001', '']
                 result['ansible_facts'] = {'getent_group': groups}
+        if module == 'command' and options.get('argv', [None])[0] == 'firewall-cmd':
+            args = options['argv']
+            if args[-1].startswith('--get-zone-of-interface='):
+                result['stdout'] = 'public'
+            elif args[-1].startswith('--query-rich-rule='):
+                key = {'zone':'public','rule':args[-1].split('=', 1)[1],'permanent':'--permanent' in args}
+                result['rc'] = 0 if key in v.get('fixture_vrrp_external_rules', []) else 1
         if module == 'command' and v['native_services_application']=='forgejo_runner':
             argv = options.get('argv', [])
             if argv and argv[0]=='semodule':
@@ -908,6 +916,52 @@ def test_keepalived_rpm_packages_update_scope_and_inventory_rendering(native_run
     assert any("interface fixture0" in call["content"] and "192.0.2.11" in call["content"] for call in configs)
     script = next(call for call in configs if call["options"]["src"].endswith("check-dns.sh.j2"))
     assert script["options"]["setype"] == "_default"  # Never opt into the unconfined-script domain.
+
+
+def test_keepalived_reconciles_only_recorded_peer_allowances(native_run):
+    def binding(address, permanent):
+        return {
+            "zone": "public",
+            "rule": f'rule family="ipv4" source address="{address}/32" protocol value="vrrp" accept',
+            "permanent": permanent,
+        }
+
+    obsolete = [binding("192.0.2.12", permanent) for permanent in (True, False)]
+    desired = [binding("192.0.2.11", permanent) for permanent in (True, False)]
+    external, needed = desired
+    record = {"identity": "keepalived", "unit": "keepalived", "files": [], "keepalived_peer_rules": obsolete}
+    result, calls = native_run(
+        ["keepalived"],
+        action="update",
+        overrides={
+            "native_services_keepalived_manage_firewalld": True,
+            "fixture_state": {"keepalived": record},
+            "fixture_vrrp_external_rules": [external],
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    needs_enable = {**needed, "rich_rule": needed["rule"], "state": "enabled", "immediate": True}
+    del needs_enable["rule"]
+    changes = [call["options"] for call in calls if call["module"] == "firewalld"]
+    assert changes[0] == needs_enable
+    assert {(rule["rich_rule"], rule["permanent"], rule["state"]) for rule in changes[1:]} == {
+        (rule["rule"], rule["permanent"], "disabled") for rule in obsolete
+    }
+    first_mutation = next(i for i, call in enumerate(calls) if call["module"] == "firewalld")
+    receipts = [
+        (i, json.loads(call["options"]["content"]))
+        for i, call in enumerate(calls)
+        if call["module"] == "copy" and call["options"]["dest"].endswith("/keepalived.json")
+    ]
+    assert receipts[-2][0] < first_mutation and receipts[-2][1]["keepalived_peer_rules"] == [*obsolete, needed]
+    assert receipts[-1][1]["keepalived_peer_rules"] == [needed]
+
+    result, calls = native_run(["keepalived"], action="remove", overrides={"fixture_state": {"keepalived": receipts[-1][1]}})
+    assert result.returncode == 0, result.stdout + result.stderr
+    removed = [(i, call["options"]) for i, call in enumerate(calls) if call["module"] == "firewalld"]
+    stopped = next(i for i, call in enumerate(calls) if call["module"] == "systemd_service" and call["options"]["state"] == "stopped")
+    assert [options for _, options in removed] == [{**needs_enable, "state": "disabled"}]
+    assert stopped < removed[0][0]
 
 
 @pytest.mark.parametrize("facts", [rpm_alloy_facts("Rocky", "10.2"), rpm_alloy_facts("Fedora", "43", "dnf5")])

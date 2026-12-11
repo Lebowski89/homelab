@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -187,9 +188,18 @@ def sockets():
             yield (protocol, int(port)), host.strip("[]"), re.findall(r"pid=(\d+)", fields[-1])
 
 
-def bindings(root):
+def listener_addresses(root, field):
     description = root.findtext("description", "")
-    return {(e["protocol"], e["port"]): set(e.get("bind", [])) for e in json.loads(description.partition("\n")[2])}
+    return {(e["protocol"], e["port"]): set(e.get(field, [])) for e in json.loads(description.partition("\n")[2])}
+
+
+def bindings(root):
+    return listener_addresses(root, "bind")
+
+
+def require_container_absent(service, message):
+    result = subprocess.run(["podman", "container", "exists", service], capture_output=True, timeout=20)
+    require(result.returncode == 1, message)
 
 
 def require_ports_free(expected):
@@ -247,6 +257,12 @@ def apply(path, service, listeners):
     if path.exists() or path.is_symlink():
         current = read_owned(path, service)
         require(pairs(current) == pairs(desired), "remove the stopped service's old policy before changing its listener ports")
+        if any(listener_addresses(current, field) != listener_addresses(desired, field) for field in ("bind", "virtual_ips")):
+            message = "stop the Quadlet and verify its container is absent before changing listener bind or VIP addresses"
+            state = run("systemctl", "show", "--property=ActiveState", "--value", f"{service}.service").strip()
+            require(state in ("inactive", "failed"), message)
+            require_container_absent(service, message)
+            require_ports_free(bindings(desired))
         previous = path.read_bytes()
     else:
         require_ports_free(bindings(desired))
@@ -287,15 +303,21 @@ def main(action, service):
             listeners = normalize({"runtime": "podman", "network_mode": "host", "host_listeners": dict(enumerate(request))})
             print("changed" if apply(path, service, listeners) else "unchanged")
         elif action == "remove":
-            if path.exists() or path.is_symlink():
+            permanent = path.exists() or path.is_symlink()
+            loaded = False
+            if shutil.which("firewall-cmd"):
+                state = subprocess.run(["firewall-cmd", "--state"], capture_output=True, timeout=20)
+                require(state.returncode in (0, 252), "cannot verify firewalld state before withdrawing protection")
+                loaded = state.returncode == 0 and name in run("firewall-cmd", "--get-policies").split()
+            if permanent or loaded:
+                require_container_absent(service, "cannot withdraw protection until the container is absent")
+            if permanent:
                 read_owned(path, service)
-                result = subprocess.run(["podman", "container", "exists", service], capture_output=True, timeout=20)
-                require(result.returncode == 1, "cannot withdraw protection until the container is absent")
                 path.unlink()
-            if name in run("firewall-cmd", "--get-policies").split():
+            if loaded:
                 reload_firewalld()
                 require(name not in run("firewall-cmd", "--get-policies").split(), "removed policy is still loaded")
-                print("changed")
+            print("changed" if permanent or loaded else "unchanged")
         else:
             root = read_owned(path, service)
             require(active(name, root), "required host listener policy is missing or has changed")

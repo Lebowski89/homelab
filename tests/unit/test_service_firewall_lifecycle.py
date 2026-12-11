@@ -1127,6 +1127,40 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
     assert any(p["runtime"]["name"] == "haproxy:mgt" and p["endpoints"][0]["port"] == 5432 for p in fresh["providers"])
 
 
+def test_host_listener_removal_uses_runtime_dependent_guard(monkeypatch):
+    from ansible.plugins.action import ActionBase
+
+    planner = load("ansible/action_plugins/service_firewall_plan.py", "host_listener_removal_plan")
+    listener = {
+        "runtime": "podman",
+        "name": "dns-secondary",
+        "network_mode": "host",
+        "deploy": {"hosts": ["plex"]},
+        "host_listeners": {"dns": {"port": 53, "protocol": "udp", "sources": ["192.0.2.0/24"]}},
+    }
+    app = {"runtime": "podman", "systemd": {"requires": ["dns-secondary.service"]}, "deploy": {"hosts": ["plex"]}}
+    scope = {
+        "services_controller_host": "mgt",
+        "groups": {"all": ["mgt", "plex"]},
+        "svcfiles": {"dns": listener, "app": app, "disabled": app | {"enabled": False}},
+    }
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    monkeypatch.setattr(planner.MGT, "bootstrap_metadata", lambda *_: [])
+    action = object.__new__(planner.ActionModule)
+    action._task = SimpleNamespace(args={"entry": {"name": "dns", "runtime": "podman", "config": listener}, "action": "remove"})
+    action._templar = SimpleNamespace(template=lambda value, **_: value)
+    action._loader = SimpleNamespace(load_from_file=lambda path, **_: {Path(path).parts[-3] + "_podman_services": []})
+    plan = action.run(task_vars=scope)["ansible_facts"]["service_firewall_lifecycle_plan"]
+    assert [dependent["service"] for dependent in plan["dependents"]] == ["app"]
+
+    monkeypatch.setattr(REMOTE, "runtime_check", lambda dependent, expected: {"running": dependent["service"] == "app"})
+    request = {"host": "plex", "dependents": plan["dependents"]}
+    with pytest.raises(ValueError, match="active dependent must be retired explicitly first: app"):
+        REMOTE.run_lifecycle(None, None, {"request": request, "phase": "check_dependents"})
+    monkeypatch.setattr(REMOTE, "runtime_check", lambda *_: {"running": False})
+    assert REMOTE.run_lifecycle(None, None, {"request": request, "phase": "check_dependents"}) == {"changed": False}
+
+
 def test_future_clients_do_not_create_a_provider_startup_cycle():
     policy = {"callers": {"future": [{"kind": "service", "runtime": "docker"}]}, "managed_services": {}}
     message = "future: no local running caller for docker:future_future"

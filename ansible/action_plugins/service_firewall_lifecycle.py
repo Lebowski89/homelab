@@ -118,6 +118,7 @@ class ActionModule(ActionBase):
                 or phase
                 not in {
                     "inspect",
+                    "check_dependents",
                     "stage",
                     "prepare_remove",
                     "finish",
@@ -139,11 +140,14 @@ class ActionModule(ActionBase):
             ):
                 raise AnsibleActionFail("Choose one supported service lifecycle phase and plan")
             plan = args["plan"]
-        if not plan["managed"] or self._task.check_mode:
+        dependency_check = phase == "check_dependents"
+        if dependency_check and "host_listeners" not in plan:
+            raise AnsibleActionFail("A host listener removal plan is required to check dependents")
+        if (not dependency_check and not plan["managed"]) or self._task.check_mode:
             return dict(result, changed=False, skipped=True)
         host = self._task.args["inventory_host"]
         try:
-            profile = "mgt" if phase in {"probe", "addresses"} else plan["profile"][host]
+            profile = "mgt" if phase in {"probe", "addresses", "check_dependents"} else plan["profile"][host]
             unraid = False
             if profile == "workers":
                 marker = self._execute_module(
@@ -156,35 +160,38 @@ class ActionModule(ActionBase):
                 unraid = marker["stat"].get("exists", False)
                 if unraid and host != variables["services_storage_host"]:
                     raise ValueError("Unraid firewall persistence is restricted to the canonical storage host")
-            request = {
-                "service": plan["service"],
-                "runtime": plan["runtime"],
-                "action": plan["action"],
-                "host": host,
-                "address": plan["inventory"][host],
-                "profile": profile,
-                "endpoints": [{k: v for k, v in e.items() if k != "host"} for e in plan["endpoints"] if e.get("host", host) == host],
-                "callers": plan["callers"],
-                "dependents": plan.get("dependents", []),
-                "providers": [
-                    {**p, "endpoints": [{k: v for k, v in e.items() if k != "host"} for e in p["endpoints"] if e["host"] == host]}
-                    for p in plan.get("providers", [])
-                    if any(e["host"] == host for e in p["endpoints"])
-                ],
-                "sources": plan.get("sources"),
-                "source_addresses": plan.get("source_addresses", []),
-                "root": (
-                    "/etc/skynet-mgt-firewall"
-                    if profile == "mgt"
-                    else "/boot/config/skynet-worker-backend-firewall"
-                    if unraid
-                    else "/etc/skynet-worker-backend-firewall"
-                ),
-            }
-            if phase == "abort" and "containment_verified" in plan:
-                request["containment_verified"] = plan["containment_verified"]
-            if phase == "probe":
-                request["endpoints"] = [{**e, "address": plan["inventory"][e["host"]]} for e in plan["endpoints"]]
+            if dependency_check:
+                request = {"host": host, "dependents": plan["dependents"]}
+            else:
+                request = {
+                    "service": plan["service"],
+                    "runtime": plan["runtime"],
+                    "action": plan["action"],
+                    "host": host,
+                    "address": plan["inventory"][host],
+                    "profile": profile,
+                    "endpoints": [{k: v for k, v in e.items() if k != "host"} for e in plan["endpoints"] if e.get("host", host) == host],
+                    "callers": plan["callers"],
+                    "dependents": plan.get("dependents", []),
+                    "providers": [
+                        {**p, "endpoints": [{k: v for k, v in e.items() if k != "host"} for e in p["endpoints"] if e["host"] == host]}
+                        for p in plan.get("providers", [])
+                        if any(e["host"] == host for e in p["endpoints"])
+                    ],
+                    "sources": plan.get("sources"),
+                    "source_addresses": plan.get("source_addresses", []),
+                    "root": (
+                        "/etc/skynet-mgt-firewall"
+                        if profile == "mgt"
+                        else "/boot/config/skynet-worker-backend-firewall"
+                        if unraid
+                        else "/etc/skynet-worker-backend-firewall"
+                    ),
+                }
+                if phase == "abort" and "containment_verified" in plan:
+                    request["containment_verified"] = plan["containment_verified"]
+                if phase == "probe":
+                    request["endpoints"] = [{**e, "address": plan["inventory"][e["host"]]} for e in plan["endpoints"]]
             helper, source = remote_source(profile)
             # On 4 KiB-page Linux each exec argument is limited to 128 KiB.
             # The manager bundle exceeds that even though overall argv fits.
@@ -207,7 +214,7 @@ class ActionModule(ActionBase):
             ):
                 raise ValueError("firewall interpreter must be an absolute executable path without systemd specifiers or quoting")
             units = {}
-            if profile == "mgt" and phase != "rollback_binding":
+            if profile == "mgt" and phase not in {"rollback_binding", "check_dependents"}:
                 environment = Environment(undefined=StrictUndefined)
                 context = {
                     "mgt_firewall_root": request["root"],
@@ -236,7 +243,7 @@ class ActionModule(ActionBase):
                     {
                         "request": request,
                         "phase": phase,
-                        "token": plan["token"],
+                        "token": plan.get("token") if dependency_check else plan["token"],
                         "helper": helper,
                         "units": units,
                         "policy": args.get("policy"),

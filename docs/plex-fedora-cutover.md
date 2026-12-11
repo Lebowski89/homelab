@@ -339,14 +339,6 @@ file during the switch.
    operations. The `mgt` host supplies catalogue planning and each
    selected application deploys to `plex`.
 
-   ```bash
-   media_deploy=(ansible-playbook -i ansible/netbox.yml ansible/playbook.yml
-     --limit mgt,plex
-     --become-password-file "$HOME/.config/homelab/.ansible_become_pass"
-     --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass")
-   "${media_deploy[@]}" --tags deploy,technitium-secondary
-   ```
-
    Before starting this Quadlet, use the restored Technitium settings to
    bind DNS to `127.0.0.1:53`, `[::1]:53` and the Plex LAN address on
    port 53. Wildcard DNS binds conflict with Podman's Aardvark listeners.
@@ -355,6 +347,14 @@ file during the switch.
    scopes and keep them inactive for this DNS-only deployment. The N100
    restored one enabled DHCP scope, which was retained with allocation
    disabled before the live start. This kept UDP 67 closed on the N100.
+
+   ```bash
+   media_deploy=(ansible-playbook -i ansible/netbox.yml ansible/playbook.yml
+     --limit mgt,plex
+     --become-password-file "$HOME/.config/homelab/.ansible_become_pass"
+     --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass")
+   "${media_deploy[@]}" --tags deploy,technitium-secondary
+   ```
 
    The host-listener declaration permits LAN TCP and UDP 53 and redirects
    authorised IPv4 VIP traffic to the LAN bind. Cluster HTTPS on 53443 is
@@ -368,6 +368,10 @@ file during the switch.
    dns03. Verify dns03 is the sole .54 failover owner before applying the
    native Keepalived role to Plex. The role admits unicast VRRP on
    Fedora only from the declared peers.
+   The role records and removes only allowances it owns. If upgrading
+   an installation that added allowances before ownership was recorded,
+   use its deployment receipt to identify the exact legacy zone rules
+   before reconciling them, and preserve independently managed rules.
    Verify a single owner and test resolution through .54 after startup.
    Test withdrawal and return of the Fedora Keepalived service while
    leaving the other resolvers running. During the Fedora migration,
