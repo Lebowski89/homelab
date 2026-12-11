@@ -91,6 +91,30 @@ technitium:
         PUID: "{{ hostvars[services_plex_host].container_host_puid }}"
         PGID: "{{ hostvars[services_plex_host].container_host_pgid }}"
       network_mode: host
+      host_listeners:
+        dns_udp:
+          port: 53
+          protocol: udp
+          sources: ['{{ services_lan_cidr }}']
+          bind: &secondary_dns_bind [127.0.0.1, '::1', '{{ hostvars[services_plex_host].local_ip }}']
+          virtual_ips: &secondary_dns_vips [192.168.80.53, 192.168.80.54]
+        dns_tcp:
+          port: 53
+          protocol: tcp
+          sources: ['{{ services_lan_cidr }}']
+          bind: *secondary_dns_bind
+          virtual_ips: *secondary_dns_vips
+        cluster_https:
+          port: 53443
+          protocol: tcp
+          sources:
+            - '{{ hostvars[services_controller_host].local_ip }}/32'
+            - '{{ hostvars.dns03.local_ip }}/32'
+            - '{{ hostvars.blacktop.local_ip }}/32'
+        local_admin_http:
+          port: 5380
+          protocol: tcp
+          sources: [127.0.0.1/32, '::1/128']
       paths:
         - path: "{{ hostvars[services_plex_host].container_host_appdata_root }}/technitium-recovery"
           state: directory

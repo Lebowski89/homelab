@@ -40,7 +40,9 @@ between populated sections.
    `swarm_env_templates`, `settings`, `native`.
 4. Application preparation: `paths_vault`, `application_prepare`, `prep`.
 5. Connectivity: `depends_on`, `named_networks`, `networks`, `network_mode`,
-   `ports`.
+   `ports`, `host_listeners`, `expose`, `extra_hosts`, `dns`.
+   Use `host_listeners` for explicitly protected rootful Podman host-network
+   sockets. It is mutually exclusive with published `ports`.
 6. Filesystem and storage: `paths`, `copies`, `templates`, `named_volumes`,
    `volumes`, `tmpfs`.
 7. Devices, security, and resources: `devices`, `cgroup`, `cap_add`, `cap_drop`,

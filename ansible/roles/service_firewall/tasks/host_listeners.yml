@@ -1,0 +1,31 @@
+---
+
+- name: Service firewall | Ensure the local helper directory exists
+  when: service_firewall_host_listener_action in ['apply', 'remove']
+  ansible.builtin.file:
+    path: /usr/local/libexec
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Service firewall | Install the host listener policy helper
+  when: service_firewall_host_listener_action in ['apply', 'remove']
+  ansible.builtin.copy:
+    src: host_listeners.py
+    dest: /usr/local/libexec/skynet-host-listeners
+    owner: root
+    group: root
+    mode: '0755'
+    setype: _default
+
+- name: Service firewall | Reconcile the Quadlet's firewalld host listener policy
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - /usr/local/libexec/skynet-host-listeners
+      - "{{ service_firewall_host_listener_action }}"
+      - "{{ service_firewall_host_listener_unit }}"
+    stdin: "{{ service_firewall_host_listener_plan | default([]) | to_json }}"
+  register: service_firewall_host_listener_result
+  changed_when: service_firewall_host_listener_result.stdout == 'changed'

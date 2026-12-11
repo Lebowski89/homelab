@@ -18,6 +18,13 @@
     state: stopped
     enabled: false
 
+- name: Keepalived native | Retire only the recorded peer allowances after stopping VRRP
+  when:
+    - native_services_application == 'keepalived'
+    - native_services_previous.keepalived_peer_rules | default([]) | length > 0
+    - not ansible_check_mode
+  ansible.builtin.include_tasks: keepalived/peer_firewall.yml
+
 - name: Forgejo Runner | Retire only this installation's owned SELinux policy
   when:
     - native_services_application == 'forgejo_runner'

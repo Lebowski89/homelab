@@ -774,8 +774,21 @@ print(json.dumps(result),flush=True)
     return {"changed": False, "handshakes": results}
 
 
+def check_dependents(host, dependents):
+    for dependent in dependents:
+        require(
+            dependent["hosts"] == [host],
+            "configured dependent on another host must be retired explicitly first: " + dependent["service"],
+        )
+        observed = runtime_check(dependent, "baseline")
+        require(not observed.get("running"), "active dependent must be retired explicitly first: " + dependent["service"])
+
+
 def run_lifecycle(engine, helper, data):
     request, phase = data["request"], data["phase"]
+    if phase == "check_dependents":
+        check_dependents(request["host"], request["dependents"])
+        return {"changed": False}
     if phase == "addresses":
         addresses = sorted(helper.OWNED.local_addresses(helper.OWNED.execute))
         require(request["address"] in addresses, "controller inventory address is not present on the observed host")
@@ -888,13 +901,7 @@ def run_lifecycle(engine, helper, data):
             return
         if expected == "dependencies":
             if request["action"] == "remove":
-                for dependent in request.get("dependents", []):
-                    require(
-                        dependent["hosts"] == [request["host"]],
-                        "configured dependent on another host must be retired explicitly first: " + dependent["service"],
-                    )
-                    observed = runtime_check(dependent, "baseline")
-                    require(not observed.get("running"), "active dependent must be retired explicitly first: " + dependent["service"])
+                check_dependents(request["host"], request.get("dependents", []))
             if request["profile"] == "workers":
                 baseline = runtime_check(request["runtime"], "baseline")
                 return {

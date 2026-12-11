@@ -184,6 +184,7 @@ def test_real_podman_definitions_use_only_canonical_adapter_inputs():
                         "container_host_pgid": 1000,
                         "local_ip": "192.0.2.10",
                     },
+                    "dns03": {"local_ip": "192.0.2.81"},
                     "blacktop": {
                         "container_host_appdata_root": "/opt/appdata",
                         "container_host_data_root": "/opt/data",

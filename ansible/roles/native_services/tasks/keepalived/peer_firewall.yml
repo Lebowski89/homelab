@@ -1,0 +1,98 @@
+---
+
+- name: Keepalived native | Reset selected peer allowance reconciliation
+  ansible.builtin.set_fact:
+    native_services_keepalived_desired_rules: []
+    native_services_keepalived_owned_rules: "{{ native_services_previous.keepalived_peer_rules | default([]) }}"
+
+- name: Keepalived native | Identify the firewalld zone for unicast VRRP
+  when:
+    - native_services_action != 'remove'
+    - native_services_keepalived_manage_firewalld | default(false)
+  ansible.builtin.command:
+    argv:
+      - firewall-cmd
+      - "--get-zone-of-interface={{ native_services_keepalived_host_cfg.interface }}"
+  register: native_services_keepalived_firewalld_zone
+  changed_when: false
+
+- name: Keepalived native | Declare a runtime and permanent allowance for each peer
+  when:
+    - native_services_action != 'remove'
+    - native_services_keepalived_manage_firewalld | default(false)
+  ansible.builtin.set_fact:
+    native_services_keepalived_desired_rules: >-
+      {{ native_services_keepalived_desired_rules + [{
+        'zone': native_services_keepalived_firewalld_zone.stdout,
+        'rule': 'rule family="ipv4" source address="' ~ hostvars[native_services_keepalived_peer.0].local_ip ~ '/32" protocol value="vrrp" accept',
+        'permanent': native_services_keepalived_peer.1
+      }] }}
+  loop: "{{ (native_services_keepalived_dns_hosts | default([]) | difference([inventory_hostname]) | sort) | product([true, false]) | list }}"
+  loop_control:
+    loop_var: native_services_keepalived_peer
+
+- name: Keepalived native | Identify allowances already owned outside this role
+  ansible.builtin.command:
+    argv: >-
+      {{ ['firewall-cmd'] + (['--permanent'] if native_services_keepalived_rule.permanent else [])
+         + ['--zone=' ~ native_services_keepalived_rule.zone, '--query-rich-rule=' ~ native_services_keepalived_rule.rule] }}
+  register: native_services_keepalived_rule_queries
+  changed_when: false
+  failed_when: native_services_keepalived_rule_queries.rc not in [0, 1]
+  loop: "{{ native_services_keepalived_desired_rules | reject('in', native_services_keepalived_owned_rules) | list }}"
+  loop_control:
+    loop_var: native_services_keepalived_rule
+
+- name: Keepalived native | Record only missing allowances as owned
+  ansible.builtin.set_fact:
+    native_services_keepalived_owned_rules: >-
+      {{ native_services_keepalived_owned_rules +
+         (native_services_keepalived_rule_queries.results | selectattr('rc', 'equalto', 1)
+          | map(attribute='native_services_keepalived_rule') | list) }}
+
+- name: Keepalived native | Checkpoint rule ownership before applying new allowances
+  when: native_services_action != 'remove'
+  ansible.builtin.copy:
+    dest: "{{ native_services_state_path }}"
+    content: "{{ native_services_record | combine({'keepalived_peer_rules': native_services_keepalived_owned_rules}) | to_nice_json }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Keepalived native | Allow current peers through the owned rules
+  ansible.posix.firewalld:
+    zone: "{{ native_services_keepalived_rule.zone }}"
+    rich_rule: "{{ native_services_keepalived_rule.rule }}"
+    state: enabled
+    immediate: "{{ not native_services_keepalived_rule.permanent }}"
+    permanent: "{{ native_services_keepalived_rule.permanent }}"
+  loop: "{{ native_services_keepalived_owned_rules | select('in', native_services_keepalived_desired_rules) | list }}"
+  loop_control:
+    loop_var: native_services_keepalived_rule
+
+- name: Keepalived native | Retire only obsolete owned allowances
+  ansible.posix.firewalld:
+    zone: "{{ native_services_keepalived_rule.zone }}"
+    rich_rule: "{{ native_services_keepalived_rule.rule }}"
+    state: disabled
+    immediate: "{{ not native_services_keepalived_rule.permanent }}"
+    permanent: "{{ native_services_keepalived_rule.permanent }}"
+  loop: "{{ native_services_keepalived_owned_rules | reject('in', native_services_keepalived_desired_rules) | list }}"
+  loop_control:
+    loop_var: native_services_keepalived_rule
+
+- name: Keepalived native | Keep only the remaining owned rules
+  when: native_services_action != 'remove'
+  ansible.builtin.set_fact:
+    native_services_record: >-
+      {{ native_services_record | combine({'keepalived_peer_rules':
+         native_services_keepalived_owned_rules | select('in', native_services_keepalived_desired_rules) | list}) }}
+
+- name: Keepalived native | Save reconciled rule ownership
+  when: native_services_action != 'remove'
+  ansible.builtin.copy:
+    dest: "{{ native_services_state_path }}"
+    content: "{{ native_services_record | to_nice_json }}\n"
+    owner: root
+    group: root
+    mode: "0600"

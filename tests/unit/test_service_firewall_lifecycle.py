@@ -1055,6 +1055,7 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
 
     planner = load("ansible/action_plugins/service_firewall_plan.py", "lifecycle_catalog_test")
     catalog, context = REAL.catalog(), REAL.context()
+    context["plex_media_nfs_export"] = "192.0.2.20:/media"
     for service in catalog.values():
         if service["runtime"] == "native":
             config = service["native"]["config"]
@@ -1074,7 +1075,7 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
     }
     planned = []
     entries = REAL.mgt_entries(catalog) + [
-        entry for entry in REAL.catalog_items(catalog) if "arrs" in entry["tags"] or entry["name"] in {"qbittorrent", "qui"}
+        entry for entry in REAL.catalog_items(catalog) if "arrs" in entry["tags"] or entry["name"] in {"qbittorrent", "qui", "plex"}
     ]
     for entry in entries:
         raw = REAL.CATALOG.service_catalog_merge_target(catalog[entry["name"]], entry.get("target"))
@@ -1098,11 +1099,12 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
             def copy_with_new_env(self, available_variables):
                 return Templar(available_variables)
 
-        action._templar = Templar(context)
+        host_context = context | {"inventory_hostname": "plex"} if entry["name"] == "plex" else context
+        action._templar = Templar(host_context)
         import yaml
 
         action._loader = SimpleNamespace(load_from_file=lambda path, **kwargs: yaml.safe_load(Path(path).read_text()))
-        plan = action.run(task_vars=context | {"svcfiles": catalog})["ansible_facts"]["service_firewall_lifecycle_plan"]
+        plan = action.run(task_vars=host_context | {"svcfiles": catalog})["ansible_facts"]["service_firewall_lifecycle_plan"]
         assert "must_not_run" not in json.dumps(plan)
         if "arrs" in entry["tags"] or entry["name"] in {"qbittorrent", "qui"}:
             assert not plan.get("legacy_publications", False)
@@ -1123,6 +1125,40 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
     assert not fresh["legacy_publications"]
     assert fresh["managed"] and fresh["callers"]["newapp"]["binding"]["account"] == "podman-newapp"
     assert any(p["runtime"]["name"] == "haproxy:mgt" and p["endpoints"][0]["port"] == 5432 for p in fresh["providers"])
+
+
+def test_host_listener_removal_uses_runtime_dependent_guard(monkeypatch):
+    from ansible.plugins.action import ActionBase
+
+    planner = load("ansible/action_plugins/service_firewall_plan.py", "host_listener_removal_plan")
+    listener = {
+        "runtime": "podman",
+        "name": "dns-secondary",
+        "network_mode": "host",
+        "deploy": {"hosts": ["plex"]},
+        "host_listeners": {"dns": {"port": 53, "protocol": "udp", "sources": ["192.0.2.0/24"]}},
+    }
+    app = {"runtime": "podman", "systemd": {"requires": ["dns-secondary.service"]}, "deploy": {"hosts": ["plex"]}}
+    scope = {
+        "services_controller_host": "mgt",
+        "groups": {"all": ["mgt", "plex"]},
+        "svcfiles": {"dns": listener, "app": app, "disabled": app | {"enabled": False}},
+    }
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    monkeypatch.setattr(planner.MGT, "bootstrap_metadata", lambda *_: [])
+    action = object.__new__(planner.ActionModule)
+    action._task = SimpleNamespace(args={"entry": {"name": "dns", "runtime": "podman", "config": listener}, "action": "remove"})
+    action._templar = SimpleNamespace(template=lambda value, **_: value)
+    action._loader = SimpleNamespace(load_from_file=lambda path, **_: {Path(path).parts[-3] + "_podman_services": []})
+    plan = action.run(task_vars=scope)["ansible_facts"]["service_firewall_lifecycle_plan"]
+    assert [dependent["service"] for dependent in plan["dependents"]] == ["app"]
+
+    monkeypatch.setattr(REMOTE, "runtime_check", lambda dependent, expected: {"running": dependent["service"] == "app"})
+    request = {"host": "plex", "dependents": plan["dependents"]}
+    with pytest.raises(ValueError, match="active dependent must be retired explicitly first: app"):
+        REMOTE.run_lifecycle(None, None, {"request": request, "phase": "check_dependents"})
+    monkeypatch.setattr(REMOTE, "runtime_check", lambda *_: {"running": False})
+    assert REMOTE.run_lifecycle(None, None, {"request": request, "phase": "check_dependents"}) == {"changed": False}
 
 
 def test_future_clients_do_not_create_a_provider_startup_cycle():

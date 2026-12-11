@@ -4,6 +4,10 @@
 [Unit]
 Description={{ podman_service.description }}
 StartLimitIntervalSec=0
+{% if podman_service.container.host_listeners | default(false) %}
+BindsTo=firewalld.service
+After=firewalld.service
+{% endif %}
 {% if storage.nfs_export is defined %}
 RequiresMountsFor={{ storage.mountpoint }}
 {% endif %}
@@ -107,6 +111,10 @@ HealthStartPeriod={{ podman_service.container.healthcheck.start_period | default
 {% endif %}
 
 [Service]
+{% if podman_service.container.host_listeners | default(false) %}
+ExecStartPre=/usr/local/libexec/skynet-host-listeners start {{ podman_service.unit_name }}
+ExecStartPost=/usr/local/libexec/skynet-host-listeners finish {{ podman_service.unit_name }}
+{% endif %}
 {% if storage.nfs_export is defined %}
 ExecStartPre=/usr/local/bin/skynet-require-nfs {{ storage.nfs_export }} {{ storage.mountpoint }}
 {% elif storage %}

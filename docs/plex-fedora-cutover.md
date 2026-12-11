@@ -48,14 +48,13 @@ primary and avoid overwriting records or rebuilding the cluster to fix a
 heartbeat. Restore .54 only after the new instance passes direct DNS and
 VIP acceptance.
 
-The pinned heartbeat client uses the member addresses saved in cluster
-state and resolves TLSA with DNSSEC and its local authoritative trust
-anchors. Before restoring .54, compare the recorded address list and the
-local trust chain for the primary, including which address and family
-serve its cluster listener. An external DANE test with a supplied TLSA
-record tests the certificate match and leaves those heartbeat inputs
-unverified. Keep the existing certificates and records while establishing
-which input fails.
+The pinned heartbeat client validates TLSA using local DNSSEC data. The
+restored Fedora secondary held the correct DNSKEY records and a DNSKEY
+signature that had expired on December 9. A resync of only its secondary
+`skynet` zone from `dns01.skynet` refreshed the signature and restored both
+outgoing heartbeats. The cluster identity and certificates were preserved.
+For future recovery, compare the DNSKEY signature as well as the TLSA
+signature before returning a VIP to a restored member.
 [Technitium 15.6.2 internal cluster DNS client](https://github.com/TechnitiumSoftware/DnsServer/blob/v15.6.2/DnsServerCore/Cluster/InternalDnsClient.cs)
 
 ## Final application-state backups and shutdown
@@ -340,6 +339,15 @@ file during the switch.
    operations. The `mgt` host supplies catalogue planning and each
    selected application deploys to `plex`.
 
+   Before starting this Quadlet, use the restored Technitium settings to
+   bind DNS to `127.0.0.1:53`, `[::1]:53` and the Plex LAN address on
+   port 53. Wildcard DNS binds conflict with Podman's Aardvark listeners.
+   Validate and set the addresses in an isolated copy of restored appdata
+   before installing the updated `dns.config`. Preserve any restored DHCP
+   scopes and keep them inactive for this DNS-only deployment. The N100
+   restored one enabled DHCP scope, which was retained with allocation
+   disabled before the live start. This kept UDP 67 closed on the N100.
+
    ```bash
    media_deploy=(ansible-playbook -i ansible/netbox.yml ansible/playbook.yml
      --limit mgt,plex
@@ -348,11 +356,32 @@ file during the switch.
    "${media_deploy[@]}" --tags deploy,technitium-secondary
    ```
 
+   The host-listener declaration permits LAN TCP and UDP 53 and redirects
+   authorised IPv4 VIP traffic to the LAN bind. Cluster HTTPS on 53443 is
+   restricted to the two cluster peers and Blacktop. HTTP administration
+   on 5380 is available through local loopback or a trusted SSH tunnel.
+   The Quadlet verifies the policy and sockets on startup. See
+   [host listener protection](service-firewall.md#rootful-podman-host-listeners).
+
    Verify direct internal and external DNS over TCP and UDP, healthy
    cluster heartbeat and trust, and continued availability of .53 and
-   dns03. Restore the recorded Keepalived configuration and verify .54
-   has no competing owner before applying the native role to Plex.
+   dns03. Verify dns03 is the sole .54 failover owner before applying the
+   native Keepalived role to Plex. The role admits unicast VRRP on
+   Fedora only from the declared peers.
+   The role records and removes only allowances it owns. If upgrading
+   an installation that added allowances before ownership was recorded,
+   use its deployment receipt to identify the exact legacy zone rules
+   before reconciling them, and preserve independently managed rules.
    Verify a single owner and test resolution through .54 after startup.
+   Test withdrawal and return of the Fedora Keepalived service while
+   leaving the other resolvers running. During the Fedora migration,
+   dns03 took over .54 and Fedora reclaimed it on return. Internal,
+   external and DNSSEC queries passed over TCP and UDP at both owners.
+   mgt kept .53 throughout. The three Technitium members reported
+   connected peers at activation and identical authoritative zone serials.
+   Subsequent checks observed an intermittent dns03-to-mgt heartbeat
+   warning. Fedora's peer connections, zone serials and DNS service
+   continued to pass.
 
    ```bash
    ansible-playbook -i ansible/netbox.yml ansible/playbook.yml --limit plex \
@@ -380,6 +409,10 @@ file during the switch.
    that requires hardware decode and encode and verify both in Plex
    session data. Check Nvidia Shield playback, discovery and off-LAN
    streaming with the operator.
+
+   The operator accepted real-world playback on the Nvidia Shield and
+   Chromecast Ultra after the Fedora restore on 2026-12-12. Both clients
+   played multiple shows. Off-LAN streaming is a separate operator check.
 6. Restore the independent Kometa and ImageMaid appdata and keep
    their jobs paused until Plex and their shared-state permissions
    pass acceptance. Prepare Kometa's dedicated account with the

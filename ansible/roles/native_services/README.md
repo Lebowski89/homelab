@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/10 |
+| Readme update        | 2026/12/12 |
 
 
 
@@ -338,7 +338,23 @@ The validation entry already compared the installed checksum with the receipt. |
 | Native services ¦ Record adopted keepalived configuration | ansible.builtin.include_tasks | True |
 | Keepalived native ¦ Render keepalived config | ansible.builtin.template | False |
 | Native services ¦ Record adopted keepalived configuration | ansible.builtin.include_tasks | True |
+| Keepalived native ¦ Reconcile owned firewalld peer allowances | ansible.builtin.include_tasks | True |
 | Keepalived native ¦ Enable and start keepalived | ansible.builtin.systemd_service | True |
+
+#### File: tasks/keepalived/peer_firewall.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Keepalived native ¦ Reset selected peer allowance reconciliation | ansible.builtin.set_fact | False |
+| Keepalived native ¦ Identify the firewalld zone for unicast VRRP | ansible.builtin.command | True |
+| Keepalived native ¦ Declare a runtime and permanent allowance for each peer | ansible.builtin.set_fact | True |
+| Keepalived native ¦ Identify allowances already owned outside this role | ansible.builtin.command | False |
+| Keepalived native ¦ Record only missing allowances as owned | ansible.builtin.set_fact | False |
+| Keepalived native ¦ Checkpoint rule ownership before applying new allowances | ansible.builtin.copy | True |
+| Keepalived native ¦ Allow current peers through the owned rules | ansible.posix.firewalld | False |
+| Keepalived native ¦ Retire only obsolete owned allowances | ansible.posix.firewalld | False |
+| Keepalived native ¦ Keep only the remaining owned rules | ansible.builtin.set_fact | True |
+| Keepalived native ¦ Save reconciled rule ownership | ansible.builtin.copy | True |
 
 #### File: tasks/keepalived/rpm.yml
 
@@ -416,6 +432,7 @@ procedure changes it. Never save credentials or application configuration. |
 | Native services ¦ Resolve installation ownership record | ansible.builtin.set_fact | False |  |
 | Native services ¦ Ensure private ownership directory exists | ansible.builtin.file | True |  |
 | Native services ¦ Preserve the runner's separately recorded policy ownership | ansible.builtin.set_fact | True |  |
+| Native services ¦ Preserve Keepalived peer allowance ownership | ansible.builtin.set_fact | True |  |
 | Native services ¦ Record the selected installation's owned files | ansible.builtin.copy | True | Save recovery state before installation. Claim files only after their
 successful template/copy task; a failed download must not adopt an old file. |
 
@@ -441,6 +458,7 @@ successful template/copy task; a failed download must not adopt an old file. |
 | Native services ¦ Verify resolver ownership before stopping DNS | ansible.builtin.include_tasks | True |
 | Native services ¦ Inspect installed services | ansible.builtin.service_facts | False |
 | Native services ¦ Stop and disable the selected installed service | ansible.builtin.systemd_service | True |
+| Keepalived native ¦ Retire only the recorded peer allowances after stopping VRRP | ansible.builtin.include_tasks | True |
 | Forgejo Runner ¦ Retire only this installation's owned SELinux policy | ansible.builtin.include_tasks | True |
 | Native services ¦ Explain retained unclaimed installation files | ansible.builtin.debug | True |
 | Native services ¦ Restore owned resolver integration | ansible.builtin.include_tasks | True |

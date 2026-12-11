@@ -89,6 +89,14 @@
         native_services_adopted_files:
           - "{{ keepalived_config_path }}"
 
+    - name: Keepalived native | Reconcile owned firewalld peer allowances
+      when:
+        - not ansible_check_mode
+        - >-
+          native_services_keepalived_manage_firewalld | default(false) or
+          native_services_previous.keepalived_peer_rules | default([]) | length > 0
+      ansible.builtin.include_tasks: keepalived/peer_firewall.yml
+
     - name: Keepalived native | Enable and start keepalived
       when: not ansible_check_mode
       ansible.builtin.systemd_service:
