@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/10 |
+| Readme update        | 2026/12/12 |
 
 
 
@@ -338,6 +338,8 @@ The validation entry already compared the installed checksum with the receipt. |
 | Native services ¦ Record adopted keepalived configuration | ansible.builtin.include_tasks | True |
 | Keepalived native ¦ Render keepalived config | ansible.builtin.template | False |
 | Native services ¦ Record adopted keepalived configuration | ansible.builtin.include_tasks | True |
+| Keepalived native ¦ Identify the firewalld zone for unicast VRRP | ansible.builtin.command | True |
+| Keepalived native ¦ Permit VRRP only from the declared peers | ansible.posix.firewalld | True |
 | Keepalived native ¦ Enable and start keepalived | ansible.builtin.systemd_service | True |
 
 #### File: tasks/keepalived/rpm.yml

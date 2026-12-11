@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/02 |
+| Readme update        | 2026/12/12 |
 
 
 
@@ -67,6 +67,14 @@ hosts retain their fail-closed contributions if a later host cannot commit. |
 | ---- | ------ | -------------- | -----|
 | Service firewall ¦ Select only this client's provider endpoints for access checks | ansible.builtin.set_fact | False |  |
 | Service firewall ¦ Verify provider handshakes with owned counters | ansible.builtin.include_tasks | False |  |
+
+#### File: tasks/host_listeners.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Service firewall ¦ Ensure the local helper directory exists | ansible.builtin.file | True |
+| Service firewall ¦ Install the host listener policy helper | ansible.builtin.copy | True |
+| Service firewall ¦ Reconcile the Quadlet's firewalld host listener policy | ansible.builtin.command | True |
 
 #### File: tasks/lifecycle.yml
 

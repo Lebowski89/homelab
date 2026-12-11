@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/10 |
+| Readme update        | 2026/12/12 |
 
 
 
@@ -99,6 +99,7 @@
 | Podman services ¦ Stop service before recreate | ansible.builtin.systemd_service | True |  |
 | Podman services ¦ Remove stopped container before recreate | ansible.builtin.include_tasks | True |  |
 | Podman services ¦ Manage Podman secrets | ansible.builtin.include_tasks | True |  |
+| Podman services ¦ Protect host listeners before writing the startup unit | ansible.builtin.include_role | True |  |
 | Podman services ¦ Write Quadlet files | ansible.builtin.include_tasks | False |  |
 | Podman services ¦ Prepare container image | ansible.builtin.include_tasks | False |  |
 | Podman services ¦ Check managed network changes | ansible.builtin.include_tasks | False |  |
@@ -111,6 +112,7 @@
 | Podman services ¦ Check image drift | ansible.builtin.include_tasks | False |  |
 | Podman services ¦ Finish service removal | ansible.builtin.include_tasks | True |  |
 | Podman services ¦ Reconcile protection after runtime completion | ansible.builtin.include_role | True |  |
+| Podman services ¦ Withdraw host listener protection after removal | ansible.builtin.include_role | True |  |
 
 #### File: tasks/prepare_identity.yml
 
@@ -308,6 +310,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Podman services ¦ Require the firewall plan to belong to this service | ansible.builtin.assert | True |  |
 | Init ¦ Enforce effective operational requirements | ansible.builtin.include_role | False |  |
 | Init ¦ Validate shared-network dependent services | ansible.builtin.assert | False |  |
+| Podman services ¦ Require the host listener plan to match this service | ansible.builtin.assert | True |  |
 | Init ¦ Reset temporary service state | ansible.builtin.set_fact | False |  |
 | Init ¦ Validate shared service context | ansible.builtin.assert | False |  |
 | Init ¦ Store shared service context | ansible.builtin.set_fact | False |  |
