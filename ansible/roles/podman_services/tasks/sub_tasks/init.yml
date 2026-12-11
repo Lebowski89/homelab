@@ -75,6 +75,15 @@
     label: "{{ podman_services_namespace_dependent.unit_name | default('invalid') }}"
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+- name: Podman services | Require the host listener plan to match this service
+  when: podman_services_service.container.host_listeners | default(false)
+  ansible.builtin.assert:
+    that:
+      - podman_services_common_context.firewall_plan.host_listeners | default([]) | length > 0
+      - podman_services_common_context.firewall_plan.metadata == (podman_services_service_cfg | service_common_requirements_metadata(podman_services_service.name))
+    fail_msg: Resolve this Quadlet's declared host listeners through the managed catalogue before changing it.
+  tags: [deploy, update, remove, recreate, drift, bootstrap]
+
 - name: Init | Reset temporary service state
   ansible.builtin.set_fact:
     podman_services_secret_values: {}

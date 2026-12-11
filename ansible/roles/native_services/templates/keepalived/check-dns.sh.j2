@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-dig @{{ keepalived_dns_check_server }} \
+answer=$(dig @{{ keepalived_dns_check_server }} \
   {{ keepalived_dns_check_query }} \
   {{ keepalived_dns_check_type }} \
   +time={{ keepalived_dns_check_timeout }} \
-  +tries={{ keepalived_dns_check_tries }} \
-  >/dev/null
+  +tries={{ keepalived_dns_check_tries }})
+grep -q 'status: NOERROR,' <<< "$answer"
+grep -Eq 'ANSWER: [1-9][0-9]*' <<< "$answer"

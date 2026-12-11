@@ -383,7 +383,31 @@ An allow in this role cannot override a later firewalld deny. Existing base poli
 must permit the exact intended path; `StrictForwardPorts`, SELinux enforcing and
 firewalld permissions remain unchanged. Qualified caller handshakes and counters
 must still succeed before application lifecycle completion. Native listener ACLs,
-new host-network callers and broader firewall consolidation remain deferred.
+host-network principals remain unsupported as callers.
+
+### Rootful Podman host listeners
+
+Use `host_listeners` for a rootful `network_mode: host` Quadlet on a
+firewalld host. Declare every TCP or UDP listener with its numeric `port`,
+`protocol`, and explicit `sources` in CIDR notation. Omitted address
+families have no remote allowance. Local loopback remains available.
+This operates on host input and does not create Podman port publications
+or establish a container caller identity.
+
+`bind` can require exact local socket addresses. Use it when a service
+shares a port with a different address, such as a Podman bridge resolver.
+`virtual_ips` can redirect authorised IPv4 VIP traffic to the same port on
+the receiving interface's primary address. Only list VIPs managed on that
+host. The application's local bind must include that primary address.
+
+Deployment installs a per-Quadlet firewalld policy before unit activation.
+The unit verifies active protection and address availability at startup,
+then checks that its processes own the declared listeners. Changes reload
+firewalld and restore Netavark's runtime networks without restarting the
+containers. A failed start leaves protection in place. Remove the service
+through its catalogue lifecycle before dropping the declaration or changing
+its port set. See the [firewalld rich rule documentation](https://firewalld.org/documentation/man-pages/firewalld.richlanguage.html)
+and [Podman network reload documentation](https://docs.podman.io/en/stable/markdown/podman-network-reload.1.html).
 Do not make concurrent external firewall changes during policy transitions.
 Subsequent external Direct/backend/offload changes invalidate this prerequisite;
 periodic reconciliation cannot make an unsafe external reload atomic.

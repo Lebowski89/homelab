@@ -537,6 +537,21 @@
     # PREPARE
     ################################
 
+    - name: Podman services | Protect host listeners before writing the startup unit
+      when:
+        - podman_services_service.container.host_listeners | default(false)
+        - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+      ansible.builtin.include_role:
+        name: service_firewall
+        tasks_from: host_listeners
+        apply:
+          tags: [deploy, update, recreate, bootstrap]
+      vars:
+        service_firewall_host_listener_action: apply
+        service_firewall_host_listener_unit: "{{ podman_services_service.unit_name }}"
+        service_firewall_host_listener_plan: "{{ podman_services_common_context.firewall_plan.host_listeners }}"
+      tags: [deploy, update, recreate, bootstrap]
+
     - name: Podman services | Write Quadlet files
       ansible.builtin.include_tasks:
         file: sub_tasks/quadlets.yml
@@ -675,6 +690,20 @@
             service_firewall_adapter_plan: "{{ podman_services_common_context.firewall_plan }}"
             service_firewall_lifecycle_phase: "{{ 'remove' if podman_services_common_action == 'remove' else 'finish' }}"
           tags: [deploy, update, recreate, bootstrap, remove]
+
+        - name: Podman services | Withdraw host listener protection after removal
+          when:
+            - podman_services_service.container.host_listeners | default(false)
+            - podman_services_common_action == 'remove'
+          ansible.builtin.include_role:
+            name: service_firewall
+            tasks_from: host_listeners
+            apply:
+              tags: [remove]
+          vars:
+            service_firewall_host_listener_action: remove
+            service_firewall_host_listener_unit: "{{ podman_services_service.unit_name }}"
+          tags: [remove]
       rescue:
         - name: Podman services | Save the original operation failure
           tags: [always]
@@ -688,7 +717,9 @@
         - name: Podman services | Stop only the selected replacement after a failed start
           tags: [always]
           when:
-            - (podman_services_common_context.firewall_plan | default({})).managed | default(false)
+            - >-
+              ((podman_services_common_context.firewall_plan | default({})).managed | default(false))
+              or (podman_services_service.container.host_listeners | default(false))
             - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
           become: true
           become_user: "{{ podman_services_execution.host_user | default('root') }}"

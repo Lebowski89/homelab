@@ -45,7 +45,7 @@ imagemaid:
         Server'
       target: /plex
       read_only: false
-      selinux: shared
+      selinux: preserve
   deploy:
     type: container
     hosts: '{{ services_plex_host }}'

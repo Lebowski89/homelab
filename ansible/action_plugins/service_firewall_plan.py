@@ -18,6 +18,7 @@ def load(path, name):
 
 
 DECL = load("roles/service_firewall/files/declarations.py", "firewall_declarations")
+HOST_LISTENERS = load("roles/service_firewall/files/host_listeners.py", "firewall_host_listeners")
 COMMON = load("roles/service_common/filter_plugins/service_common.py", "firewall_common")
 MGT = load("action_plugins/mgt_firewall_plan.py", "lifecycle_legacy_mgt")
 WORKERS = load("action_plugins/worker_backend_firewall_plan.py", "lifecycle_legacy_workers")
@@ -47,6 +48,23 @@ class ActionModule(ActionBase):
                 for port in (values.values() if isinstance(values, dict) else values)
                 if isinstance(port, dict) and isinstance(port.get("callers", []), list)
             )
+            if "host_listeners" in entry["config"]:
+                cfg = entry["config"]
+                listeners = HOST_LISTENERS.normalize(cfg)
+                if declared_caller or cfg.get("postgres", {}).get("enable", False) or cfg.get("traefik", {}).get("enable", False):
+                    raise ValueError("host listeners cannot use container publication or caller identity contracts")
+                return dict(
+                    result,
+                    changed=False,
+                    ansible_facts={
+                        "service_firewall_lifecycle_plan": {
+                            "managed": False,
+                            "legacy_publications": False,
+                            "host_listeners": listeners,
+                            "metadata": COMMON.service_common_requirements_metadata(cfg, cfg.get("name", selected)),
+                        }
+                    },
+                )
             if entry["runtime"] == "native" and (ports or declared_caller):
                 raise ValueError("Protected native endpoints and callers require a verified host-listener/identity firewall adapter")
             if self._task.args["action"] == "drift" or (
@@ -118,6 +136,7 @@ class ActionModule(ActionBase):
                         # identity. Referencing it still fails declaration checks.
                         continue
             catalog_keys = set(catalog)
+            controller = variables["services_controller_host"]
             bootstrap = []
             for role in ["netbox", "infisical"]:
                 defaults = self._loader.load_from_file(str(ROOT / f"roles/{role}/defaults/main.yml"), trusted_as_template=True)
@@ -127,9 +146,9 @@ class ActionModule(ActionBase):
                 }
 
                 def template_default(value, scope, defaults=defaults):
-                    return self._templar.copy_with_new_env(available_variables={**defaults, **variables}).template(
-                        value, fail_on_undefined=True
-                    )
+                    # Bootstrap services are installed on the controller even when a worker plans its own service.
+                    scope = {**defaults, **variables, "inventory_hostname": controller}
+                    return self._templar.copy_with_new_env(available_variables=scope).template(value, fail_on_undefined=True)
 
                 bootstrap.extend(MGT.bootstrap_metadata(role, defaults, template_default, variables["groups"]))
                 for definition in defaults[f"{role}_podman_services"]:
@@ -156,7 +175,6 @@ class ActionModule(ActionBase):
                 "_health_required": bool(entry["config"].get("healthcheck"))
                 and not entry["config"].get("healthcheck", {}).get("disable", False),
             }
-            controller = variables["services_controller_host"]
             workers = [variables["services_storage_host"], variables["services_plex_host"]]
             protected = MGT.build_plan(
                 {key: catalog[key] for key in catalog_keys}, controller, lambda value, defaults: value, bootstrap, variables["groups"]

@@ -543,16 +543,14 @@ locals {
     }
 
     plex = {
-      description = "Plex / Docker Swarm worker, HAProxy endpoint, Technitium DNS secondary"
+      description = "Plex Podman media host, HAProxy endpoint, Technitium DNS secondary"
       role_key    = "server"
       tags = [
         "skynet",
-        "docker",
-        "docker_install",
+        "podman",
+        "podman_install",
         "haproxy",
         "node_exporter",
-        "swarm",
-        "swarm_worker",
         "dns",
         "technitium",
         "keepalived",

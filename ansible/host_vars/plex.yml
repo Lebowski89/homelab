@@ -1,5 +1,8 @@
 ---
 
+native_services_keepalived_manage_firewalld: true
+keepalived_check_script_path: /usr/local/bin/check-technitium-dns.sh
+
 docker_manage_user: true
 docker_user: "plex"
 

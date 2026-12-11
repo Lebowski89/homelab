@@ -44,6 +44,7 @@ _PODMAN_SERVICE_FIELDS = frozenset(
         "devices",
         "env_file",
         "healthcheck",
+        "host_listeners",
         "hostname",
         "image",
         "log_driver",
@@ -1427,6 +1428,16 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
             raise AnsibleFilterError(f"{name}.network_mode pasta requires rootless execution")
         if container["network_mode"] == "host" and cfg.get("ports"):
             raise AnsibleFilterError(f"{name}.host networking cannot publish ports")
+
+    if "host_listeners" in cfg:
+        if (
+            container.get("network_mode") != "host"
+            or deploy["execution"]["mode"] != "rootful"
+            or not isinstance(cfg["host_listeners"], Mapping)
+            or not cfg["host_listeners"]
+        ):
+            raise AnsibleFilterError(f"{name}.host_listeners requires a nonempty mapping on rootful host networking")
+        container["host_listeners"] = True
 
     if "shm_size" in cfg:
         container["shm_size"] = _shm_size(cfg["shm_size"], name=f"{name}.shm_size")

@@ -783,6 +783,8 @@ def service_common_requirements_metadata(service: Any, name: str) -> dict[str, A
         ]
     if "runtime" not in result and service.get("deploy", {}).get("execution"):
         result["runtime"] = "podman"
+    if "host_listeners" in service:
+        result["host_listeners"] = service["host_listeners"]
     result["name"] = service.get("name", name)
     result["operational_requirements"] = service_common_requirements_normalize(service.get("operational_requirements", {}))
     for section, keys in {
