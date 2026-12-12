@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/12 |
+| Readme update        | 2026/12/13 |
 
 
 
@@ -420,7 +420,16 @@ The validation entry already compared the installed checksum with the receipt. |
 | Node_Exporter ¦ Install node_exporter binary | ansible.builtin.copy | True |
 | Node_Exporter ¦ Install node_exporter systemd unit | ansible.builtin.template | False |
 | Native services ¦ Record adopted node_exporter configuration | ansible.builtin.include_tasks | True |
+| Node Exporter ¦ Maintain the Fedora LAN scrape allowance | ansible.builtin.include_tasks | True |
 | Node_Exporter ¦ Enable and start node_exporter | ansible.builtin.systemd | True |
+
+#### File: tasks/node_exporter_firewall.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Node Exporter ¦ Validate the Prometheus source and native scrape port | ansible.builtin.assert | False |
+| Node Exporter ¦ Find the LAN interface firewalld zone | ansible.builtin.command | False |
+| Node Exporter ¦ Permit scrapes only from the configured controller | ansible.posix.firewalld | False |
 
 #### File: tasks/ownership.yml
 
