@@ -60,6 +60,7 @@ skynet limit <host> run system packages
 skynet limit <host> run system updates
 skynet limit <host> run system sysctl
 skynet limit <host> run system limits
+skynet limit plex run system plex-media
 ```
 
 The default action is `deploy`. Only actions listed by the wrapper are supported.

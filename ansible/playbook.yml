@@ -67,6 +67,7 @@
         - system_nic
         - system_logging
         - system_storage
+        - system_plex_media
 
     - name: Include shared system role
       # Preserve full-run Ubuntu scope; other platforms explicitly opt in.
@@ -74,6 +75,16 @@
       ansible.builtin.include_role:
         name: system
       tags: *system_tags
+
+    - name: Configure the selected Fedora Plex host's verified library export
+      when:
+        - inventory_hostname == (services_plex_host | default('plex'))
+        - plex_media_nfs_export is defined
+      ansible.builtin.include_tasks:
+        file: tasks/plex_media.yml
+        apply:
+          tags: [system, system_plex_media]
+      tags: [system, system_plex_media]
 
 ################################
 # BOOTSTRAP

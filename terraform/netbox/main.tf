@@ -105,6 +105,15 @@ resource "netbox_prefix" "this" {
   site_id       = netbox_site.this[try(each.value.site_key, "homelab")].id
 }
 
+resource "netbox_platform" "this" {
+  for_each = {
+    "fedora-server-45" = "Fedora Server 45"
+  }
+
+  name = each.value
+  slug = each.key
+}
+
 resource "netbox_device" "hosts" {
   for_each = local.hosts
 
@@ -116,6 +125,7 @@ resource "netbox_device" "hosts" {
   description    = try(each.value.description, null)
   tags           = [for tag_key in try(each.value.tags, []) : try(local.netbox_tags[tag_key].name, tag_key)]
   custom_fields  = try(each.value.custom_fields, null)
+  platform_id    = can(each.value.platform_key) ? netbox_platform.this[each.value.platform_key].id : null
 
   # Ensures NetBox device-type component templates, tags, and custom fields
   # exist before devices are instantiated from those device types.

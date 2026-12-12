@@ -327,6 +327,7 @@ class ActionModule(ActionBase):
                         }
                     },
                     "fixture_dns_peers": {"hosts": {"selected": {}, "other": {}}},
+                    "fixture_prometheus_hosts": {"hosts": {"other": {}}},
                     **{
                         ("tags_podman" if entry == "alloy" else "tags_" + ENTRIES.get(entry, entry)): {
                             "hosts": dict.fromkeys(
@@ -474,7 +475,16 @@ class ActionModule(ActionBase):
 
 @pytest.mark.parametrize("entry", list(ENTRIES))
 def test_selected_service_preserves_target_overrides_and_handler_isolation(native_run, entry):
-    result, calls = native_run([entry])
+    overrides = (
+        {
+            "native_services_node_exporter_manage_firewalld": True,
+            "services_controller_inventory_group": "fixture_prometheus_hosts",
+            "prometheus_node_exporter_port": 19100,
+        }
+        if entry == "node_exporter"
+        else None
+    )
+    result, calls = native_run([entry], overrides=overrides)
     assert result.returncode == 0, result.stdout + result.stderr
     assert {call["host"] for call in calls} == {"selected"}
     # An ownership write may claim only configurations whose copy/template
@@ -507,6 +517,16 @@ def test_selected_service_preserves_target_overrides_and_handler_isolation(nativ
         assert user["groups"] == ["systemd-journal"]
         assert not any(call["module"] == "group" for call in calls)
     elif entry == "node_exporter":
+        rules = [call["options"] for call in calls if call["module"] == "firewalld"]
+        assert rules == [
+            {
+                "zone": "public",
+                "rich_rule": 'rule family="ipv4" source address="192.0.2.11/32" port port="19100" protocol="tcp" accept',
+                "permanent": True,
+                "immediate": True,
+                "state": "enabled",
+            }
+        ]
         download = next(call["options"] for call in calls if call["module"] == "get_url")
         assert download["checksum"].endswith("/v9.9.9/sha256sums.txt")
         assert "User=fixture-node" in templates[0]["content"]

@@ -5,6 +5,10 @@ Fedora Server on the replacement Ryzen 5600 and Arc B570 host as well.
 The consolidated [Rocky VM9100 cutover](rocky-storage-cutover.md) and the
 independent PostgreSQL nodes keep their existing platform decisions.
 
+This runbook records the Ubuntu-to-Fedora cutover. For repeatable Fedora
+provisioning, ordinary maintenance and backup recovery, use the
+[Fedora media server guide](fedora-media-server.md).
+
 ## Before the installation window
 
 The N100 is still running Ubuntu on the 512 GB SSD with serial

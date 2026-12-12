@@ -1,0 +1,32 @@
+---
+
+- name: Node Exporter | Validate the Prometheus source and native scrape port
+  vars:
+    native_services_node_exporter_prometheus_host: "{{ groups[services_controller_inventory_group] | first }}"
+  ansible.builtin.assert:
+    that:
+      - groups[services_controller_inventory_group] | default([]) | length == 1
+      - hostvars[native_services_node_exporter_prometheus_host].local_ip is match('^(?:[0-9]{1,3}[.]){3}[0-9]{1,3}$')
+      - node_exporter_listen_address.split(':') | last | int == prometheus_node_exporter_port | int
+      - ansible_facts.default_ipv4.interface is defined
+    fail_msg: The scoped scrape allowance requires the controller's IPv4 address, LAN interface and configured Prometheus port.
+
+- name: Node Exporter | Find the LAN interface firewalld zone
+  ansible.builtin.command:
+    argv:
+      - firewall-cmd
+      - "--get-zone-of-interface={{ ansible_facts.default_ipv4.interface }}"
+  register: native_services_node_exporter_zone
+  changed_when: false
+
+- name: Node Exporter | Permit scrapes only from the configured controller
+  vars:
+    native_services_node_exporter_prometheus_host: "{{ groups[services_controller_inventory_group] | first }}"
+  ansible.posix.firewalld:
+    zone: "{{ native_services_node_exporter_zone.stdout }}"
+    rich_rule: >-
+      rule family="ipv4" source address="{{ hostvars[native_services_node_exporter_prometheus_host].local_ip }}/32"
+      port port="{{ prometheus_node_exporter_port }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    state: enabled

@@ -364,6 +364,7 @@ role_tag() {
     system:swap)                   echo "system_swap" ;;
     system:resolved)               echo "system_resolved" ;;
     system:nic)                    echo "system_nic" ;;
+    system:plex-media)             echo "system_plex_media" ;;
     system:cleanup)                echo "system_cleanup" ;;
 
     # Preserve the established resolver entry points without a second role.
@@ -628,6 +629,7 @@ Role/action targets:
     resolved  -> system_resolved
     cleanup   -> system_cleanup
     nic       -> system_nic
+    plex-media -> system_plex_media
 
   resolved (compatibility alias for system resolved):
     deploy -> system_resolved

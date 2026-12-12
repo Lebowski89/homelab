@@ -74,6 +74,12 @@
     native_services_adopted_files:
       - "/etc/systemd/system/node_exporter.service"
 
+- name: Node Exporter | Maintain the Fedora LAN scrape allowance
+  when:
+    - native_services_node_exporter_manage_firewalld | default(false)
+    - not ansible_check_mode
+  ansible.builtin.include_tasks: node_exporter_firewall.yml
+
 - name: Node_Exporter | Enable and start node_exporter
   when: not ansible_check_mode
   ansible.builtin.systemd:
