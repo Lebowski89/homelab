@@ -12,7 +12,7 @@ sportarr:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: sportarr/sportarr:4.1.11.1121
+  image: sportarr/sportarr:4.1.13.1123
   ################################
   # ENVIRONMENT/SECRETS
   ################################
