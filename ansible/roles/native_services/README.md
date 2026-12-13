@@ -428,8 +428,10 @@ The validation entry already compared the installed checksum with the receipt. |
 | Name | Module | Has Conditions |
 | ---- | ------ | -------------- |
 | Node Exporter ¦ Validate the Prometheus source and native scrape port | ansible.builtin.assert | False |
-| Node Exporter ¦ Find the LAN interface firewalld zone | ansible.builtin.command | False |
-| Node Exporter ¦ Permit scrapes only from the configured controller | ansible.posix.firewalld | False |
+| Node Exporter ¦ Preview the scoped scrape allowance | ansible.builtin.debug | True |
+| Node Exporter ¦ Find the LAN interface firewalld zone | ansible.builtin.command | True |
+| Node Exporter ¦ Find the default firewalld zone for an unbound interface | ansible.builtin.command | True |
+| Node Exporter ¦ Permit scrapes only from the configured controller | ansible.posix.firewalld | True |
 
 #### File: tasks/ownership.yml
 
