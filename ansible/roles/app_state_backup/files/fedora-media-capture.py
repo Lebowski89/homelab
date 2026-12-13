@@ -61,9 +61,14 @@ def lvs(name):
     return report["report"][0]["lv"][0]
 
 
-def owned_snapshot():
-    snapshot = lvs("fedora/" + SNAPSHOT.name)
-    if snapshot["origin"] != "root" or OWNER_TAG not in snapshot["lv_tags"].split(",") or not snapshot["lv_attr"].startswith("s"):
+def owned_snapshot(snapshot):
+    if (
+        snapshot["vg_name"] != "fedora"
+        or snapshot["lv_name"] != SNAPSHOT.name
+        or snapshot["origin"] != "root"
+        or OWNER_TAG not in snapshot["lv_tags"].split(",")
+        or not snapshot["lv_attr"].startswith("s")
+    ):
         raise RuntimeError("Refusing to use or remove an unowned snapshot")
     return snapshot
 
@@ -80,13 +85,13 @@ def begin_snapshot(root):
     if SNAPSHOT.exists():
         raise RuntimeError("Previous backup snapshot requires guarded cleanup")
     command("lvcreate", "--snapshot", "--size", "16G", "--name", SNAPSHOT.name, "--addtag", OWNER_TAG, str(ORIGIN))
-    owned_snapshot()
+    owned_snapshot(lvs("fedora/" + SNAPSHOT.name))
     root.mkdir()
     command("mount", "-t", "xfs", "-o", "ro,nouuid,nodev,nosuid,noexec", str(SNAPSHOT), str(root))
 
 
 def verify(workspace):
-    snapshot = owned_snapshot()
+    snapshot = owned_snapshot(lvs("fedora/" + SNAPSHOT.name))
     if snapshot["lv_attr"][4] != "a" or float(snapshot["data_percent"]) >= 90:
         raise RuntimeError("Backup snapshot is inactive or its copy-on-write reserve is exhausted")
     source = command("findmnt", "-n", "-o", "SOURCE", "--mountpoint", str(workspace / "root"))
@@ -96,16 +101,26 @@ def verify(workspace):
 
 def cleanup(workspace):
     root = workspace / "root"
+    # Look up the LV in metadata even when systemd removed the workspace or
+    # the LV is inactive and has no device node.
+    report = json.loads(command("lvs", "--reportformat", "json", "-o", "vg_name,lv_name,origin,lv_attr,lv_tags", "fedora"))
+    snapshots = [lv for lv in report["report"][0]["lv"] if lv["lv_name"] == SNAPSHOT.name]
+    if not snapshots:
+        if root.is_mount():
+            raise RuntimeError("Refusing to unmount a filesystem without the owned snapshot")
+        return
+    if len(snapshots) != 1:
+        raise RuntimeError("Snapshot lookup did not identify a unique LV")
+    snapshot = owned_snapshot(snapshots[0])
     if root.is_mount():
         verify_mount = command("findmnt", "-n", "-o", "SOURCE", "--mountpoint", str(root))
         if Path(verify_mount).resolve() != SNAPSHOT.resolve():
             raise RuntimeError("Refusing to unmount an unrelated filesystem")
         command("umount", str(root))
-    # Query the metadata even if the device node is missing or the LV is inactive.
-    volumes = json.loads(command("lvs", "--reportformat", "json", "-o", "lv_name", "fedora"))
-    if any(lv["lv_name"] == SNAPSHOT.name for lv in volumes["report"][0]["lv"]):
-        owned_snapshot()
-        command("lvremove", "--yes", str(SNAPSHOT))
+        snapshot = owned_snapshot(lvs("fedora/" + SNAPSHOT.name))
+    if snapshot["lv_attr"][5:6] != "-":
+        raise RuntimeError("Refusing to remove a backup snapshot whose closed state could not be verified")
+    command("lvremove", "--yes", "fedora/" + SNAPSHOT.name)
 
 
 def recovery_metadata(path):

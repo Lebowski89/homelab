@@ -19,8 +19,10 @@ CONFIG = Path("/etc/app-state-backup")
 STATE = Path("/var/lib/app-state-backup")
 CAPTURE = Path("/run/app-state-backup/capture")
 VERIFIED = "app-state-verified"
+CANDIDATE = "app-state-candidate"
 SNAPSHOT_ID = re.compile(r"[a-f0-9]{64}")
 MAX_AGE = 36 * 3600
+ABANDONED_AGE = 7 * 86400
 METRICS = (
     "last_attempt",
     "last_success",
@@ -126,15 +128,21 @@ def exact_snapshot(repository, stream, tag):
 
 
 def publish(config, state):
+    adapter = config["capture"]
+    state["capture_failed"] = 1
+    if CAPTURE.exists() or CAPTURE.is_symlink():
+        raise RuntimeError("Capture workspace already exists")
+    # systemd can discard the workspace after an interruption while an LVM
+    # snapshot remains. Reconcile the adapter's owned state under the same
+    # writer lock, even if the remote repository is currently unavailable.
+    execute(adapter, "cleanup", str(CAPTURE), timeout=180)
+    state["capture_failed"] = 0
     state["upload_failed"] = 1
     restic("primary", "cat", "config")
     state["upload_failed"] = 0
     state["capture_failed"] = 1
-    adapter = config["capture"]
     run = "run-" + uuid.uuid4().hex
     started = int(time.time())
-    if CAPTURE.exists():
-        raise RuntimeError("Capture workspace already exists")
     CAPTURE.mkdir(parents=True, mode=0o700)
     try:
         try:
@@ -172,7 +180,7 @@ def publish(config, state):
             "--host",
             config["stream"],
             "--tag",
-            f"app-state-candidate,{run}",
+            f"{CANDIDATE},{run}",
             "--time",
             stamp,
             "--files-from-verbatim",
@@ -192,7 +200,7 @@ def publish(config, state):
         shutil.rmtree(CAPTURE)
     if receipt("primary", {"id": candidate}) != capture_receipt:
         raise RuntimeError("Candidate snapshot did not contain the completed capture receipt")
-    restic("primary", "tag", "--add", VERIFIED, "--remove", "app-state-candidate", candidate)
+    restic("primary", "tag", "--add", VERIFIED, "--remove", CANDIDATE, candidate)
     published = exact_snapshot("primary", config["stream"], run)
     state["upload_failed"] = 0
     logging.info("Published recovery point %s", published["id"])
@@ -254,6 +262,9 @@ def secondary_free_bytes(host):
 
 def maintain(config):
     stream = config["stream"]
+    restic("primary", "check", "--read-data-subset", "5%")
+    collect_abandoned_candidates(stream)
+    restic("secondary", "check", "--read-data-subset", "5%")
     source = newest("primary", stream)
     if datetime.datetime.fromtimestamp(captured_at(source)).date() != datetime.date.today():
         raise RuntimeError("Retention requires a verified recovery point captured today")
@@ -264,7 +275,6 @@ def maintain(config):
     used = 0
     retention = config["retention"]
     for repository in ("primary", "secondary"):
-        restic(repository, "check", "--read-data-subset", "5%")
         restic(
             repository,
             "forget",
@@ -286,6 +296,22 @@ def maintain(config):
         if repository == "primary":
             used = int(json.loads(restic(repository, "stats", "--mode", "raw-data", "--json"))["total_size"])
     return captured_at(protected), used
+
+
+def collect_abandoned_candidates(stream):
+    cutoff = time.time() - ABANDONED_AGE
+    abandoned = []
+    for snapshot in snapshots("primary", stream, CANDIDATE):
+        tags = snapshot["tags"]
+        if len(tags) != 2 or CANDIDATE not in tags or not any(re.fullmatch(r"run-[a-f0-9]{32}", tag) for tag in tags):
+            continue
+        if captured_at(snapshot) < cutoff:
+            abandoned.append(snapshot_id(snapshot["id"]))
+    if abandoned:
+        # Promotion writes a new ID. An explicit candidate ID cannot select the
+        # promoted point even if the source completes promotion concurrently.
+        restic("primary", "forget", *abandoned)
+        logging.info("Removed %d abandoned candidate snapshots", len(abandoned))
 
 
 def restore(config, full):

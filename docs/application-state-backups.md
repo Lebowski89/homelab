@@ -142,18 +142,25 @@ space. The copy job reads secondary free space via SFTP. Include it in ongoing
 capacity checks. Review retention after measuring seed size, typical
 incremental growth and maintenance space. Retention keeps 14 daily, 8 weekly
 and 12 monthly verified snapshots. Weekly pruning is destination-only and
-requires a protected copy of the current primary point.
+requires a protected copy of the current primary point captured that day.
+The weekly job checks each repository's structure and reads a random 5% of
+its data packs before pruning verified history. It checks both structures again
+after pruning. A successful primary check also permits cleanup of exact
+unverified candidate IDs for this stream that are over seven days old.
+Verified points, extra tags and more recent candidates are excluded. Any
+unreferenced packs are reclaimed at the next successful prune.
 
 ## Fedora capture and isolated restore
 
 The N100 uses an XFS root filesystem on a conventional 64 GiB LVM volume.
 The capture requires the verified origin, at least 24 GiB of VG reserve and a
 16 GiB temporary copy-on-write LV. It checks capacity and snapshot ownership
-and verifies the LV before publishing. It only removes the exact labelled
-backup snapshot. If interrupted, verify that the source unit is inactive and
-use the same capture helper's guarded cleanup command for the existing
-workspace before retrying. Never remove a similarly named LV manually
-without proving its origin and role-owned tag.
+and verifies the LV before publishing. If systemd removed the workspace
+after an interruption, the next source invocation checks LVM metadata
+before contacting the repository. Under the writer lock, it removes only
+the exact tagged snapshot of the expected origin after verifying the device
+is closed. If it cannot verify ownership or an old workspace still exists,
+inspect the source unit and the affected mount before retrying.
 
 The point-in-time XFS view captures Plex Preferences and metadata, the
 local scheduled Plex backups, Kometa, ImageMaid, the full Technitium
@@ -168,7 +175,7 @@ trust inventory, including any additional paths outside that directory.
 The two Plex primary databases are copied online via the running image's
 bundled SQLite binary as `abc`. The runner validates each copy and records
 its capture time and checksum. It excludes exactly the substituted live
-databases and their WAL/SHM sidecars, while including the original image
+databases and their WAL, SHM and rollback journal sidecars, while including the original image
 references and all other persistent Plex metadata. The XFS snapshot and the
 two database captures have separate timestamps. This is not a coordinated
 stopped application-state capture. Retain the verified stopped archives
