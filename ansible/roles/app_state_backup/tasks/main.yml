@@ -1,0 +1,182 @@
+---
+- name: Validate app-state backup placement and configuration
+  ansible.builtin.assert:
+    that:
+      - app_state_backup_side in ['source', 'destination']
+      - app_state_backup_stream is match('^[a-z][a-z0-9_-]+$')
+      - app_state_backup_profile == 'fedora-media' or app_state_backup_profile == ''
+      - app_state_backup_schedule_enabled is boolean
+      - app_state_backup_private_dir is match('^/[^\r\n]+$')
+      - app_state_backup_side != 'destination' or app_state_backup_capacity_path is match('^/[^\r\n]+$')
+      - app_state_backup_secondary_sftp_host is match('^[a-zA-Z0-9_-]*$')
+      - app_state_backup_retention.daily is integer and app_state_backup_retention.daily > 0
+      - app_state_backup_retention.weekly is integer and app_state_backup_retention.weekly > 0
+      - app_state_backup_retention.monthly is integer and app_state_backup_retention.monthly > 0
+      - app_state_backup_profile == 'fedora-media' or app_state_backup_side != 'source' or app_state_backup_capture is defined
+      - app_state_backup_profile == 'fedora-media' or app_state_backup_side != 'destination' or app_state_backup_restore_validator is defined
+    fail_msg: Declare a source or destination, capture or validator, stream and private credential bundle.
+
+- name: Record applicable backup operations
+  ansible.builtin.set_fact:
+    app_state_backup_operations: "{{ ['publish'] if app_state_backup_side == 'source' else ['mirror', 'maintain', 'restore', 'restore-full'] }}"
+    app_state_backup_config_files: >-
+      {{ ['primary', 'primary.password', 'ssh_config', 'known_hosts']
+         + (['secondary', 'secondary.password'] if app_state_backup_side == 'destination' else [])
+         + app_state_backup_transport_keys }}
+
+- name: Validate backup credential file names
+  ansible.builtin.assert:
+    that:
+      - app_state_backup_transport_keys | length > 0
+      - app_state_backup_transport_keys | select('match', '^ssh-[a-z0-9_-]+$') | list == app_state_backup_transport_keys
+    fail_msg: Provide one or more dedicated transport keys using filenames starting with ssh-.
+
+- name: Validate offline credential bundle before installing backup jobs
+  when: not ansible_check_mode
+  no_log: true
+  diff: false
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.file', app_state_backup_private_dir ~ '/' ~ app_state_backup_file, rstrip=False) | length > 0
+  loop: "{{ app_state_backup_config_files }}"
+  loop_control:
+    loop_var: app_state_backup_file
+
+- name: Validate repository endpoints without disclosing credentials
+  when: not ansible_check_mode
+  no_log: true
+  diff: false
+  vars:
+    app_state_backup_primary_repo: "{{ lookup('ansible.builtin.file', app_state_backup_private_dir ~ '/primary') }}"
+  ansible.builtin.assert:
+    that:
+      - >-
+        app_state_backup_primary_repo is match('^sftp:[a-zA-Z0-9_-]+:/repo$')
+        if app_state_backup_side == 'source'
+        else app_state_backup_primary_repo is match('^/[^\r\n]+$')
+      - >-
+        app_state_backup_side != 'destination' or
+        lookup('ansible.builtin.file', app_state_backup_private_dir ~ '/secondary')
+          == 'sftp:' ~ app_state_backup_secondary_sftp_host ~ ':/repo'
+
+- name: Install supported Restic package
+  ansible.builtin.package:
+    name: restic
+    state: present
+
+- name: Verify Restic supports scripted repository operations
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/restic
+      - version
+  register: app_state_backup_version
+  changed_when: false
+  failed_when: >-
+    app_state_backup_version.rc != 0
+    or (app_state_backup_version.stdout.split()[1] is version('0.17.1', '<'))
+
+- name: Create private backup directories
+  ansible.builtin.file:
+    path: "{{ app_state_backup_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - /etc/app-state-backup
+    - /var/lib/app-state-backup
+  loop_control:
+    loop_var: app_state_backup_dir
+
+- name: Install backup controller
+  ansible.builtin.copy:
+    src: app-state-backup.py
+    dest: /usr/local/sbin/app-state-backup
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install Fedora capture and restore tools
+  when: app_state_backup_profile == 'fedora-media'
+  ansible.builtin.copy:
+    src: "{{ 'fedora-media-capture.py' if app_state_backup_side == 'source' else 'fedora-media-validate.py' }}"
+    dest: "{{ '/usr/local/sbin/fedora-media-capture' if app_state_backup_side == 'source' else '/usr/local/sbin/fedora-media-validate' }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install credential and transport files from the offline backup bundle
+  when: not ansible_check_mode
+  no_log: true
+  diff: false
+  ansible.builtin.copy:
+    src: "{{ app_state_backup_private_dir }}/{{ app_state_backup_file }}"
+    dest: "/etc/app-state-backup/{{ app_state_backup_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ app_state_backup_config_files }}"
+  loop_control:
+    loop_var: app_state_backup_file
+
+- name: Write non-secret backup job configuration
+  when: not ansible_check_mode
+  ansible.builtin.copy:
+    content: |
+      {{ {
+        'stream': app_state_backup_stream,
+        'capture': app_state_backup_capture | default('/usr/local/sbin/fedora-media-capture'),
+        'restore_validator': app_state_backup_restore_validator | default('/usr/local/sbin/fedora-media-validate'),
+        'restore_sample': app_state_backup_restore_sample,
+        'restore_omit_selinux_label': (ansible_facts.selinux.status | default('disabled')) != 'enabled',
+        'metrics_dir': app_state_backup_metrics_dir,
+        'capacity_path': app_state_backup_capacity_path,
+        'secondary_sftp_host': app_state_backup_secondary_sftp_host,
+        'retention': app_state_backup_retention
+      } | to_nice_json }}
+    dest: /etc/app-state-backup/config.json
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Install backup service units
+  ansible.builtin.template:
+    src: app-state-backup.service.j2
+    dest: "/etc/systemd/system/app-state-backup-{{ app_state_backup_operation }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ app_state_backup_operations }}"
+  loop_control:
+    loop_var: app_state_backup_operation
+  register: app_state_backup_services
+
+- name: Install backup timer units
+  ansible.builtin.template:
+    src: app-state-backup.timer.j2
+    dest: "/etc/systemd/system/app-state-backup-{{ app_state_backup_operation }}.timer"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ app_state_backup_operations | reject('equalto', 'restore-full') | list }}"
+  loop_control:
+    loop_var: app_state_backup_operation
+  register: app_state_backup_timers
+
+- name: Reload systemd for changed backup units
+  when:
+    - not ansible_check_mode
+    - app_state_backup_services.changed or app_state_backup_timers.changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Apply the explicit backup scheduling choice
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    name: "app-state-backup-{{ app_state_backup_operation }}.timer"
+    enabled: "{{ app_state_backup_schedule_enabled }}"
+    state: "{{ 'started' if app_state_backup_schedule_enabled else 'stopped' }}"
+  loop: "{{ app_state_backup_operations | reject('equalto', 'restore-full') | list }}"
+  loop_control:
+    loop_var: app_state_backup_operation

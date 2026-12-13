@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Schedule application state backup {{ app_state_backup_operation }}
+
+[Timer]
+OnCalendar={{ app_state_backup_schedules[app_state_backup_operation] }}
+Persistent=true
+RandomizedDelaySec=10m
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target

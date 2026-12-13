@@ -59,3 +59,61 @@ groups:
           summary: "Prometheus WAL is growing without successful truncation on {{ '{{' }} $labels.instance {{ '}}' }}"
           description: "The WAL exceeds 768 MiB and grew by over 256 MiB in 8 hours without a successful truncation. Inspect checkpoint and segment progress and available filesystem space."
           priority: "6"
+
+{% for backup_stream in app_state_backup_alert_streams | default([]) %}
+      - alert: ApplicationStateDatabaseBackupInvalid
+        expr: app_state_backup_database_validation_failed{stream={{ backup_stream | to_json }},operation="publish"} == 1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Application database capture or validation failed for {{ backup_stream }}"
+          description: "Review the capture unit before attempting another backup. Use an existing verified point for recovery."
+
+      - alert: ApplicationStateBackupFailed
+        expr: app_state_backup_last_run_success{stream={{ backup_stream | to_json }}} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Application state backup operation failed for {{ backup_stream }}"
+          description: "Inspect the backup unit for the operation in the alert labels. The previous verified recovery point remains eligible for recovery."
+
+      - alert: ApplicationStateBackupStale
+        expr: |
+          (time() - app_state_backup_last_capture_success{stream={{ backup_stream | to_json }},operation="publish"} > 36 * 3600)
+          or (time() - app_state_backup_recovery_point{stream={{ backup_stream | to_json }},operation=~"publish|mirror"} > 36 * 3600)
+          or absent(app_state_backup_recovery_point{stream={{ backup_stream | to_json }},operation="publish"})
+          or absent(app_state_backup_recovery_point{stream={{ backup_stream | to_json }},operation="mirror"})
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Application state capture or protected recovery point is stale for {{ backup_stream }}"
+          description: "Confirm the source and independent destination are available and their backup jobs are running."
+
+      - alert: ApplicationStateBackupVerificationStale
+        expr: |
+          (time() - app_state_backup_last_success{stream={{ backup_stream | to_json }},operation="maintain"} > 9 * 86400)
+          or (time() - app_state_backup_last_success{stream={{ backup_stream | to_json }},operation="restore"} > 35 * 86400)
+          or absent(app_state_backup_last_success{stream={{ backup_stream | to_json }},operation="maintain"})
+          or absent(app_state_backup_last_success{stream={{ backup_stream | to_json }},operation="restore"})
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Application state backup verification is overdue for {{ backup_stream }}"
+          description: "Check the destination's repository integrity and sampled restore jobs."
+
+      - alert: ApplicationStateBackupCapacityLow
+        expr: |
+          app_state_backup_available_bytes{stream={{ backup_stream | to_json }},operation="mirror"} < 25 * 1024 * 1024 * 1024
+          or app_state_backup_secondary_available_bytes{stream={{ backup_stream | to_json }},operation="mirror"} < 25 * 1024 * 1024 * 1024
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup storage has less than 25 GiB free for {{ backup_stream }}"
+          description: "Review measured repository growth and scratch space before the next backup or restore."
+
+{% endfor %}

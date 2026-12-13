@@ -1,0 +1,7 @@
+---
+- name: Manage explicitly selected Restic application-state backup hosts
+  hosts: "{{ app_state_backup_hosts | default('app_state_backup_hosts') }}"
+  become: true
+  gather_facts: true
+  roles:
+    - app_state_backup

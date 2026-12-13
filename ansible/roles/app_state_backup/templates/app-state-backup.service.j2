@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Application state backup {{ app_state_backup_operation }}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+RuntimeDirectory=app-state-backup
+CacheDirectory=app-state-backup
+Environment=RESTIC_CACHE_DIR=/var/cache/app-state-backup
+PrivateMounts=yes
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=3h
+ExecStart=/usr/local/sbin/app-state-backup {{ app_state_backup_operation }}
