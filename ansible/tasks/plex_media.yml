@@ -33,7 +33,7 @@
 
 - name: Plex media | Inspect the active native mount
   ansible.builtin.command:
-    argv: [findmnt, -rn, -o, "SOURCE,FSTYPE", --mountpoint, "{{ plex_media_mountpoint }}"]
+    argv: [findmnt, -rn, -o, "SOURCE,FSTYPE,OPTIONS", --mountpoint, "{{ plex_media_mountpoint }}"]
   check_mode: false
   changed_when: false
   failed_when: plex_media_existing_mount.rc not in [0, 1]
@@ -44,8 +44,15 @@
     that:
       - >-
         plex_media_existing_mount.rc == 1
-        or plex_media_existing_mount.stdout in [plex_media_nfs_export ~ ' nfs', plex_media_nfs_export ~ ' nfs4']
-    fail_msg: "Quiesce Plex and separately retire the old library mount before switching exports."
+        or (plex_media_existing_mount.stdout_lines | length == 1
+                and plex_media_live_mount | length == 3
+                and plex_media_live_mount[0] == plex_media_nfs_export
+                and plex_media_live_mount[1] in ['nfs', 'nfs4']
+                and 'ro' in plex_media_live_mount[2].split(',')
+                and 'rw' not in plex_media_live_mount[2].split(','))
+    fail_msg: "The active library mount must be the exact read-only NFS export. Quiesce Plex before correcting the mount."
+  vars:
+    plex_media_live_mount: "{{ plex_media_existing_mount.stdout.split() }}"
 
 - name: Plex media | Install the distribution NFS client
   ansible.builtin.dnf:

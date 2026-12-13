@@ -152,6 +152,10 @@ class ActionModule(ActionBase):
             args = options['argv']
             if args[-1].startswith('--get-zone-of-interface='):
                 result['stdout'] = 'public'
+                if v.get('fixture_firewalld_unbound'):
+                    result.update(rc=2, stdout='', stderr='no zone')
+            elif args[-1] == '--get-default-zone':
+                result['stdout'] = 'FedoraServer'
             elif args[-1].startswith('--query-rich-rule='):
                 key = {'zone':'public','rule':args[-1].split('=', 1)[1],'permanent':'--permanent' in args}
                 result['rc'] = 0 if key in v.get('fixture_vrrp_external_rules', []) else 1
@@ -345,6 +349,15 @@ class ActionModule(ActionBase):
             }
         }
         if containers:
+            if variables.get("fixture_two_swarm_workers"):
+                inventory["all"]["hosts"] = {"worker-two": {"ansible_connection": "local"}}
+                worker_catalog = tmp_path / "group_vars/all/services/alloy.yml"
+                declaration = yaml.safe_load(worker_catalog.read_text())
+                declaration["alloy"]["targets"]["workers"]["deploy"].update(
+                    hosts=["other", "worker-two"],
+                    constraints=["node.platform.os == linux", "node.labels.ansible_host != {{ services_controller_host }}"],
+                )
+                worker_catalog.write_text(yaml.safe_dump(declaration))
             # Exercise real catalogue selection, materialization and dispatch
             # for Alloy's Docker/Podman/native targets. Replace the container
             # preflight and adapters at their I/O boundary; never inspect a
@@ -478,6 +491,7 @@ def test_selected_service_preserves_target_overrides_and_handler_isolation(nativ
     overrides = (
         {
             "native_services_node_exporter_manage_firewalld": True,
+            "fixture_firewalld_unbound": True,
             "services_controller_inventory_group": "fixture_prometheus_hosts",
             "prometheus_node_exporter_port": 19100,
         }
@@ -520,7 +534,7 @@ def test_selected_service_preserves_target_overrides_and_handler_isolation(nativ
         rules = [call["options"] for call in calls if call["module"] == "firewalld"]
         assert rules == [
             {
-                "zone": "public",
+                "zone": "FedoraServer",
                 "rich_rule": 'rule family="ipv4" source address="192.0.2.11/32" port port="19100" protocol="tcp" accept',
                 "permanent": True,
                 "immediate": True,
@@ -591,11 +605,26 @@ def test_alloy_install_requires_the_package_account_before_configuration(native_
     assert not any(call["module"] in ("user", "template", "systemd_service") for call in calls)
 
 
-def test_node_exporter_check_mode_skips_archive_and_service_lifecycle(native_run):
-    result, calls = native_run(["node_exporter"], check=True, action=None)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert any(call["module"] == "template" for call in calls)
-    assert not any(call["module"] in ("get_url", "unarchive", "copy", "systemd") for call in calls)
+@pytest.mark.parametrize("port", [19100, 9100])
+def test_node_exporter_check_mode_skips_archive_and_service_lifecycle(native_run, port):
+    result, calls = native_run(
+        ["node_exporter"],
+        check=True,
+        action=None,
+        overrides={
+            "native_services_node_exporter_manage_firewalld": True,
+            "services_controller_inventory_group": "fixture_prometheus_hosts",
+            "prometheus_node_exporter_port": port,
+        },
+    )
+    if port == 19100:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Would permit TCP 19100" in result.stdout
+        assert any(call["module"] == "template" for call in calls)
+    else:
+        assert result.returncode != 0
+        assert "The scoped scrape allowance requires" in result.stdout
+    assert not any(call["module"] in ("get_url", "unarchive", "copy", "systemd", "command", "firewalld") for call in calls)
 
 
 @pytest.mark.parametrize("rpm", [False, True])
@@ -783,13 +812,13 @@ def test_swarm_dispatch_under_limit_keeps_full_placement_on_manager(native_run):
         run_all=True,
         action="drift",
         limit="selected",
-        overrides={"services_plex_host": "selected"},
+        overrides={"fixture_two_swarm_workers": True},
     )
     assert result.returncode == 0, result.stdout + result.stderr
     adapters = [call for call in calls if call["module"] == "container_adapter"]
     docker = next(call for call in adapters if call["options"]["runtime"] == "docker")
     assert docker["host"] == "selected"  # Manager executes; workers do not.
-    assert docker["options"]["deploy"]["hosts"] == ["other", "selected"]
+    assert docker["options"]["deploy"]["hosts"] == ["other", "worker-two"]
     assert docker["options"]["deploy"]["constraints"] == [
         "node.platform.os == linux",
         "node.labels.ansible_host != selected",

@@ -676,11 +676,12 @@ def test_actual_ansible_guards_planning_and_recovery_are_local_and_do_not_deploy
         (service_dir / "malformed.yml").write_text("malformed: [unterminated\n")
     inventory = {
         "all": {
+            "children": {"tags_swarm_worker": {"hosts": {"storage": {}, "media": {}}}},
             "hosts": {
                 "manager": {"ansible_connection": "local", "local_ip": "192.0.2.48"},
                 "storage": {"ansible_connection": "local", "local_ip": "192.0.2.20"},
                 "media": {"ansible_connection": "local", "local_ip": "192.0.2.59"},
-            }
+            },
         }
     }
     (tmp_path / "inventory.yml").write_text(yaml.safe_dump(inventory))

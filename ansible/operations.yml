@@ -52,7 +52,10 @@
       tags:
         - always
 - name: Manage the temporary worker backend firewall independently of applications
-  hosts: '{{ services_storage_inventory_group }}:{{ services_plex_host }}'
+  hosts: >-
+    {{ services_storage_inventory_group ~ ':' ~ services_plex_host ~
+       ('' if 'worker_backend_firewall_remove' in ansible_run_tags and ansible_limit | default('') == services_plex_host
+        else ':&tags_swarm_worker') }}
   vars_files:
     - group_vars/all/services.yml
   gather_facts: false

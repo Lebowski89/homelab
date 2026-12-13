@@ -315,11 +315,15 @@ def test_real_swarm_single_host_constraints_use_managed_inventory_labels():
         # Explicit predicates use host variables, but never materialize unrelated application inputs.
         if "constraints" in cfg["deploy"]:
             cfg["deploy"]["constraints"] = render_structure(
-                cfg["deploy"]["constraints"], {"services_controller_host": "mgt", "services_plex_host": "plex"}
+                cfg["deploy"]["constraints"],
+                {"services_controller_host": "mgt", "services_plex_host": "plex", "services_storage_host": "unraid"},
             )
         result = deploy_filters.docker_services_resolve_constraints(cfg, hostvars)
         if "constraints" in cfg["deploy"]:
             assert result == cfg
+            if item["name"] in {"alloy", "haproxy"} and item.get("target") == "workers":
+                storage_identity = hostvars["unraid"]["docker_swarm_node_labels"]["ansible_host"]
+                assert f"node.labels.ansible_host == {storage_identity}" in cfg["deploy"]["constraints"]
             explicit.append(item)
             continue
         host = item["resolved_hosts"][0]

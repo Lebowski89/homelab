@@ -253,6 +253,7 @@ def test_canonical_dispatch_and_legacy_role_forwarding_reject_invalid_combinatio
                     "children": {
                         "controllers": {"hosts": {"localhost": {"ansible_connection": "local"}}},
                         "storage": {"hosts": {"unraid": {"ansible_connection": "local"}}},
+                        "tags_swarm_worker": {"hosts": {"unraid": {}}},
                         "plexes": {"hosts": {"plex": {"ansible_connection": "local"}}},
                     }
                 }

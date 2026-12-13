@@ -5,7 +5,6 @@
     that:
       - groups[services_controller_inventory_group] | default([]) | length == 1
       - groups[services_storage_inventory_group] | default([]) | length == 1
-      - services_plex_host in hostvars
       - groups[services_storage_inventory_group][0] != services_plex_host
       - groups[services_controller_inventory_group][0] not in [groups[services_storage_inventory_group][0], services_plex_host]
   tags: [always]
@@ -35,4 +34,8 @@
   vars:
     service_firewall_profile: workers
     service_firewall_operation: "{{ worker_backend_firewall_operation }}"
-  when: inventory_hostname in [services_storage_host, services_plex_host]
+  when:
+    - inventory_hostname in [services_storage_host, services_plex_host]
+    - >-
+      inventory_hostname in groups['tags_swarm_worker'] | default([]) or
+      (worker_backend_firewall_operation == 'remove' and ansible_limit | default('') == inventory_hostname)

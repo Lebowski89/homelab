@@ -34,7 +34,7 @@ def metadata(name):
     cfg = FIXTURE.CATALOG.service_catalog_resolve_placement(cfg, FIXTURE.context()["groups"])
     hostvars = {
         host: {"docker_swarm_node_labels": yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())["docker_swarm_node_labels"]}
-        for host in ["mgt", "unraid", "plex"]
+        for host in ["mgt", "unraid"]
     }
     return COMMON.service_common_requirements_metadata(CHECK.DOCKER.docker_services_resolve_constraints(cfg, hostvars), name)
 

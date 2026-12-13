@@ -435,9 +435,10 @@ def test_legacy_publication_inspection_handoff(tmp_path, inspection):
     variables.pop("inventory_hostname")
     for host, values in inventory_hosts.items():
         values["ansible_connection"] = "local"
-        values["docker_swarm_node_labels"] = yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())[
-            "docker_swarm_node_labels"
-        ]
+        if host in {"mgt", "unraid"}:
+            values["docker_swarm_node_labels"] = yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())[
+                "docker_swarm_node_labels"
+            ]
     inventory_hosts["blacktop"] = {"ansible_connection": "local"}
     inventory = tmp_path / "inventory.yml"
     inventory.write_text(yaml.safe_dump({"all": {"hosts": inventory_hosts}}))
@@ -694,9 +695,10 @@ m.exit_json(changed=True)
     for host, values in hosts.items():
         values.update(ansible_connection="local", ansible_python_interpreter=sys.executable)
         values.update(container_host_puid=str(os.getuid()), container_host_pgid=str(os.getgid()))
-        values["docker_swarm_node_labels"] = yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())[
-            "docker_swarm_node_labels"
-        ]
+        if host in {"mgt", "unraid"}:
+            values["docker_swarm_node_labels"] = yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())[
+                "docker_swarm_node_labels"
+            ]
     hosts["mgt"]["service_common_postgres_operator_context"] = False
     hosts["blacktop"] = {"ansible_connection": "local"}
     inventory = tmp_path / "inventory.yml"

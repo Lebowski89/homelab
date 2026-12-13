@@ -110,7 +110,8 @@ skynet limit plex deploy keepalived  # after direct DNS and trust checks
 skynet limit mgt,plex deploy plex_server
 skynet limit mgt,plex deploy kometa imagemaid  # after restore and permission checks
 skynet limit mgt,plex deploy haproxy-media
-skynet limit plex deploy alloy-native node-exporter
+skynet limit plex deploy alloy-native
+skynet limit plex deploy node-exporter
 ```
 
 For existing services, use `check`, `update`, `recreate` or `remove`
