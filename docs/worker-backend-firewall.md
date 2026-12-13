@@ -49,16 +49,16 @@ rollout merely because its migration history is no longer in the repository.
 These are direct backend ports. Client URLs remain internal HTTPS on mgt.
 SSH, Swarm, DNS, Plex/media, database and other publications retain existing
 policy. Normal planning, install and check operations select only the
-canonical workers tagged `swarm_worker` in NetBox. The role rejects an empty
-worker policy. Keep an inventory identity until any owned rules and persistence
-on a retired worker have been verified absent.
+canonical workers tagged `swarm_worker` in NetBox. An explicit operation fails
+if no eligible worker matches the inventory and limit. The role also rejects
+an empty worker policy. Keep an inventory identity until any owned rules and
+persistence on a retired worker have been verified absent.
 
-If an audit finds remaining owned state on the retired Plex worker, preview
-with `skynet limit plex check worker-backend-firewall remove` and retire it
-with `skynet limit plex remove worker-backend-firewall`. The exact limit is
-required once its Swarm worker tag is gone. Use the owned removal only after
-retiring the last backend and verifying that no live publication depends on
-it. The Fedora migration follow-up found no legacy worker policy artifacts or
+If inspection finds remaining owned state on the retired Plex worker,
+use `skynet limit plex remove worker-backend-firewall` after retiring the
+last protected backend and verifying that no live publication depends on
+the policy. The exact limit is required once its Swarm worker tag is gone.
+The Fedora migration follow-up found no legacy worker policy artifacts or
 kernel rules on Plex, so it required no removal.
 
 The helper owns only `SKY-WBACK-PRE` in mangle, `SKY-WBACK-IN` and `SKY-WBACK-FWD`
@@ -215,12 +215,39 @@ WORKER_BACKEND_FIREWALL_VARS_FILE=/private/unraid-worker-firewall.yml \
 WORKER_BACKEND_FIREWALL_VARS_FILE=/private/unraid-worker-firewall.yml \
   skynet limit unraid run worker-backend-firewall check
 
-# Removal plan; source confirmation and application ACL flags are unnecessary.
+# Check removal target and platform only; this does not inspect owned artifacts.
 skynet check worker-backend-firewall remove
 # Rollback: first stop/unpublish the new backends or establish replacement ACLs.
 # Removing this policy otherwise reopens those publications to existing policy.
 skynet remove worker-backend-firewall
 ```
+
+For a retired worker, `skynet limit plex check worker-backend-firewall remove`
+checks the host selection and platform. It skips the removal tasks and does
+not report which units, files and kernel rules would be removed. Inspect the
+installed state on the selected host before running the live operation.
+
+```bash
+# Systemd worker: inspect loaded unit definitions and their Docker drop-in.
+sudo systemctl cat skynet-worker-backend-firewall.service \
+  skynet-worker-backend-firewall-reconcile.service \
+  skynet-worker-backend-firewall.timer docker.service
+sudo ls -ld /etc/skynet-worker-backend-firewall \
+  /etc/systemd/system/docker.service.d/30-skynet-worker-backends.conf
+
+# Unraid instead: inspect the installed files and marked boot block.
+ls -ld /boot/config/skynet-worker-backend-firewall
+grep -n 'SKYNET WORKER BACKENDS' /boot/config/go
+
+# On either worker, use the active backend's save commands for both families.
+sudo iptables-save | grep -E 'SKY-WBACK-(PRE|IN|FWD)|skynet-worker-backends'
+sudo ip6tables-save | grep -E 'SKY-WBACK-(PRE|IN|FWD)|skynet-worker-backends'
+```
+
+Distinguish absent artifacts from failed inspections. Verify that both
+save commands ran successfully before treating an empty result as
+evidence that no owned rules remain. A normal audit of an active worker
+uses the live read-only `run worker-backend-firewall check` command above.
 
 Removal disables only the owned worker units, removes only the owned Docker drop-in
 and Unraid boot block, stops the Unraid watcher and deletes only the owned

@@ -1,6 +1,21 @@
 ---
 
 # Keep the installed skynet interface until its template update is deployed.
+- name: Validate the worker firewall host selection
+  hosts: all
+  vars_files:
+    - group_vars/all/services.yml
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require a selected worker for the explicit firewall operation
+      run_once: true
+      ansible.builtin.include_tasks:
+        file: operations/worker-backend-firewall-targets.yml
+        apply:
+          tags: [worker_backend_firewall_install, worker_backend_firewall_check, worker_backend_firewall_remove]
+      tags: [never, worker_backend_firewall_install, worker_backend_firewall_check, worker_backend_firewall_remove]
+
 - name: Manage the temporary worker backend firewall independently of applications
   hosts: >-
     {{ services_storage_inventory_group ~ ':' ~ services_plex_host ~

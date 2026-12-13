@@ -326,7 +326,7 @@ class ActionModule(ActionBase):
                                 "ansible_connection": "local",
                                 **(variables if multiple_hosts else {}),
                                 **({"node_exporter_listen_address": "127.0.0.1:29100"} if multiple_hosts else {}),
-                                **({"local_ip": "192.0.2.11"} if peer_address else {}),
+                                **({"local_ip": variables.get("fixture_prometheus_ip", "192.0.2.11")} if peer_address else {}),
                             },
                         }
                     },
@@ -605,8 +605,17 @@ def test_alloy_install_requires_the_package_account_before_configuration(native_
     assert not any(call["module"] in ("user", "template", "systemd_service") for call in calls)
 
 
-@pytest.mark.parametrize("port", [19100, 9100])
-def test_node_exporter_check_mode_skips_archive_and_service_lifecycle(native_run, port):
+@pytest.mark.parametrize(
+    "source,listen,port,accepted",
+    [
+        ("192.0.2.11", 19100, 19100, True),
+        ("192.0.2.11", 19100, 9100, False),
+        ("999.1.1.1", 19100, 19100, False),
+        ("192.0.2.11", 70000, 70000, False),
+        ("192.0.2.11", "absent", "absent", False),
+    ],
+)
+def test_node_exporter_check_mode_skips_archive_and_service_lifecycle(native_run, source, listen, port, accepted):
     result, calls = native_run(
         ["node_exporter"],
         check=True,
@@ -614,10 +623,12 @@ def test_node_exporter_check_mode_skips_archive_and_service_lifecycle(native_run
         overrides={
             "native_services_node_exporter_manage_firewalld": True,
             "services_controller_inventory_group": "fixture_prometheus_hosts",
+            "fixture_prometheus_ip": source,
+            "node_exporter_listen_address": f"127.0.0.1:{listen}",
             "prometheus_node_exporter_port": port,
         },
     )
-    if port == 19100:
+    if accepted:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "Would permit TCP 19100" in result.stdout
         assert any(call["module"] == "template" for call in calls)

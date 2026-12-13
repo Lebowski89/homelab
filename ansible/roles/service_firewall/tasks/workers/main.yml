@@ -105,8 +105,12 @@
   ansible.builtin.debug:
     msg: >-
       {{ worker_backend_firewall_operation }} on {{ inventory_hostname }} using {{ worker_backend_firewall_backend }}:
-      {{ worker_backend_firewall_policy | default({}) }}. Check mode changes no policy files, firewall rules,
-      applications or persistence; it does not prove live enforcement or container source identity.
+      {% if worker_backend_firewall_operation == 'remove' %}
+      Check mode validates the target and platform only. It does not inspect owned units, files or rules for removal.
+      {% else %}
+      {{ worker_backend_firewall_policy }}. Check mode does not prove live enforcement or container source identity.
+      {% endif %}
+      No policy files, firewall rules, applications or persistence are changed.
   when: ansible_check_mode
 
 - name: Service firewall | Workers | Perform the selected policy operation

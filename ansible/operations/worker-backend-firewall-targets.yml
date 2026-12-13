@@ -1,0 +1,16 @@
+---
+
+- name: Reject empty worker firewall selection after the inventory limit
+  vars:
+    worker_backend_firewall_retired_removal: >-
+      {{ 'worker_backend_firewall_remove' in ansible_run_tags and ansible_limit | default('') == services_plex_host }}
+    worker_backend_firewall_candidates: >-
+      {{ [services_plex_host] if worker_backend_firewall_retired_removal else
+         ((groups[services_storage_inventory_group] | default([])) + [services_plex_host])
+         | intersect(groups['tags_swarm_worker'] | default([])) }}
+  ansible.builtin.assert:
+    that:
+      - worker_backend_firewall_candidates | intersect(ansible_play_hosts_all) | length > 0
+    fail_msg: >-
+      No worker firewall targets match the inventory and limit. Select an active legacy worker
+      tagged swarm_worker, or use the exact retired Plex inventory hostname with removal.
