@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -17,6 +18,9 @@ from pathlib import Path
 ORIGIN = Path("/dev/fedora/root")
 SNAPSHOT = Path("/dev/fedora/homelab_appstate_plex")
 OWNER_TAG = "homelab_appstate_plex"
+STAGING_RECORD = Path("/var/lib/app-state-backup/plex-staging.json")
+STAGING_PREFIX = "/tmp/.homelab-plex-backup-"
+CONTAINER_ID = re.compile(r"[a-f0-9]{64}")
 SQLITE = "/usr/lib/plexmediaserver/Plex SQLite"
 DATABASES = ("com.plexapp.plugins.library.db", "com.plexapp.plugins.library.blobs.db")
 DB_DIR = Path("opt/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases")
@@ -100,6 +104,11 @@ def verify(workspace):
 
 
 def cleanup(workspace):
+    cleanup_snapshot(workspace)
+    cleanup_plex_staging()
+
+
+def cleanup_snapshot(workspace):
     root = workspace / "root"
     # Look up the LV in metadata even when systemd removed the workspace or
     # the LV is inactive and has no device node.
@@ -123,6 +132,76 @@ def cleanup(workspace):
     command("lvremove", "--yes", "fedora/" + SNAPSHOT.name)
 
 
+def record_plex_staging(container, nonce):
+    if STAGING_RECORD.exists() or STAGING_RECORD.is_symlink():
+        raise RuntimeError("Previous Plex staging requires guarded cleanup")
+    with tempfile.NamedTemporaryFile(mode="w", dir=STAGING_RECORD.parent, delete=False) as record:
+        temporary = Path(record.name)
+        try:
+            json.dump({"container": container, "nonce": nonce}, record)
+            record.flush()
+            os.fsync(record.fileno())
+            temporary.replace(STAGING_RECORD)
+            directory_fd = os.open(STAGING_RECORD.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def cleanup_plex_staging():
+    if not STAGING_RECORD.exists() and not STAGING_RECORD.is_symlink():
+        return
+    if STAGING_RECORD.is_symlink() or not STAGING_RECORD.is_file():
+        raise RuntimeError("Invalid Plex staging record")
+    record = json.loads(STAGING_RECORD.read_text())
+    container, nonce = record["container"], record["nonce"]
+    if not CONTAINER_ID.fullmatch(container) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
+        raise RuntimeError("Invalid Plex staging identity")
+    present = command("podman", "ps", "--all", "--no-trunc", "--filter", f"id={container}", "--format", "{{.ID}}")
+    if present:
+        if present != container:
+            raise RuntimeError("Plex staging container identity could not be verified")
+        # The host writer lock prevents another capture from starting. The
+        # container lock also covers SQLite processes that outlive podman exec.
+        command(
+            "podman",
+            "exec",
+            "--user",
+            "abc",
+            container,
+            "sh",
+            "-ec",
+            """
+stage=$1
+if [ ! -e "$stage" ] && [ ! -L "$stage" ]; then exit 0; fi
+test ! -L /tmp
+test ! -L "$stage"
+test -d "$stage"
+test "$(stat -c '%u:%a' -- "$stage")" = "$(id -u):700"
+lock=$stage/.lock
+test ! -L "$lock"
+if [ -e "$lock" ]; then test -f "$lock"; fi
+exec flock --no-fork --nonblock "$lock" sh -ec '
+    stage=$1
+    shift
+    for db in "$@"; do
+        rm -f -- "$stage/$db" "$stage/$db-wal" "$stage/$db-shm" "$stage/$db-journal"
+    done
+    rm -- "$stage/.lock"
+    rmdir -- "$stage"
+' sh "$@"
+""",
+            "sh",
+            STAGING_PREFIX + nonce,
+            *DATABASES,
+        )
+    # An absent container has no writable layer to clean. Never target its replacement.
+    STAGING_RECORD.unlink()
+
+
 def recovery_metadata(path):
     metadata = path.stat()
     return {
@@ -134,19 +213,37 @@ def recovery_metadata(path):
 
 
 def plex_databases(workspace):
-    staging = f"/tmp/.homelab-plex-backup-{uuid.uuid4().hex}"
     container_dir = "/config/" + str(DB_DIR.relative_to("opt/plex"))
 
     database_bytes = sum((workspace / "root" / DB_DIR / name).stat().st_size for name in DATABASES)
     if shutil.disk_usage(workspace).free < 2 * database_bytes + 256 * 1024**2:
         raise RuntimeError("Insufficient workspace for verified Plex database copies")
 
+    container = command("podman", "inspect", "--type", "container", "--format", "{{.Id}}", "plex")
+    if not CONTAINER_ID.fullmatch(container):
+        raise RuntimeError("Could not identify the Plex container")
+    nonce = uuid.uuid4().hex
+    staging = STAGING_PREFIX + nonce
+    record_plex_staging(container, nonce)
+
     def plex_exec(*args, timeout=60):
-        return command("podman", "exec", "--user", "abc", "plex", *args, timeout=timeout)
+        return command(
+            "podman",
+            "exec",
+            "--user",
+            "abc",
+            container,
+            "flock",
+            "--no-fork",
+            "--nonblock",
+            f"{staging}/.lock",
+            *args,
+            timeout=timeout,
+        )
 
     result = {}
-    plex_exec("mkdir", "-m", "700", staging)
     try:
+        command("podman", "exec", "--user", "abc", container, "mkdir", "-m", "700", "--", staging)
         for name in DATABASES:
             source, temporary = f"{container_dir}/{name}", f"{staging}/{name}"
             plex_exec(
@@ -169,7 +266,7 @@ def plex_databases(workspace):
             ):
                 raise RuntimeError("Plex database integrity check failed")
             saved = workspace / "databases" / name
-            command("podman", "cp", f"plex:{temporary}", str(saved), timeout=120)
+            command("podman", "cp", f"{container}:{temporary}", str(saved), timeout=120)
             original = workspace / "root" / DB_DIR / name
             with saved.open("rb") as copy:
                 if copy.read(16) != b"SQLite format 3\x00":
@@ -185,7 +282,7 @@ def plex_databases(workspace):
                 raise RuntimeError("Could not preserve Plex database security metadata")
             result[name] = {"captured_at_ns": completed, "bytes": saved.stat().st_size, "sha256": checksum}
     finally:
-        plex_exec("rm", "-r", "--", staging)
+        cleanup_plex_staging()
     return result
 
 

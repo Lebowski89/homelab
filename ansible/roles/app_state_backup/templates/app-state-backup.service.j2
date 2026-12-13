@@ -15,5 +15,6 @@ PrivateMounts=yes
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=6
-TimeoutStartSec=3h
+# Allow up to three hours for the shared lock and at least three hours for work.
+TimeoutStartSec=6h
 ExecStart=/usr/local/sbin/app-state-backup {{ app_state_backup_operation }}

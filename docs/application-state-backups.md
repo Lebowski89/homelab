@@ -127,8 +127,11 @@ source window. An offline Blacktop causes the source job to fail before
 staging and preserves the previous recovery points. After Blacktop returns,
 start the source unit and the mirror unit in order if the next nightly slot
 would exceed the recovery objective. Persistent timers catch up missed
-destination jobs. A local lock and Restic's repository locks prevent unsafe
-overlap.
+destination jobs. A local lock and Restic's repository locks serialize the
+operations. Jobs that catch up together can wait up to three hours for the
+local lock. The six-hour service timeout leaves at least three hours for
+work after the wait. If the lock wait is exhausted, systemd records a failed
+unit and the journal identifies the contention.
 
 Enable the schedule with the same play and
 `app_state_backup_schedule_enabled: true` on both hosts. Add
@@ -139,7 +142,9 @@ route. Confirm a missing or older-than-36-hours protected point is visible,
 even if the source timer stops or Blacktop powers off. The same rules cover
 operation failures, weekly verification, sampled restores and primary free
 space. The copy job reads secondary free space via SFTP. Include it in ongoing
-capacity checks. Review retention after measuring seed size, typical
+capacity checks. Capacity gauges report `NaN` when a probe fails or
+capacity is unspecified. Probe errors leave the backup operation result and
+previous verified point intact. Review retention after measuring seed size, typical
 incremental growth and maintenance space. Retention keeps 14 daily, 8 weekly
 and 12 monthly verified snapshots. Weekly pruning is destination-only and
 requires a protected copy of the current primary point captured that day.
@@ -174,7 +179,11 @@ trust inventory, including any additional paths outside that directory.
 
 The two Plex primary databases are copied online via the running image's
 bundled SQLite binary as `abc`. The runner validates each copy and records
-its capture time and checksum. It excludes exactly the substituted live
+its capture time and checksum. A root-only host receipt records the exact
+container ID and staging nonce before copying. A retry can reclaim the
+recorded private directory after checking its ownership and acquiring the
+container-side lock used by the copy and validation processes. It removes
+only the known staged files. It excludes exactly the substituted live
 databases and their WAL, SHM and rollback journal sidecars, while including the original image
 references and all other persistent Plex metadata. The XFS snapshot and the
 two database captures have separate timestamps. This is not a coordinated

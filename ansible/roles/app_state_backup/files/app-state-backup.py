@@ -23,6 +23,8 @@ CANDIDATE = "app-state-candidate"
 SNAPSHOT_ID = re.compile(r"[a-f0-9]{64}")
 MAX_AGE = 36 * 3600
 ABANDONED_AGE = 7 * 86400
+LOCK_WAIT_SECONDS = 3 * 3600
+LOCK_RETRY_SECONDS = 5
 METRICS = (
     "last_attempt",
     "last_success",
@@ -254,7 +256,7 @@ def secondary_free_bytes(host):
         timeout=60,
     )
     rows = [line.split() for line in output.decode().splitlines()]
-    values = [int(row[3]) for row in rows if len(row) == 5 and all(field.isdecimal() for field in row[:4])]
+    values = [int(row[2]) for row in rows if len(row) == 5 and all(field.isdecimal() for field in row[:4])]
     if len(values) != 1:
         raise RuntimeError("Could not confirm available space on the protected SFTP destination")
     return values[0] * 1024
@@ -329,13 +331,40 @@ def restore(config, full):
     return captured_at(snapshot), 0
 
 
+def wait_for_lock(lock):
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Timed out waiting for the application backup lock") from None
+            time.sleep(min(LOCK_RETRY_SECONDS, remaining))
+
+
+def collect_capacity(config, action, state):
+    state.update(available_bytes=None, secondary_available_bytes=None)
+    if config.get("capacity_path"):
+        try:
+            state["available_bytes"] = shutil.disk_usage(config["capacity_path"]).free
+        except OSError:
+            logging.warning("Primary backup storage capacity is unavailable")
+    if action == "mirror" and config.get("secondary_sftp_host"):
+        try:
+            state["secondary_available_bytes"] = secondary_free_bytes(config["secondary_sftp_host"])
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
+            logging.warning("Protected backup storage capacity is unavailable")
+
+
 def run(action):
     os.umask(0o077)
     config = json.loads((CONFIG / "config.json").read_text())
     metric_path = Path(config["metrics_dir"]) / f"app_state_backup_{config['stream']}_{action}.prom"
     state_path = STATE / f"{action}.json"
     with (STATE / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        wait_for_lock(lock)
         state = dict.fromkeys(METRICS, 0)
         if state_path.is_file():
             state.update(json.loads(state_path.read_text()))
@@ -348,8 +377,6 @@ def run(action):
                     point, size = publish(config, state)
                 case "mirror":
                     point, size = copy_to_secondary(config)
-                    if config.get("secondary_sftp_host"):
-                        state["secondary_available_bytes"] = secondary_free_bytes(config["secondary_sftp_host"])
                 case "maintain":
                     point, size = maintain(config)
                 case "restore" | "restore-full":
@@ -359,11 +386,10 @@ def run(action):
             state.update(last_success=int(time.time()), last_run_success=1, recovery_point=point, repository_bytes=size)
         finally:
             state["duration"] = int(time.time()) - started
-            if config.get("capacity_path"):
-                state["available_bytes"] = shutil.disk_usage(config["capacity_path"]).free
+            collect_capacity(config, action, state)
             atomic_write(state_path, json.dumps(state))
             labels = f'stream="{config["stream"]}",operation="{action}"'
-            metrics = "".join(f"app_state_backup_{key}{{{labels}}} {value}\n" for key, value in state.items())
+            metrics = "".join(f"app_state_backup_{key}{{{labels}}} {'NaN' if value is None else value}\n" for key, value in state.items())
             atomic_write(metric_path, metrics, mode=0o644)
 
 
