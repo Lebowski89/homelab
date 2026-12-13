@@ -61,7 +61,7 @@ def validate(tree, full):
                     "-readonly",
                     "-batch",
                     "-bail",
-                    f"/verify/{name}",
+                    f"file:/verify/{name}?immutable=1",
                     "PRAGMA integrity_check;",
                 ],
                 capture_output=True,
