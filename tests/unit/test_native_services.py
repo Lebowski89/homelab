@@ -606,20 +606,21 @@ def test_alloy_install_requires_the_package_account_before_configuration(native_
 
 
 @pytest.mark.parametrize(
-    "source,listen,port,accepted",
+    "source,listen,port,check,accepted",
     [
-        ("192.0.2.11", 19100, 19100, True),
-        ("192.0.2.11", 19100, 9100, False),
-        ("999.1.1.1", 19100, 19100, False),
-        ("192.0.2.11", 70000, 70000, False),
-        ("192.0.2.11", "absent", "absent", False),
+        ("192.0.2.11", 19100, 19100, True, True),
+        ("192.0.2.11", 19100, 9100, True, False),
+        ("999.1.1.1", 19100, 19100, True, False),
+        ("999.1.1.1", 19100, 19100, False, False),
+        ("192.0.2.11", 70000, 70000, True, False),
+        ("192.0.2.11", "absent", "absent", True, False),
     ],
 )
-def test_node_exporter_check_mode_skips_archive_and_service_lifecycle(native_run, source, listen, port, accepted):
+def test_node_exporter_validates_firewall_inputs_before_installing(native_run, source, listen, port, check, accepted):
     result, calls = native_run(
         ["node_exporter"],
-        check=True,
-        action=None,
+        check=check,
+        action=None if check else "deploy",
         overrides={
             "native_services_node_exporter_manage_firewalld": True,
             "services_controller_inventory_group": "fixture_prometheus_hosts",
@@ -635,6 +636,7 @@ def test_node_exporter_check_mode_skips_archive_and_service_lifecycle(native_run
     else:
         assert result.returncode != 0
         assert "The scoped scrape allowance requires" in result.stdout
+        assert not any(call["module"] in ("file", "group", "user", "template", "systemd_service") for call in calls)
     assert not any(call["module"] in ("get_url", "unarchive", "copy", "systemd", "command", "firewalld") for call in calls)
 
 

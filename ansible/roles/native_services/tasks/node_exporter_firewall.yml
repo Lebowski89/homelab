@@ -1,18 +1,5 @@
 ---
 
-- name: Node Exporter | Validate the Prometheus source and native scrape port
-  vars:
-    native_services_node_exporter_port: "{{ node_exporter_listen_address.rsplit(':', 1) | last }}"
-  ansible.builtin.assert:
-    that:
-      - groups[services_controller_inventory_group] | default([]) | length == 1
-      - (hostvars[native_services_node_exporter_prometheus_host].local_ip ~ '/32') | valid_ipv4_cidr
-      - native_services_node_exporter_port | valid_tcp_port
-      - prometheus_node_exporter_port | valid_tcp_port
-      - native_services_node_exporter_port | int == prometheus_node_exporter_port | int
-      - ansible_facts.default_ipv4.interface is defined
-    fail_msg: The scoped scrape allowance requires the controller's IPv4 address, LAN interface and configured Prometheus port.
-
 - name: Node Exporter | Preview the scoped scrape allowance
   when: ansible_check_mode
   ansible.builtin.debug:
