@@ -96,12 +96,11 @@ alloy:
         type: swarm
         mode: global
         profile: careful
-        hosts:
-          - "{{ services_storage_host }}"
-          - "{{ services_plex_host }}"
+        hosts: "{{ services_storage_host }}"
         constraints:
           - node.platform.os == linux
           - "node.labels.ansible_host != {{ services_controller_host }}"
+          - "node.labels.ansible_host == {{ services_storage_host }}"
     mgt:
       runtime: podman
       tags:

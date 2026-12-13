@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/12 |
+| Readme update        | 2026/12/13 |
 
 
 
@@ -378,6 +378,7 @@ The validation entry already compared the installed checksum with the receipt. |
 | ---- | ------ | -------------- | -----| -------- |
 | Native services ¦ Validate selected lifecycle | ansible.builtin.assert | False |  |  |
 | Native services ¦ Resolve current application contract | ansible.builtin.set_fact | False |  |  |
+| Native services ¦ Validate Node Exporter firewall inputs before changing the host | ansible.builtin.include_tasks | True |  |  |
 | Native services ¦ Validate Alloy platform before changing the host | ansible.builtin.include_tasks | True |  |  |
 | Native services ¦ Validate native DNS platform before changing the host | ansible.builtin.include_tasks | True |  |  |
 | Native services ¦ Inspect Technitium resolver requirements before ownership changes | ansible.builtin.include_tasks | True |  |  |
@@ -420,7 +421,23 @@ The validation entry already compared the installed checksum with the receipt. |
 | Node_Exporter ¦ Install node_exporter binary | ansible.builtin.copy | True |
 | Node_Exporter ¦ Install node_exporter systemd unit | ansible.builtin.template | False |
 | Native services ¦ Record adopted node_exporter configuration | ansible.builtin.include_tasks | True |
+| Node Exporter ¦ Maintain the Fedora LAN scrape allowance | ansible.builtin.include_tasks | True |
 | Node_Exporter ¦ Enable and start node_exporter | ansible.builtin.systemd | True |
+
+#### File: tasks/node_exporter_firewall.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Node Exporter ¦ Preview the scoped scrape allowance | ansible.builtin.debug | True |
+| Node Exporter ¦ Find the LAN interface firewalld zone | ansible.builtin.command | True |
+| Node Exporter ¦ Find the default firewalld zone for an unbound interface | ansible.builtin.command | True |
+| Node Exporter ¦ Permit scrapes only from the configured controller | ansible.posix.firewalld | True |
+
+#### File: tasks/node_exporter_firewall_validate.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Node Exporter ¦ Validate the Prometheus source and native scrape port | ansible.builtin.assert | False |
 
 #### File: tasks/ownership.yml
 

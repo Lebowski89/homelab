@@ -543,8 +543,9 @@ locals {
     }
 
     plex = {
-      description = "Plex Podman media host, HAProxy endpoint, Technitium DNS secondary"
-      role_key    = "server"
+      description  = "Plex Podman media host, HAProxy endpoint, Technitium DNS secondary"
+      role_key     = "server"
+      platform_key = "fedora-server-45"
       tags = [
         "skynet",
         "podman",

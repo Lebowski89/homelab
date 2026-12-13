@@ -13,6 +13,15 @@
     native_services_config: "{{ native_services_entry.config.native | native_services_normalize }}"
     native_services_identity: "{{ native_services_entry.name }}{{ ':' ~ native_services_entry.target if native_services_entry.target is defined else '' }}"
 
+- name: Native services | Validate Node Exporter firewall inputs before changing the host
+  when:
+    - native_services_application == 'node_exporter'
+    - native_services_action in ['deploy', 'update']
+    - native_services_node_exporter_manage_firewalld | default(false)
+  ansible.builtin.include_tasks: node_exporter_firewall_validate.yml
+  vars:
+    native_services_node_exporter_prometheus_host: "{{ groups[services_controller_inventory_group] | first }}"
+
 - name: Native services | Validate Alloy platform before changing the host
   when: native_services_application == 'alloy'
   ansible.builtin.include_tasks: alloy_validate.yml

@@ -1,14 +1,17 @@
 ---
 
+# Host-specific hardware and the accepted Unraid NFS export.
+plex_render_device: /dev/dri/renderD128
+plex_media_nfs_export: 192.168.80.20:/mnt/user/data/media
+
+system_extra_packages:
+  - tailscale
+system_resolved_enabled: true
+system_resolved_disable_stub: true
+system_resolved_fallback_dns:
+  - 192.168.80.53
+  - 192.168.80.81
+
+native_services_node_exporter_manage_firewalld: true
 native_services_keepalived_manage_firewalld: true
 keepalived_check_script_path: /usr/local/bin/check-technitium-dns.sh
-
-docker_manage_user: true
-docker_user: "plex"
-
-docker_swarm_node_labels:
-  role: worker
-  ansible_host: plex
-  docker_services_host: docker_services_plex_host
-  haproxy: "true"
-  dns: technitium

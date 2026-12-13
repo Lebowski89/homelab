@@ -1,0 +1,48 @@
+---
+
+- name: Node Exporter | Preview the scoped scrape allowance
+  when: ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      Would permit TCP {{ prometheus_node_exporter_port }} from
+      {{ hostvars[native_services_node_exporter_prometheus_host].local_ip }}/32 in
+      the firewalld zone for {{ ansible_facts.default_ipv4.interface }}.
+      Live zone lookup and rule changes are deferred.
+
+- name: Node Exporter | Find the LAN interface firewalld zone
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - firewall-cmd
+      - "--get-zone-of-interface={{ ansible_facts.default_ipv4.interface }}"
+  register: native_services_node_exporter_zone
+  changed_when: false
+  failed_when: >-
+    not ((native_services_node_exporter_zone.rc == 0 and
+          (native_services_node_exporter_zone.stdout is match('^[A-Za-z0-9_-]+$') or
+           native_services_node_exporter_zone.stdout == 'no zone')) or
+         (native_services_node_exporter_zone.rc in [1, 2] and
+          native_services_node_exporter_zone.stderr | trim in ['no zone', 'Error: no zone']))
+
+- name: Node Exporter | Find the default firewalld zone for an unbound interface
+  when:
+    - not ansible_check_mode
+    - native_services_node_exporter_zone.rc != 0 or native_services_node_exporter_zone.stdout == 'no zone'
+  ansible.builtin.command:
+    argv: [firewall-cmd, --get-default-zone]
+  register: native_services_node_exporter_default_zone
+  changed_when: false
+  failed_when: >-
+    native_services_node_exporter_default_zone.rc != 0 or
+    native_services_node_exporter_default_zone.stdout is not match('^[A-Za-z0-9_-]+$')
+
+- name: Node Exporter | Permit scrapes only from the configured controller
+  when: not ansible_check_mode
+  ansible.posix.firewalld:
+    zone: "{{ native_services_node_exporter_default_zone.stdout | default(native_services_node_exporter_zone.stdout) }}"
+    rich_rule: >-
+      rule family="ipv4" source address="{{ hostvars[native_services_node_exporter_prometheus_host].local_ip }}/32"
+      port port="{{ prometheus_node_exporter_port }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    state: enabled

@@ -253,6 +253,7 @@ def test_canonical_dispatch_and_legacy_role_forwarding_reject_invalid_combinatio
                     "children": {
                         "controllers": {"hosts": {"localhost": {"ansible_connection": "local"}}},
                         "storage": {"hosts": {"unraid": {"ansible_connection": "local"}}},
+                        "tags_swarm_worker": {"hosts": {"unraid": {}}},
                         "plexes": {"hosts": {"plex": {"ansible_connection": "local"}}},
                     }
                 }
@@ -314,8 +315,9 @@ def test_canonical_dispatch_and_legacy_role_forwarding_reject_invalid_combinatio
 @pytest.mark.parametrize("name,prefix", [("mgt-firewall", "mgt_firewall"), ("worker-backend-firewall", "worker_backend_firewall")])
 @pytest.mark.parametrize("selection", [None, "all", "check"])
 def test_installed_skynet_playbook_aliases_also_require_explicit_selection(tmp_path, name, prefix, selection):
-    plays = yaml.safe_load((ROOT / f"ansible/{name}.yml").read_text())
-    play = plays[0]
+    source_plays = yaml.safe_load((ROOT / f"ansible/{name}.yml").read_text())
+    play = next(play for play in source_plays if "ansible.builtin.import_tasks" in play["tasks"][0])
+    plays = [play]
     play.update(hosts="localhost", connection="local", become=False)
     play.pop("vars_files")
     marker = tmp_path / "operation.yml"
@@ -343,3 +345,77 @@ def test_installed_skynet_playbook_aliases_also_require_explicit_selection(tmp_p
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert ("COMPAT_OPERATION_SELECTED" in output) == (selection == "check"), output
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "entry,operation,active,limit,selected",
+    [
+        ("operations", "install", True, None, "storage"),
+        ("operations", "check", True, "controller", None),
+        ("worker-backend-firewall", "install", False, None, None),
+        ("worker-backend-firewall", "remove", False, "plex", "plex"),
+    ],
+)
+def test_worker_operations_refuse_empty_selection_without_losing_retired_removal(tmp_path, entry, operation, active, limit, selected):
+    source = ROOT / "ansible"
+    plays = [
+        play
+        for play in yaml.safe_load((source / f"{entry}.yml").read_text())
+        if play["name"]
+        in {
+            "Validate the worker firewall host selection",
+            "Manage the temporary worker backend firewall independently of applications",
+        }
+    ]
+    for play in plays:
+        play["vars_files"] = [str(source / "group_vars/all/services.yml")]
+    guard, workers = plays
+    include = guard["tasks"][0]["ansible.builtin.include_tasks"]
+    include["file"] = str(source / include["file"])
+    workers["tasks"] = [
+        {"ansible.builtin.debug": {"msg": "Selected worker {{ inventory_hostname }}"}, "tags": [f"worker_backend_firewall_{operation}"]}
+    ]
+    playbook = tmp_path / "playbook.yml"
+    playbook.write_text(yaml.safe_dump(plays))
+    inventory = tmp_path / "inventory.yml"
+    inventory.write_text(
+        yaml.safe_dump(
+            {
+                "all": {
+                    "hosts": {"controller": {}, "storage": {}, "plex": {}, "other": {}},
+                    "children": {
+                        "device_roles_storage": {"hosts": {"storage": {}}},
+                        "tags_swarm_worker": {"hosts": {("storage" if active else "other"): {}}},
+                    },
+                }
+            }
+        )
+    )
+    cfg = tmp_path / "ansible.cfg"
+    cfg.write_text("[defaults]\nstdout_callback=default\n")
+    command = [
+        str(Path(sys.executable).with_name("ansible-playbook")),
+        "-i",
+        str(inventory),
+        str(playbook),
+        "--check",
+        "--tags",
+        f"worker_backend_firewall_{operation}",
+    ]
+    if limit:
+        command.extend(["--limit", limit])
+    result = subprocess.run(
+        command,
+        env={**os.environ, "ANSIBLE_CONFIG": str(cfg), "ANSIBLE_LOCAL_TEMP": str(tmp_path / "local")},
+        capture_output=True,
+        text=True,
+        timeout=25,
+    )
+    assert (result.returncode == 0) == (selected is not None), result.stdout + result.stderr
+    if selected is None:
+        assert "No worker firewall targets match the inventory and limit" in result.stdout
+        assert "Selected worker" not in result.stdout
+    else:
+        assert f'"msg": "Selected worker {selected}"' in result.stdout
+        assert result.stdout.count("Selected worker ") == 1

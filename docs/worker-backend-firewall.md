@@ -32,10 +32,11 @@ participate. The current effective catalog yields:
 | Worker | Publications | Intended mgt callers |
 | --- | --- | --- |
 | Unraid | 22601–22618, 22620–22623 | Traefik to HTTP backends; Prometheus to blackbox-exporter 22622 and worker HAProxy metrics relay 22623 |
-| Plex | Tautulli 22619→8181; worker HAProxy 22623→8405 | Traefik for Tautulli; mgt Prometheus for metrics |
 
-The explicit global Swarm HAProxy worker target contributes 22623 on both
-inventory workers. Multi-host protected declarations must name a nonempty,
+The legacy Swarm HAProxy worker target contributes 22623 on Unraid. Alloy and
+HAProxy both require the storage node's Swarm identity label. Plex uses
+Podman and native services, and its retired Swarm backends are outside the
+worker policy. Multi-host protected declarations must name a nonempty,
 unique worker set and use Docker global Swarm mode. Unknown/controller hosts,
 non-global lists and duplicate publications fail closed. The shared worker
 source contract remains an exact observed mgt address, never a remote UID or
@@ -47,9 +48,18 @@ rollout merely because its migration history is no longer in the repository.
 
 These are direct backend ports. Client URLs remain internal HTTPS on mgt.
 SSH, Swarm, DNS, Plex/media, database and other publications retain existing
-policy. The role rejects an empty worker policy rather than silently installing
-an ineffective restriction. When retiring the last backend, explicitly remove
-this temporary policy before removing its inventory identity.
+policy. Normal planning, install and check operations select only the
+canonical workers tagged `swarm_worker` in NetBox. An explicit operation fails
+if no eligible worker matches the inventory and limit. The role also rejects
+an empty worker policy. Keep an inventory identity until any owned rules and
+persistence on a retired worker have been verified absent.
+
+If inspection finds remaining owned state on the retired Plex worker,
+use `skynet limit plex remove worker-backend-firewall` after retiring the
+last protected backend and verifying that no live publication depends on
+the policy. The exact limit is required once its Swarm worker tag is gone.
+The Fedora migration follow-up found no legacy worker policy artifacts or
+kernel rules on Plex, so it required no removal.
 
 The helper owns only `SKY-WBACK-PRE` in mangle, `SKY-WBACK-IN` and `SKY-WBACK-FWD`
 in filter, and exact jumps marked `skynet-worker-backends`. Unmarked collisions
@@ -113,7 +123,7 @@ application payloads):
 ```bash
 # Before cutover, use an existing safe listener at this worker to observe egress;
 # repeat on the actual backend port after it is running. Denied SYNs are visible.
-sudo tcpdump -n -i any 'tcp dst port 22619 and tcp[tcpflags] & tcp-syn != 0'
+sudo tcpdump -n -i any 'tcp dst port 22622 and tcp[tcpflags] & tcp-syn != 0'
 # On Unraid, use the relevant 226xx backend, including 22622 for Prometheus.
 ```
 
@@ -134,7 +144,7 @@ sudo -u podman-traefik -- env HOME="$probe_home" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$probe_uid/bus" \
   /usr/bin/podman exec <traefik-container> \
   curl --noproxy '*' --connect-timeout 3 --max-time 5 \
-  -o /dev/null -w '%{http_code}\n' http://<plex-local_ip>:22619/
+  -o /dev/null -w '%{http_code}\n' http://<storage-local_ip>:<protected-web-backend-port>/
 
 probe_uid=$(id -u podman-prometheus)
 probe_home=$(getent passwd podman-prometheus | cut -d: -f6)
@@ -192,33 +202,54 @@ tags and private `-e @file` inputs.
 
 ```bash
 # Read-only Ansible plan; no files, kernel rules or persistence changed.
-WORKER_BACKEND_FIREWALL_VARS_FILE=/private/plex-worker-firewall.yml \
-  skynet limit plex check worker-backend-firewall
 WORKER_BACKEND_FIREWALL_VARS_FILE=/private/unraid-worker-firewall.yml \
   skynet limit unraid check worker-backend-firewall
 
 # Install/update the policy only, before application backend publications.
-WORKER_BACKEND_FIREWALL_VARS_FILE=/private/plex-worker-firewall.yml \
-  skynet limit plex install worker-backend-firewall
 WORKER_BACKEND_FIREWALL_VARS_FILE=/private/unraid-worker-firewall.yml \
   skynet limit unraid install worker-backend-firewall
 # 'update worker-backend-firewall' reapplies the same idempotent policy operation.
 
 # Read-only live audit: compare current service/inventory plan with installed
 # JSON, check both families' owned rules/head jumps and timer/watch liveness.
-WORKER_BACKEND_FIREWALL_VARS_FILE=/private/plex-worker-firewall.yml \
-  skynet limit plex run worker-backend-firewall check
 WORKER_BACKEND_FIREWALL_VARS_FILE=/private/unraid-worker-firewall.yml \
   skynet limit unraid run worker-backend-firewall check
 
-# Removal plan; source confirmation and application ACL flags are unnecessary.
+# Check removal target and platform only; this does not inspect owned artifacts.
 skynet check worker-backend-firewall remove
 # Rollback: first stop/unpublish the new backends or establish replacement ACLs.
 # Removing this policy otherwise reopens those publications to existing policy.
 skynet remove worker-backend-firewall
 ```
 
-Removal disables only owned Plex units, removes only the owned Docker drop-in
+For a retired worker, `skynet limit plex check worker-backend-firewall remove`
+checks the host selection and platform. It skips the removal tasks and does
+not report which units, files and kernel rules would be removed. Inspect the
+installed state on the selected host before running the live operation.
+
+```bash
+# Systemd worker: inspect loaded unit definitions and their Docker drop-in.
+sudo systemctl cat skynet-worker-backend-firewall.service \
+  skynet-worker-backend-firewall-reconcile.service \
+  skynet-worker-backend-firewall.timer docker.service
+sudo ls -ld /etc/skynet-worker-backend-firewall \
+  /etc/systemd/system/docker.service.d/30-skynet-worker-backends.conf
+
+# Unraid instead: inspect the installed files and marked boot block.
+ls -ld /boot/config/skynet-worker-backend-firewall
+grep -n 'SKYNET WORKER BACKENDS' /boot/config/go
+
+# On either worker, use the active backend's save commands for both families.
+sudo iptables-save | grep -E 'SKY-WBACK-(PRE|IN|FWD)|skynet-worker-backends'
+sudo ip6tables-save | grep -E 'SKY-WBACK-(PRE|IN|FWD)|skynet-worker-backends'
+```
+
+Distinguish absent artifacts from failed inspections. Verify that both
+save commands ran successfully before treating an empty result as
+evidence that no owned rules remain. A normal audit of an active worker
+uses the live read-only `run worker-backend-firewall check` command above.
+
+Removal disables only the owned worker units, removes only the owned Docker drop-in
 and Unraid boot block, stops the Unraid watcher and deletes only the owned
 policy files/rules. It leaves directories, other boot content, Docker and
 Tailscale intact. It does not restart Docker or restore a whole-host snapshot.
@@ -231,7 +262,7 @@ as a workaround.
 
 ## Persistence and startup ordering
 
-Plex uses existing **iptables-nft** with an owned systemd oneshot and timer. Its
+A legacy systemd worker uses **iptables-nft** with an owned oneshot and timer. Its
 Docker drop-in orders the policy before Docker and reapplies it both before and
 after every Docker start; the independent five-second timer repairs head jumps
 and address changes. Docker is never restarted by installation. Policy failure
@@ -282,13 +313,12 @@ a timeout against a stopped listener proves nothing.
 2. From another LAN machine, run
    `curl --noproxy '*' --connect-timeout 3 --max-time 5 http://<worker-address>:<protected-port>/`
    against every allocated worker backend: no TCP connection/HTTP response is
-   allowed. Repeat against Plex .59 **and** .54, Unraid .20, worker Tailscale
-   addresses from another tailnet machine, and every available IPv6 host address
+   allowed. Repeat against the active worker LAN and Tailscale addresses from
+   another tailnet machine, and every available IPv6 host address
    (IPv6 curl URLs need brackets). Reuse existing approved clients; do not install
    tools or reveal application tokens in commands.
 3. From a normal permitted client, use the existing authenticated application
-   workflow through `https://tautulli.<internal-zone>:<private-https-port>` and
-   other worker internal-domain URLs. Verify DNS/TLS and the intended API/UI
+   workflow through the active worker services' internal-domain URLs. Verify DNS/TLS and the intended API/UI
    response. Prometheus must still scrape blackbox; unrelated SSH, Swarm,
    DNS, Plex/media and existing database connections must remain functional.
 4. Inspect both firewall families on each worker:
@@ -300,8 +330,8 @@ a timeout against a stopped listener proves nothing.
    IPv6 PREROUTING/INPUT/FORWARD protection is still required.
 5. Under a scheduled operator maintenance window, restart Docker, then reboot
    each worker separately. Repeat allowed, denied, internal-domain and unrelated
-   connection tests, plus the read-only skynet audit after each event. On Plex,
-   inspect owned timer/service status and Docker ordering. On Unraid, inspect the
+   connection tests, plus the read-only skynet audit after each event. On a
+   systemd worker, inspect the owned timer/service status and Docker ordering. On Unraid, inspect the
    go block, syslog startup/reconciliation messages and the audit's watcher flag.
    Test the denied SYN path continuously across Docker restart to establish that
    the pre-DNAT restriction remains effective, rather than checking only later.
@@ -313,7 +343,7 @@ host listener on a **free** protected port to prove source allow/deny behavior:
 # Operator on the worker, using its already installed Python. Serve an empty
 # temporary directory, never an application/configuration tree. Keep foreground.
 probe_dir=$(mktemp -d /tmp/skynet-worker-acl-probe.XXXXXX)
-<existing-python> -m http.server 22619 --bind <worker-address> --directory "$probe_dir"
+<existing-python> -m http.server <free-protected-port> --bind <worker-address> --directory "$probe_dir"
 # Stop with Ctrl-C, then remove the empty probe directory: rmdir "$probe_dir"
 # Use an allocated Unraid port on Unraid; repeat for relevant IPv6 addresses.
 ```
@@ -335,7 +365,7 @@ application/live forwarding acceptance.
 Installation never sets it. First-cutover acknowledgements remain independent
 of batch tags. Managed service maintenance reuses the installed exact-source
 policy and audits its selected publication and both kernel families, plus the
-Unraid watcher or Plex timer, before mutation. A missing/stale policy or failed
+Unraid watcher or systemd worker timer, before mutation. A missing/stale policy or failed
 audit blocks maintenance even with an old acknowledgement; reconcile policy
 explicitly. It is never automatically installed by a service operation. Worker
 Alloy operations follow the same scope rule.
