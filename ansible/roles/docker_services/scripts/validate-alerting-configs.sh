@@ -176,8 +176,8 @@ for key in [
     context[key] = env.from_string(context[key]).render(**context)
 
 
-def render(src: Path, dest: Path) -> None:
-    rendered = env.from_string(src.read_text()).render(**context)
+def render(src: Path, dest: Path, **overrides) -> None:
+    rendered = env.from_string(src.read_text()).render(**(context | overrides))
     yaml.safe_load(rendered)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(rendered)
@@ -208,7 +208,13 @@ for src in sorted(file_sd_dir.glob("*.j2")):
 
 rules_dir = root / "ansible/roles/service_common/templates/configs/prometheus/rules"
 for src in sorted(rules_dir.glob("*.yml.j2")):
-    render(src, out / "rules" / src.name.removesuffix(".j2"))
+    render(src, out / "rules" / src.name.removesuffix(".j2"), app_state_backup_alert_streams=[])
+
+render(
+    rules_dir / "infrastructure.yml.j2",
+    out / "backup-enabled-infrastructure.yml",
+    app_state_backup_alert_streams=["fedora-media"],
+)
 
 # The deployed Prometheus config intentionally points at /etc/prometheus/rules/*.yml.
 # For validation, write local/Docker variants whose rule_files path points at the
@@ -289,6 +295,12 @@ for rule_file in "${rule_files[@]}"; do
     "check rules /rendered/rules/${rule_name}" \
     check rules "${rule_file}"
 done
+
+run_tool \
+  "${PROM_IMAGE}" \
+  promtool \
+  "check rules /rendered/backup-enabled-infrastructure.yml" \
+  check rules "${OUT_DIR}/backup-enabled-infrastructure.yml"
 
 run_tool \
   "${ALERTMANAGER_IMAGE}" \

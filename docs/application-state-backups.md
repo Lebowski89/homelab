@@ -1,0 +1,225 @@
+# Restic application-state backups
+
+The backup play runs only on explicitly selected hosts. One source produces
+one named recovery stream. A separate destination host copies verified points,
+maintains both repositories and restores data for validation. PostgreSQL
+continues to use its [logical backup workflow](postgresql-logical-backups.md).
+Use an independently scoped repository and credentials for each future Rocky
+stream.
+
+## Prepare the destinations
+
+Use dedicated new directories for the Blacktop primary and the Unraid
+secondary inside the previously verified backup dataset. Keep the existing
+N100 archives and private receipts. Verify the target filesystem and available
+space before explicitly initialising either repository. Keep working space for
+the first seed, retention maintenance and a complete restore.
+
+Use a dedicated key and an SFTP-only account for each repository. On each
+SSH receiver restrict the account to public-key authentication and its own
+root-owned chroot. Set `ForceCommand internal-sftp -d /repo`,
+`DisableForwarding yes` and `PermitTTY no` for the account. Make only
+`/repo` writable by that account. Keep authorised keys outside its write
+scope and limit the listener or firewall permission to the intended sender.
+Validate sshd configuration and verify host-key fingerprints through trusted
+management before first use. Keep existing SSH access and unrelated accounts
+intact. An SFTP start directory by itself provides no filesystem confinement.
+
+The Unraid backup parent may already have production ownership. Use a separate
+root-owned chroot with a managed bind mount of only the new backup directory
+when needed. Leave the underlying chroot mountpoint unwritable if the dataset
+is absent. Verify that the chroot, mount and dedicated account survive a
+normal host boot before enabling unattended copies. Preserve the same
+separation when Rocky takes over the dataset and update both the endpoint and
+the verified host key at that handover.
+
+Blacktop accesses its primary repository directly for copying and maintenance.
+Its secondary key and password stay on Blacktop. Fedora receives no access
+to Unraid's copy. Restricted SFTP still lets the Fedora credential modify or
+delete its own primary repository. Restic's `copy` reads selected snapshot
+objects through the repository protocol. It is safe alongside the primary
+uploader's shared repository lock and does not mirror mutable repository files.
+
+Keep two mode-0700 offline bundles on the control workstation, one for Fedora
+and one for Blacktop. Each contains the following files. The password, SSH
+private key and recovery material must remain available independently of
+Infisical, NetBox and hosted DNS. Store a verified encrypted emergency copy
+of the recovery material outside the source and destination hosts.
+
+| File | Fedora bundle | Blacktop bundle |
+| --- | --- | --- |
+| `primary` | `sftp:fedora-primary:/repo` | Local absolute repository path |
+| `primary.password` | Primary Restic password | Same primary Restic password |
+| `secondary` and `secondary.password` | Absent | `sftp:fedora-secondary:/repo` and independent Restic password |
+| `ssh-backup` | Dedicated Blacktop SFTP private key | Dedicated Unraid SFTP private key |
+| `ssh_config`, `known_hosts` | Exact Blacktop alias and host key | Exact Unraid alias and host key |
+
+In each SSH alias use a numeric host address, dedicated user and
+`IdentityFile /etc/app-state-backup/ssh-backup`. Set
+`UserKnownHostsFile /etc/app-state-backup/known_hosts`,
+`StrictHostKeyChecking yes`, `IdentitiesOnly yes`, `BatchMode yes` and a
+bounded `ConnectTimeout`. Use host key entries for the actual address and
+port. The role copies these files with mode 0600 and suppresses task logs and
+diffs. It leaves unrelated credentials and existing backups in place.
+
+Initialise each new repository explicitly using its repository and password
+files. Copy and restore commands must run under the destination's backup
+identity. Authorise the transport before enabling any timer. For example, on
+Blacktop after staging its bundle with the play:
+
+```bash
+sudo restic --repository-file /etc/app-state-backup/primary \
+  --password-file /etc/app-state-backup/primary.password init
+sudo restic --repository-file /etc/app-state-backup/secondary \
+  --password-file /etc/app-state-backup/secondary.password \
+  -o 'sftp.args=-F /etc/app-state-backup/ssh_config' init
+```
+
+## Configure and commission a stream
+
+Create a private static inventory alongside the bundles with an
+`app_state_backup_hosts` group containing the trusted Fedora and Blacktop
+hosts. Declare `ansible_host`, the authorised SSH account and the following
+variables. The same play can be run against an explicitly selected inventory
+group using `app_state_backup_hosts`. Start with
+`app_state_backup_schedule_enabled: false`.
+
+| Variable | Fedora | Blacktop |
+| --- | --- | --- |
+| `app_state_backup_stream` | `fedora-media` | `fedora-media` |
+| `app_state_backup_side` | `source` | `destination` |
+| `app_state_backup_profile` | `fedora-media` | `fedora-media` |
+| `app_state_backup_private_dir` | Absolute path to source bundle on controller | Absolute path to destination bundle on controller |
+| `app_state_backup_capacity_path` | Empty | Directory on the primary repository filesystem |
+| `app_state_backup_secondary_sftp_host` | Empty | `fedora-secondary` |
+| `app_state_backup_metrics_dir` | Existing Node Exporter textfile directory | Existing Node Exporter textfile directory on a scraped destination |
+
+```bash
+export ANSIBLE_CONFIG="$PWD/ansible/ansible.cfg"
+ansible-playbook -i "$backup_inventory" ansible/app-state-backup.yml --list-hosts
+ansible-playbook -i "$backup_inventory" ansible/app-state-backup.yml --check
+ansible-playbook -i "$backup_inventory" ansible/app-state-backup.yml
+```
+
+Check mode skips private file access and runtime jobs. Use the distribution
+Restic package (at least 0.17.1 per the repository's scripting convention).
+Ensure the Fedora source has LVM2, XFS tools and the installed Podman
+deployment. On Blacktop install Podman and make the exact captured Plex
+image available locally for isolated SQLite checks. The validation job
+never pulls an image.
+
+Run `sudo systemctl start app-state-backup-publish.service` on Fedora.
+Run `sudo systemctl start app-state-backup-mirror.service` and then
+`sudo systemctl start app-state-backup-restore-full.service` on Blacktop.
+Run the sampled restore and repository verification units once as well.
+Record capture and restore durations, encrypted repository sizes, restored
+ownership, ACLs and xattrs, exact snapshot IDs, and the results of the
+application checks below. Validate the already retained Tautulli archive and
+history independently. Use the permanent timers only after the first
+protected copy and isolated recovery pass.
+
+Default timers use the host's local time. Confirm the 04:40 Fedora start
+skips the actual Plex maintenance and integration job windows, including any
+custom schedules. Daily replication at 07:10, weekly integrity and retention
+on Sunday at 09:10, and sampled restore on the first of the month at 11:10
+start with up to ten minutes of jitter. Keep Blacktop reachable during the
+source window. An offline Blacktop causes the source job to fail before
+staging and preserves the previous recovery points. After Blacktop returns,
+start the source unit and the mirror unit in order if the next nightly slot
+would exceed the recovery objective. Persistent timers catch up missed
+destination jobs. A local lock and Restic's repository locks serialize the
+operations. Jobs that catch up together can wait up to three hours for the
+local lock. The six-hour service timeout leaves at least three hours for
+work after the wait. If the lock wait is exhausted, systemd records a failed
+unit and the journal identifies the contention.
+
+Enable the schedule with the same play and
+`app_state_backup_schedule_enabled: true` on both hosts. Add
+`fedora-media` to `app_state_backup_alert_streams` in the managed Prometheus
+configuration only after both Node Exporter targets expose the job metrics.
+Reload the managed rules and verify them through the existing Alertmanager
+route. Confirm a missing or older-than-36-hours protected point is visible,
+even if the source timer stops or Blacktop powers off. The same rules cover
+operation failures, weekly verification, sampled restores and primary free
+space. The copy job reads secondary free space via SFTP. Include it in ongoing
+capacity checks. Capacity gauges report `NaN` when a probe fails or
+capacity is unspecified. Probe errors leave the backup operation result and
+previous verified point intact. Review retention after measuring seed size, typical
+incremental growth and maintenance space. Retention keeps 14 daily, 8 weekly
+and 12 monthly verified snapshots. Weekly pruning is destination-only and
+requires a protected copy of the current primary point captured that day.
+The weekly job checks each repository's structure and reads a random 5% of
+its data packs before pruning verified history. It checks both structures again
+after pruning. A successful primary check also permits cleanup of exact
+unverified candidate IDs for this stream that are over seven days old.
+Verified points, extra tags and more recent candidates are excluded. Any
+unreferenced packs are reclaimed at the next successful prune.
+
+## Fedora capture and isolated restore
+
+The N100 uses an XFS root filesystem on a conventional 64 GiB LVM volume.
+The capture requires the verified origin, at least 24 GiB of VG reserve and a
+16 GiB temporary copy-on-write LV. It checks capacity and snapshot ownership
+and verifies the LV before publishing. If systemd removed the workspace
+after an interruption, the next source invocation checks LVM metadata
+before contacting the repository. Under the writer lock, it removes only
+the exact tagged snapshot of the expected origin after verifying the device
+is closed. If it cannot verify ownership or an old workspace still exists,
+inspect the source unit and the affected mount before retrying.
+
+The point-in-time XFS view captures Plex Preferences and metadata, the
+local scheduled Plex backups, Kometa, ImageMaid, the full Technitium
+configuration/tree, Keepalived, HAProxy, Alloy positions, Tailscale state
+and relevant native recovery configuration. The mounted NFS library and
+transcode storage are outside the allowlist. Technitium's snapshot includes
+its cluster and authentication files, zones, PFX and other files in its
+active directory. This approach avoids granting an unattended Settings
+Delete API token. Before acceptance verify the complete certificate/key and
+trust inventory, including any additional paths outside that directory.
+
+The two Plex primary databases are copied online via the running image's
+bundled SQLite binary as `abc`. The runner validates each copy and records
+its capture time and checksum. A root-only host receipt records the exact
+container ID and staging nonce before copying. A retry can reclaim the
+recorded private directory after checking its ownership and acquiring the
+container-side lock used by the copy and validation processes. It removes
+only the known staged files. It excludes exactly the substituted live
+databases and their WAL, SHM and rollback journal sidecars, while including the original image
+references and all other persistent Plex metadata. The XFS snapshot and the
+two database captures have separate timestamps. This is not a coordinated
+stopped application-state capture. Retain the verified stopped archives
+for that recovery boundary and obtain approval before a new stopped capture.
+
+Select a verified snapshot by ID and restore its capture subtree into an
+empty mode-0700 scratch directory. For example on Blacktop:
+
+```bash
+sudo restic --repository-file /etc/app-state-backup/secondary \
+  --password-file /etc/app-state-backup/secondary.password \
+  -o 'sftp.args=-F /etc/app-state-backup/ssh_config' restore \
+  "${snapshot_id}:/run/app-state-backup/capture" --verify --target "$scratch"
+```
+
+The restore contains `root/`, `databases/` and `receipt.json`. Verify the
+receipt and move the validated database copies into the matching Plex
+`Plug-in Support/Databases` directory inside the staged tree. Preserve the
+restored owners, modes, ACLs and xattrs. Reapply current service-specific
+SELinux policy and regenerate normal managed units instead of overlaying
+`/etc`. Use [the Fedora recovery guide](fedora-media-server.md#restore-state-and-deploy)
+for application start order and trusted access.
+
+The validator uses the recorded Plex image with networking disabled and
+runs only its SQLite executable. For initial acceptance verify Plex identity
+and representative metadata, then check Technitium in an isolated network
+with no route to the live cluster. Compare authorised zone answers, DNSSEC
+and trust material, and prove that the member identity is complete without
+joining production. Keep recovered Tailscale, SSH and DNS identities away
+from live services. Never substitute the whole recovery tree over a running
+host.
+
+Future Rocky sources can supply a capture adapter with `prepare`,
+`verify` and `cleanup` operations. The adapter exposes allowlisted stable
+paths and validated artifacts under the capture workspace and returns its
+manifest. Use guarded ZFS snapshots where appropriate and retain
+application-specific exports for database consistency. Keep recovery
+repositories and credentials independent of the workload's own pools.

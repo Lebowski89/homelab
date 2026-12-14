@@ -1,0 +1,25 @@
+---
+app_state_backup_side: ""
+app_state_backup_stream: ""
+app_state_backup_profile: ""
+app_state_backup_schedule_enabled: false
+app_state_backup_private_dir: ""
+app_state_backup_metrics_dir: /var/lib/node_exporter/textfile_collector
+app_state_backup_capacity_path: ""
+app_state_backup_secondary_sftp_host: ""
+app_state_backup_retention:
+  daily: 14
+  weekly: 8
+  monthly: 12
+app_state_backup_schedules:
+  publish: "*-*-* 04:40:00"
+  mirror: "*-*-* 07:10:00"
+  maintain: "Sun *-*-* 09:10:00"
+  restore: "*-*-01 11:10:00"
+app_state_backup_restore_sample:
+  - receipt.json
+  - databases
+  - root/opt/plex/Library/Application Support/Plex Media Server/Preferences.xml
+  - root/opt/technitium-recovery
+app_state_backup_transport_keys:
+  - ssh-backup

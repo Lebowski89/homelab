@@ -127,11 +127,13 @@ The verified N100 stopped-state archive is on Blacktop and Unraid.
 Keep the private archive key, ciphertext digests and receipts
 independently accessible. The migration archive includes the complete
 Tautulli history and pre-Fedora state. It does not cover newer Fedora
-changes. The Fedora host currently has no recurring appdata backup
-timer or cron job, and the PostgreSQL backup job does not cover it.
+changes. The [Restic application-state backup guide](application-state-backups.md)
+describes the recurring capture, protected copy and isolated restore.
+Keep the stopped-state archives until the recurring stream has passed its
+initial recovery checks.
 
-Use the existing encrypted archive and second-copy procedure for each
-new recovery point. Coordinate a maintenance window before capturing
+Use the existing encrypted archive and second-copy procedure for a new
+coordinated stopped-state recovery point. Coordinate a maintenance window before capturing
 the writable trees. Pause both Plex integrations, stop the selected
 writers, and verify the fallback DNS path before quiescing Technitium.
 Keep writers stopped through capture. Record `/opt/plex`,
