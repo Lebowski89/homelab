@@ -6,6 +6,11 @@
       - app_state_backup_stream is match('^[a-z][a-z0-9_-]+$')
       - app_state_backup_profile == 'fedora-media' or app_state_backup_profile == ''
       - app_state_backup_schedule_enabled is boolean
+      - app_state_backup_wake_system is boolean
+      - not app_state_backup_wake_system or app_state_backup_side == 'destination'
+      - not app_state_backup_wake_system or app_state_backup_mirror_wait_seconds > 0
+      - app_state_backup_primary_ready_wait_seconds is integer and 0 <= app_state_backup_primary_ready_wait_seconds <= 1800
+      - app_state_backup_mirror_wait_seconds is integer and 0 <= app_state_backup_mirror_wait_seconds <= 7200
       - app_state_backup_private_dir is match('^/[^\r\n]+$')
       - app_state_backup_side != 'destination' or app_state_backup_capacity_path is match('^/[^\r\n]+$')
       - app_state_backup_secondary_sftp_host is match('^[a-zA-Z0-9_-]*$')
@@ -133,6 +138,8 @@
         'metrics_dir': app_state_backup_metrics_dir,
         'capacity_path': app_state_backup_capacity_path,
         'secondary_sftp_host': app_state_backup_secondary_sftp_host,
+        'primary_ready_wait_seconds': app_state_backup_primary_ready_wait_seconds,
+        'mirror_wait_seconds': app_state_backup_mirror_wait_seconds,
         'retention': app_state_backup_retention
       } | to_nice_json }}
     dest: /etc/app-state-backup/config.json

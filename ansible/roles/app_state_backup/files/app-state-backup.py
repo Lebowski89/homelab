@@ -25,6 +25,7 @@ MAX_AGE = 36 * 3600
 ABANDONED_AGE = 7 * 86400
 LOCK_WAIT_SECONDS = 3 * 3600
 LOCK_RETRY_SECONDS = 5
+PRIMARY_RETRY_SECONDS = 15
 METRICS = (
     "last_attempt",
     "last_success",
@@ -55,7 +56,7 @@ def execute(*args, timeout=7200, input_data=None):
     return result.stdout
 
 
-def restic(repository, *args):
+def restic(repository, *args, timeout=7200):
     return execute(
         "/usr/bin/restic",
         "--repository-file",
@@ -67,6 +68,7 @@ def restic(repository, *args):
         "-o",
         "sftp.args=" + " ".join(ssh_options()),
         *args,
+        timeout=timeout,
     )
 
 
@@ -107,8 +109,8 @@ def snapshot_id(value):
     return value
 
 
-def snapshots(repository, stream, tags=VERIFIED):
-    items = json.loads(restic(repository, "snapshots", "--json", "--host", stream, "--tag", tags))
+def snapshots(repository, stream, tags=VERIFIED, *, timeout=7200):
+    items = json.loads(restic(repository, "snapshots", "--json", "--host", stream, "--tag", tags, timeout=timeout))
     for item in items:
         snapshot_id(item["id"])
     return items
@@ -129,6 +131,27 @@ def exact_snapshot(repository, stream, tag):
     return matches[0]
 
 
+def wait_for_primary(probe, seconds, failure_message):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            result = probe(timeout=min(20, max(1, deadline - time.monotonic())))
+        except CommandFailure as error:
+            # Restic uses status 1 for transport failures. Specific errors,
+            # including missing repository and wrong password, remain fatal.
+            if error.code != 1:
+                raise
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            if result is not None:
+                return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(failure_message)
+        time.sleep(min(PRIMARY_RETRY_SECONDS, remaining))
+
+
 def publish(config, state):
     adapter = config["capture"]
     state["capture_failed"] = 1
@@ -140,7 +163,15 @@ def publish(config, state):
     execute(adapter, "cleanup", str(CAPTURE), timeout=180)
     state["capture_failed"] = 0
     state["upload_failed"] = 1
-    restic("primary", "cat", "config")
+    ready_wait = config.get("primary_ready_wait_seconds", 0)
+    if ready_wait:
+        wait_for_primary(
+            lambda *, timeout: restic("primary", "cat", "config", timeout=timeout),
+            ready_wait,
+            "The primary Restic repository was not ready before the capture deadline",
+        )
+    else:
+        restic("primary", "cat", "config")
     state["upload_failed"] = 0
     state["capture_failed"] = 1
     run = "run-" + uuid.uuid4().hex
@@ -219,7 +250,23 @@ def newest(repository, stream):
 
 def copy_to_secondary(config):
     stream = config["stream"]
-    source = newest("primary", stream)
+    mirror_wait = config.get("mirror_wait_seconds", 0)
+    if mirror_wait:
+        today = datetime.date.today()
+
+        def fresh_primary(*, timeout):
+            points = snapshots("primary", stream, timeout=timeout)
+            if not points:
+                return None
+            latest = max(points, key=captured_at)
+            timestamp = captured_at(latest)
+            if timestamp > time.time():
+                raise RuntimeError("Newest verified primary recovery point is in the future")
+            return latest if datetime.datetime.fromtimestamp(timestamp).date() == today else None
+
+        source = wait_for_primary(fresh_primary, mirror_wait, "No verified primary recovery point was published today")
+    else:
+        source = newest("primary", stream)
     source_receipt = receipt("primary", source)
     run = source_receipt["run"]
     if source_receipt["stream"] != stream or run not in source["tags"] or not re.fullmatch(r"run-[a-f0-9]{32}", run):

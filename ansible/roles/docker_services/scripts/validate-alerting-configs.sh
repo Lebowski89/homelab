@@ -215,6 +215,12 @@ render(
     out / "backup-enabled-infrastructure.yml",
     app_state_backup_alert_streams=["fedora-media"],
 )
+render(
+    rules_dir / "infrastructure.yml.j2",
+    out / "backup-sleeping-infrastructure.yml",
+    app_state_backup_alert_streams=["fedora-media"],
+    app_state_backup_sleeping_streams=["fedora-media"],
+)
 
 # The deployed Prometheus config intentionally points at /etc/prometheus/rules/*.yml.
 # For validation, write local/Docker variants whose rule_files path points at the
@@ -296,11 +302,13 @@ for rule_file in "${rule_files[@]}"; do
     check rules "${rule_file}"
 done
 
-run_tool \
-  "${PROM_IMAGE}" \
-  promtool \
-  "check rules /rendered/backup-enabled-infrastructure.yml" \
-  check rules "${OUT_DIR}/backup-enabled-infrastructure.yml"
+for backup_rules in backup-enabled-infrastructure.yml backup-sleeping-infrastructure.yml; do
+  run_tool \
+    "${PROM_IMAGE}" \
+    promtool \
+    "check rules /rendered/${backup_rules}" \
+    check rules "${OUT_DIR}/${backup_rules}"
+done
 
 run_tool \
   "${ALERTMANAGER_IMAGE}" \

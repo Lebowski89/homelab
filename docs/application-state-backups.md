@@ -133,6 +133,52 @@ local lock. The six-hour service timeout leaves at least three hours for
 work after the wait. If the lock wait is exhausted, systemd records a failed
 unit and the journal identifies the contention.
 
+### Destinations that normally suspend
+
+Blacktop can use the existing replication timer as its RTC alarm. Set these
+values in the private inventory after proving an actual suspend and wake on
+the workstation. Keep both hosts on the same calendar timezone.
+
+| Host | Setting | Blacktop deployment |
+| --- | --- | --- |
+| Fedora | `app_state_backup_primary_ready_wait_seconds` | `900` |
+| Blacktop | `app_state_backup_wake_system` | `true` |
+| Blacktop | `app_state_backup_mirror_wait_seconds` | `7200` |
+| Blacktop | `app_state_backup_schedules.mirror` | `*-*-* 06:15:00 Australia/Melbourne` |
+
+The 06:15 timer wakes Blacktop ahead of Fedora's 06:30 upload. It has no
+jitter. The mirror waits for a verified primary point from the current local
+day. Fedora retries the pinned SFTP repository probe before mounting its
+capture snapshot. An unavailable destination eventually fails the source job
+and leaves the previous recovery points in place. If the workstation is
+powered off or misses the alarm, bring it online and verify the source and
+mirror results. The source job's bounded retry can still complete a late
+resume within its readiness window.
+
+Each destination job holds a logind inhibitor during work and for another
+65 seconds so the 30-second scrape can collect its result. The existing
+maintenance and restore timers can wake the workstation separately if it
+suspends between jobs. The last exiting job releases its inhibitor. The jobs
+leave sleep timing to the desktop and never request suspension.
+
+In the private monitoring inventory set `prometheus_expected_sleep_hosts`
+to include `blacktop` and `app_state_backup_sleeping_streams` to include
+`fedora-media`. The opt-in excludes that host's exporter from generic
+availability alerts. Backup alerts use the existing samples retained in
+Prometheus during sleep. They evaluate actual failed runs and raise a stale
+point alert when the protected recovery point reaches 36 hours or its
+evidence has been missing that long. Keep Prometheus retention beyond that
+lookback. The always-on Fedora source reports an unsuccessful readiness
+probe even when Blacktop never wakes.
+
+RTC wake is for suspend on verified hardware. Powered-off wake requires
+separate firmware and NIC acceptance. Blacktop's wired NIC advertises
+magic-packet wake but had no link and Wake-on-LAN was disabled. Its connected
+Wi-Fi driver advertises WoWLAN but that device's wake and WoWLAN were also
+disabled. Neither mode is an established fallback. Test only with the
+operator's approval, a saved desktop session and a way to wake the machine
+physically if its RTC alarm fails.
+
 Enable the schedule with the same play and
 `app_state_backup_schedule_enabled: true` on both hosts. Add
 `fedora-media` to `app_state_backup_alert_streams` in the managed Prometheus

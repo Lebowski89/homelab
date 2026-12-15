@@ -95,6 +95,9 @@ scrape_configs:
         labels:
           instance: "{{ host }}"
           source: "netbox"
+{% if host in (prometheus_expected_sleep_hosts | default([])) %}
+          expected_sleep: "true"
+{% endif %}
 {% if host in (alloy.resolved_hosts | default([])) %}
 {% set native_config = svcfiles.alloy.targets.native.native.config %}
 {% set unit = hostvars[host].alloy_native_service_name | default(native_config.service_name) %}
