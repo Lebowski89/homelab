@@ -427,7 +427,7 @@ def test_sleeping_destination_alerts_keep_recovery_evidence(tmp_path):
         )
         (tmp_path / filename).write_text(rules)
     stream = ',stream="fedora-media"'
-    mirror_labels = {"instance": "blacktop", "operation": "mirror", "stream": "fedora-media"}
+    mirror_labels = {"instance": "blacktop", "operation": "mirror", "stream": "fedora-media", "expected_sleep": "true"}
     tests = [
         {
             "interval": "5m",
@@ -435,7 +435,14 @@ def test_sleeping_destination_alerts_keep_recovery_evidence(tmp_path):
                 {"series": 'up{instance="blacktop",job="node-exporter",expected_sleep="true"}', "values": "0+0x440"},
                 {"series": 'up{instance="server",job="node-exporter"}', "values": "0+0x440"},
                 {"series": 'app_state_backup_recovery_point{operation="publish"' + stream + "}", "values": "0+300x440"},
-                {"series": 'app_state_backup_recovery_point{instance="blacktop",operation="mirror"' + stream + "}", "values": "0 0 stale"},
+                {
+                    "series": 'app_state_backup_recovery_point{instance="blacktop",operation="mirror",expected_sleep="true"' + stream + "}",
+                    "values": "0 0 stale",
+                },
+                {
+                    "series": 'app_state_backup_recovery_point{instance="blacktop",operation="mirror"' + stream + "}",
+                    "values": "-129600 stale",
+                },
                 {"series": 'app_state_backup_last_run_success{instance="plex",operation="publish"' + stream + "}", "values": "0+0x5"},
             ],
             "alert_rule_test": [
