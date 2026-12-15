@@ -119,6 +119,34 @@ def test_publish_waits_for_repository_before_staging(workflow, monkeypatch, read
         assert state["upload_failed"] == 1
 
 
+@pytest.mark.parametrize("resumes", [True, False])
+def test_wake_job_waits_for_logind_before_acquiring_inhibitor(workflow, monkeypatch, resumes):
+    clock = 0
+    probes = []
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def read_logind(*args, timeout):
+        assert args[0] == "/usr/bin/busctl" and args[-1] == "PreparingForSleep"
+        assert 0 < timeout <= 5
+        probes.append(clock)
+        return b"b false\n" if resumes and clock == 1 else b"b true\n"
+
+    monkeypatch.setattr(workflow, "RESUME_WAIT_SECONDS", 3)
+    monkeypatch.setattr(workflow.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(workflow.time, "sleep", sleep)
+    monkeypatch.setattr(workflow, "execute", read_logind)
+    if resumes:
+        workflow.wait_for_resume()
+        assert probes == [0, 1]
+    else:
+        with pytest.raises(RuntimeError, match="Logind did not finish resuming"):
+            workflow.wait_for_resume()
+        assert probes == [0, 1, 2]
+
+
 def test_early_mirror_waits_for_todays_verified_primary(workflow, monkeypatch):
     import datetime
 

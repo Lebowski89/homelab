@@ -26,6 +26,7 @@ ABANDONED_AGE = 7 * 86400
 LOCK_WAIT_SECONDS = 3 * 3600
 LOCK_RETRY_SECONDS = 5
 PRIMARY_RETRY_SECONDS = 15
+RESUME_WAIT_SECONDS = 60
 METRICS = (
     "last_attempt",
     "last_success",
@@ -391,6 +392,29 @@ def wait_for_lock(lock):
             time.sleep(min(LOCK_RETRY_SECONDS, remaining))
 
 
+def wait_for_resume():
+    deadline = time.monotonic() + RESUME_WAIT_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Logind did not finish resuming before the sleep inhibitor deadline")
+        state = execute(
+            "/usr/bin/busctl",
+            "--system",
+            "get-property",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "PreparingForSleep",
+            timeout=min(5, remaining),
+        ).strip()
+        if state == b"b false":
+            return
+        if state != b"b true":
+            raise RuntimeError("Unexpected logind sleep state")
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+
+
 def collect_capacity(config, action, state):
     state.update(available_bytes=None, secondary_available_bytes=None)
     if config.get("capacity_path"):
@@ -443,7 +467,10 @@ def run(action):
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     try:
-        run(sys.argv[1])
+        if sys.argv[1] == "wait-for-resume":
+            wait_for_resume()
+        else:
+            run(sys.argv[1])
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired, StopIteration) as error:
         logging.error("%s failed (%s)", sys.argv[1], type(error).__name__)
         if isinstance(error, RuntimeError):

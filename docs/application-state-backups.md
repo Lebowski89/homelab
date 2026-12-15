@@ -147,13 +147,15 @@ the workstation. Keep both hosts on the same calendar timezone.
 | Blacktop | `app_state_backup_schedules.mirror` | `*-*-* 06:15:00 Australia/Melbourne` |
 
 The 06:15 timer wakes Blacktop ahead of Fedora's 06:30 upload. It has no
-jitter. The mirror waits for a verified primary point from the current local
-day. Fedora retries the pinned SFTP repository probe before mounting its
-capture snapshot. An unavailable destination eventually fails the source job
-and leaves the previous recovery points in place. If the workstation is
-powered off or misses the alarm, bring it online and verify the source and
-mirror results. The source job's bounded retry can still complete a late
-resume within its readiness window.
+jitter. The backup unit gives logind up to one minute to finish resuming
+before acquiring the sleep inhibitor. The mirror waits for a verified
+primary point from the current local day. Fedora retries the pinned SFTP
+repository probe before mounting its capture snapshot. An unavailable
+destination eventually fails the source job and leaves the previous
+recovery points in place. If the workstation is powered off or misses the
+alarm, bring it online and verify the source and mirror results. The source
+job's bounded retry can still complete a late resume within its readiness
+window.
 
 Each destination job holds a logind inhibitor during work and for another
 65 seconds so the 30-second scrape can collect its result. The existing
@@ -171,13 +173,14 @@ evidence has been missing that long. Keep Prometheus retention beyond that
 lookback. The always-on Fedora source reports an unsuccessful readiness
 probe even when Blacktop never wakes.
 
-RTC wake is for suspend on verified hardware. Powered-off wake requires
-separate firmware and NIC acceptance. Blacktop's wired NIC advertises
-magic-packet wake but had no link and Wake-on-LAN was disabled. Its connected
-Wi-Fi driver advertises WoWLAN but that device's wake and WoWLAN were also
-disabled. Neither mode is an established fallback. Test only with the
-operator's approval, a saved desktop session and a way to wake the machine
-physically if its RTC alarm fails.
+Blacktop resumed from deep suspend on a two-minute RTC alarm with the lid
+open, rejoined Wi-Fi and accepted the pinned Fedora SFTP connection.
+Powered-off wake requires separate firmware and NIC acceptance. Blacktop's
+wired NIC advertises magic-packet wake but had no link and Wake-on-LAN was
+disabled. Its connected Wi-Fi driver advertises WoWLAN but that device's
+wake and WoWLAN were also disabled. Neither mode is an established fallback.
+Test only with the operator's approval, a saved desktop session and a way
+to wake the machine physically if its RTC alarm fails.
 
 Enable the schedule with the same play and
 `app_state_backup_schedule_enabled: true` on both hosts. Add
