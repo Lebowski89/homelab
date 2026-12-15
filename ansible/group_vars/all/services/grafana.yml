@@ -13,7 +13,7 @@ grafana:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: "docker.io/grafana/grafana:13.3.0-ubuntu@sha256:c89c524ca215ce8909f3a481d830058f52fd94a6c94c94b6db92fe42e2bac7a4"
+  image: "docker.io/grafana/grafana:13.4.0-ubuntu@sha256:f2d699e83b60c9c5e2b38b4838d2757952bf1ac3eabc180b945e5e56972a3f25"
   user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
