@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 CONFIG = Path("/etc/app-state-backup")
@@ -25,6 +26,8 @@ MAX_AGE = 36 * 3600
 ABANDONED_AGE = 7 * 86400
 LOCK_WAIT_SECONDS = 3 * 3600
 LOCK_RETRY_SECONDS = 5
+PRIMARY_RETRY_SECONDS = 15
+RESUME_WAIT_SECONDS = 60
 METRICS = (
     "last_attempt",
     "last_success",
@@ -55,7 +58,7 @@ def execute(*args, timeout=7200, input_data=None):
     return result.stdout
 
 
-def restic(repository, *args):
+def restic(repository, *args, timeout=7200):
     return execute(
         "/usr/bin/restic",
         "--repository-file",
@@ -67,6 +70,7 @@ def restic(repository, *args):
         "-o",
         "sftp.args=" + " ".join(ssh_options()),
         *args,
+        timeout=timeout,
     )
 
 
@@ -107,8 +111,8 @@ def snapshot_id(value):
     return value
 
 
-def snapshots(repository, stream, tags=VERIFIED):
-    items = json.loads(restic(repository, "snapshots", "--json", "--host", stream, "--tag", tags))
+def snapshots(repository, stream, tags=VERIFIED, *, timeout=7200):
+    items = json.loads(restic(repository, "snapshots", "--json", "--host", stream, "--tag", tags, timeout=timeout))
     for item in items:
         snapshot_id(item["id"])
     return items
@@ -129,6 +133,27 @@ def exact_snapshot(repository, stream, tag):
     return matches[0]
 
 
+def wait_for_primary(probe, seconds, failure_message):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            result = probe(timeout=min(20, max(1, deadline - time.monotonic())))
+        except CommandFailure as error:
+            # Restic uses status 1 for transport failures. Specific errors,
+            # including missing repository and wrong password, remain fatal.
+            if error.code != 1:
+                raise
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            if result is not None:
+                return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(failure_message)
+        time.sleep(min(PRIMARY_RETRY_SECONDS, remaining))
+
+
 def publish(config, state):
     adapter = config["capture"]
     state["capture_failed"] = 1
@@ -140,7 +165,15 @@ def publish(config, state):
     execute(adapter, "cleanup", str(CAPTURE), timeout=180)
     state["capture_failed"] = 0
     state["upload_failed"] = 1
-    restic("primary", "cat", "config")
+    ready_wait = config.get("primary_ready_wait_seconds", 0)
+    if ready_wait:
+        wait_for_primary(
+            lambda *, timeout: restic("primary", "cat", "config", timeout=timeout),
+            ready_wait,
+            "The primary Restic repository was not ready before the capture deadline",
+        )
+    else:
+        restic("primary", "cat", "config")
     state["upload_failed"] = 0
     state["capture_failed"] = 1
     run = "run-" + uuid.uuid4().hex
@@ -219,7 +252,23 @@ def newest(repository, stream):
 
 def copy_to_secondary(config):
     stream = config["stream"]
-    source = newest("primary", stream)
+    mirror_wait = config.get("mirror_wait_seconds", 0)
+    if mirror_wait:
+
+        def fresh_primary(*, timeout):
+            points = snapshots("primary", stream, timeout=timeout)
+            if not points:
+                return None
+            latest = max(points, key=captured_at)
+            timestamp = captured_at(latest)
+            now = time.time()
+            if timestamp > now:
+                raise RuntimeError("Newest verified primary recovery point is in the future")
+            return latest if datetime.date.fromtimestamp(timestamp) == datetime.date.fromtimestamp(now) else None
+
+        source = wait_for_primary(fresh_primary, mirror_wait, "No verified primary recovery point was published today")
+    else:
+        source = newest("primary", stream)
     source_receipt = receipt("primary", source)
     run = source_receipt["run"]
     if source_receipt["stream"] != stream or run not in source["tags"] or not re.fullmatch(r"run-[a-f0-9]{32}", run):
@@ -344,6 +393,29 @@ def wait_for_lock(lock):
             time.sleep(min(LOCK_RETRY_SECONDS, remaining))
 
 
+def wait_for_resume():
+    deadline = time.monotonic() + RESUME_WAIT_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Logind did not finish resuming before the sleep inhibitor deadline")
+        state = execute(
+            "/usr/bin/busctl",
+            "--system",
+            "get-property",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "PreparingForSleep",
+            timeout=min(5, remaining),
+        ).strip()
+        if state == b"b false":
+            return
+        if state != b"b true":
+            raise RuntimeError("Unexpected logind sleep state")
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+
+
 def collect_capacity(config, action, state):
     state.update(available_bytes=None, secondary_available_bytes=None)
     if config.get("capacity_path"):
@@ -358,7 +430,8 @@ def collect_capacity(config, action, state):
             logging.warning("Protected backup storage capacity is unavailable")
 
 
-def run(action):
+@contextmanager
+def operation_state(action):
     os.umask(0o077)
     config = json.loads((CONFIG / "config.json").read_text())
     metric_path = Path(config["metrics_dir"]) / f"app_state_backup_{config['stream']}_{action}.prom"
@@ -368,6 +441,29 @@ def run(action):
         state = dict.fromkeys(METRICS, 0)
         if state_path.is_file():
             state.update(json.loads(state_path.read_text()))
+        try:
+            yield config, state
+        finally:
+            atomic_write(state_path, json.dumps(state))
+            labels = f'stream="{config["stream"]}",operation="{action}"'
+            metrics = "".join(f"app_state_backup_{key}{{{labels}}} {'NaN' if value is None else value}\n" for key, value in state.items())
+            atomic_write(metric_path, metrics, mode=0o644)
+
+
+def resume_gate(action):
+    if action not in ("mirror", "maintain", "restore", "restore-full"):
+        raise ValueError("Unsupported destination backup operation")
+    started = int(time.time())
+    try:
+        wait_for_resume()
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        with operation_state(action) as (_, state):
+            state.update(last_attempt=started, last_run_success=0)
+        raise
+
+
+def run(action):
+    with operation_state(action) as (config, state):
         started = int(time.time())
         state.update(last_attempt=started, last_run_success=0)
         state.update(capture_failed=0, database_validation_failed=0, upload_failed=0)
@@ -387,16 +483,17 @@ def run(action):
         finally:
             state["duration"] = int(time.time()) - started
             collect_capacity(config, action, state)
-            atomic_write(state_path, json.dumps(state))
-            labels = f'stream="{config["stream"]}",operation="{action}"'
-            metrics = "".join(f"app_state_backup_{key}{{{labels}}} {'NaN' if value is None else value}\n" for key, value in state.items())
-            atomic_write(metric_path, metrics, mode=0o644)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     try:
-        run(sys.argv[1])
+        if sys.argv[1] == "wait-for-resume":
+            if len(sys.argv) != 3:
+                raise ValueError("Specify the destination backup operation for the resume gate")
+            resume_gate(sys.argv[2])
+        else:
+            run(sys.argv[1])
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired, StopIteration) as error:
         logging.error("%s failed (%s)", sys.argv[1], type(error).__name__)
         if isinstance(error, RuntimeError):

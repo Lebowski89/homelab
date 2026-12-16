@@ -2,7 +2,7 @@ groups:
   - name: node-exporter.rules
     rules:
       - alert: NodeExporterDown
-        expr: up{job="node-exporter"} == 0
+        expr: up{job="node-exporter",expected_sleep!="true"} == 0
         for: 5m
         labels:
           severity: critical

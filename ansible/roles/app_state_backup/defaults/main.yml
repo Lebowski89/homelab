@@ -3,6 +3,9 @@ app_state_backup_side: ""
 app_state_backup_stream: ""
 app_state_backup_profile: ""
 app_state_backup_schedule_enabled: false
+app_state_backup_wake_system: false
+app_state_backup_primary_ready_wait_seconds: 0
+app_state_backup_mirror_wait_seconds: 0
 app_state_backup_private_dir: ""
 app_state_backup_metrics_dir: /var/lib/node_exporter/textfile_collector
 app_state_backup_capacity_path: ""

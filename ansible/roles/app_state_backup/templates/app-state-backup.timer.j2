@@ -5,8 +5,15 @@ Description=Schedule application state backup {{ app_state_backup_operation }}
 [Timer]
 OnCalendar={{ app_state_backup_schedules[app_state_backup_operation] }}
 Persistent=true
+{% if app_state_backup_wake_system %}
+WakeSystem=true
+{% endif %}
+{% if app_state_backup_wake_system and app_state_backup_operation == 'mirror' %}
+AccuracySec=1s
+{% else %}
 RandomizedDelaySec=10m
 AccuracySec=1m
+{% endif %}
 
 [Install]
 WantedBy=timers.target

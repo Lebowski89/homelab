@@ -1,5 +1,6 @@
 """Check that the backup workflow promotes and copies only complete captures."""
 
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -10,10 +11,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 BACKUP = Path(__file__).resolve().parents[2] / "ansible/roles/app_state_backup/files/app-state-backup.py"
 FEDORA_CAPTURE = BACKUP.with_name("fedora-media-capture.py")
 FEDORA_VALIDATE = BACKUP.with_name("fedora-media-validate.py")
+RULES = BACKUP.parents[2] / "service_common/templates/configs/prometheus/rules"
 
 
 def load_backup_script(path):
@@ -74,6 +77,155 @@ def test_incomplete_snapshot_is_never_promoted(workflow, monkeypatch):
         workflow.publish({"capture": "adapter", "stream": "sample"}, {})
     assert calls == ["cleanup", "cat", "prepare", "backup", "cleanup"]
     assert not workflow.CAPTURE.exists()
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_publish_waits_for_repository_before_staging(workflow, monkeypatch, ready):
+    attempts = []
+    stages = []
+    clock = 0
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def restic(*args, timeout):
+        assert args == ("primary", "cat", "config")
+        assert 0 < timeout <= 20
+        attempts.append(clock)
+        if not ready or len(attempts) == 1:
+            raise workflow.CommandFailure("restic", 1)
+        return b"{}"
+
+    def adapter(_capture, action, _path, **_kwargs):
+        stages.append(action)
+        if action == "prepare":
+            assert len(attempts) == 2
+            raise RuntimeError("stop after confirming readiness")
+
+    monkeypatch.setattr(workflow.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(workflow.time, "sleep", sleep)
+    monkeypatch.setattr(workflow, "restic", restic)
+    monkeypatch.setattr(workflow, "execute", adapter)
+    state = {}
+    error = "confirming readiness" if ready else "not ready before the capture deadline"
+    with pytest.raises(RuntimeError, match=error):
+        workflow.publish({"capture": "adapter", "stream": "sample", "primary_ready_wait_seconds": 16}, state)
+    if ready:
+        assert stages == ["cleanup", "prepare", "cleanup"]
+        assert state["upload_failed"] == 0
+    else:
+        assert attempts[0] == 0 and attempts[-1] <= 16
+        assert stages == ["cleanup"]
+        assert state["upload_failed"] == 1
+
+
+@pytest.mark.parametrize("resumes", [True, False])
+def test_wake_job_waits_for_logind_before_acquiring_inhibitor(workflow, monkeypatch, resumes):
+    clock = 0
+    probes = []
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def read_logind(*args, timeout):
+        assert args[0] == "/usr/bin/busctl" and args[-1] == "PreparingForSleep"
+        assert 0 < timeout <= 5
+        probes.append(clock)
+        return b"b false\n" if resumes and clock == 1 else b"b true\n"
+
+    monkeypatch.setattr(workflow, "RESUME_WAIT_SECONDS", 3)
+    monkeypatch.setattr(workflow.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(workflow.time, "sleep", sleep)
+    monkeypatch.setattr(workflow, "execute", read_logind)
+    if resumes:
+        workflow.resume_gate("mirror")
+        assert probes == [0, 1]
+        assert list(workflow.STATE.iterdir()) == []
+    else:
+        with pytest.raises(RuntimeError, match="Logind did not finish resuming"):
+            workflow.wait_for_resume()
+        assert probes == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    ("operation", "failure"),
+    [("mirror", "deadline"), ("maintain", "busctl"), ("restore", "busctl_timeout"), ("restore-full", "unexpected")],
+)
+def test_failed_resume_records_attempt_without_changing_recovery_evidence(workflow, tmp_path, monkeypatch, operation, failure):
+    started = 2_000_000_000
+    previous = dict.fromkeys(workflow.METRICS, 0) | {
+        "last_attempt": started - 110,
+        "last_success": started - 100,
+        "last_run_success": 1,
+        "recovery_point": started - 200,
+        "available_bytes": 12345,
+    }
+    path = workflow.STATE / f"{operation}.json"
+    path.write_text(json.dumps(previous))
+    (workflow.CONFIG / "config.json").write_text(json.dumps({"metrics_dir": str(tmp_path), "stream": "sample"}))
+    clock = iter([0, 0, 60, 60])
+
+    def read_logind(*args, **_kwargs):
+        assert args[0] == "/usr/bin/busctl" and args[-1] == "PreparingForSleep"
+        if failure == "busctl":
+            raise workflow.CommandFailure("busctl", 1)
+        if failure == "busctl_timeout":
+            raise subprocess.TimeoutExpired("busctl", 5)
+        return b"b true" if failure == "deadline" else b"invalid"
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("A resume gate must not access repositories or probe capacity")
+
+    monkeypatch.setattr(workflow.time, "time", lambda: started)
+    monkeypatch.setattr(workflow.time, "monotonic", lambda: next(clock, 60))
+    monkeypatch.setattr(workflow.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(workflow, "execute", read_logind)
+    monkeypatch.setattr(workflow, "restic", unexpected)
+    monkeypatch.setattr(workflow, "collect_capacity", unexpected)
+    error = subprocess.TimeoutExpired if failure == "busctl_timeout" else RuntimeError
+    with pytest.raises(error):
+        workflow.resume_gate(operation)
+    expected = previous | {"last_attempt": started, "last_run_success": 0}
+    assert json.loads(path.read_text()) == expected
+    labels = f'stream="sample",operation="{operation}"'
+    metric_path = tmp_path / f"app_state_backup_sample_{operation}.prom"
+    assert set(metric_path.read_text().splitlines()) == {f"app_state_backup_{key}{{{labels}}} {value}" for key, value in expected.items()}
+
+
+@pytest.mark.parametrize("crosses_midnight", [False, True])
+def test_early_mirror_waits_for_todays_verified_primary(workflow, monkeypatch, crosses_midnight):
+    now = datetime.datetime(2026, 1, 16, 0, 0, 5).timestamp()
+    clock = now - 10 if crosses_midnight else now
+    today = {"time": datetime.datetime.fromtimestamp(now).astimezone().isoformat(), "id": "a" * 64, "tags": ["run-" + "a" * 32]}
+    old = {"time": datetime.datetime.fromtimestamp(now - 2 * 86400).astimezone().isoformat(), "id": "b" * 64}
+    listings = iter([[old], [old, today]])
+    attempts = []
+    calls = []
+
+    def sleep(seconds):
+        nonlocal clock
+        attempts.append(seconds)
+        clock = now
+
+    def snapshots(repository, stream, *, timeout):
+        assert (repository, stream) == ("primary", "sample")
+        return next(listings)
+
+    def receipt(_repository, snapshot):
+        assert snapshot is today
+        return {"run": today["tags"][0], "stream": "sample"}
+
+    monkeypatch.setattr(workflow.time, "time", lambda: clock)
+    monkeypatch.setattr(workflow.time, "sleep", sleep)
+    monkeypatch.setattr(workflow, "snapshots", snapshots)
+    monkeypatch.setattr(workflow, "receipt", receipt)
+    monkeypatch.setattr(workflow, "exact_snapshot", lambda *_args: today)
+    monkeypatch.setattr(workflow, "restic", lambda *args: calls.append(args))
+    assert workflow.copy_to_secondary({"stream": "sample", "mirror_wait_seconds": 30}) == (int(now), 0)
+    assert attempts == [workflow.PRIMARY_RETRY_SECONDS]
+    assert calls[0][-1] == today["id"]
 
 
 def test_destination_forgets_only_old_unverified_candidate_ids(workflow, monkeypatch):
@@ -311,6 +463,118 @@ def test_actual_fedora_restore_validator(fedora_recovery_tree, monkeypatch, alte
     else:
         validator.validate(tree, full=True)
         assert len(calls) == 2
+
+
+@pytest.mark.integration
+def test_sleeping_destination_alerts_keep_recovery_evidence(tmp_path):
+    promtool = os.environ.get("PROMTOOL") or shutil.which("promtool")
+    if not promtool:
+        pytest.skip("promtool unavailable")
+    environment = Environment(loader=FileSystemLoader(RULES), undefined=StrictUndefined)
+    files = ["infrastructure.yml", "node-exporter.yml"]
+    for filename in files:
+        rules = environment.get_template(filename + ".j2").render(
+            app_state_backup_alert_streams=["fedora-media"],
+            app_state_backup_sleeping_streams=["fedora-media"],
+        )
+        (tmp_path / filename).write_text(rules)
+    stream = ',stream="fedora-media"'
+    mirror_labels = {"instance": "blacktop", "operation": "mirror", "stream": "fedora-media", "expected_sleep": "true"}
+    tests = [
+        {
+            "interval": "5m",
+            "input_series": [
+                {"series": 'up{instance="blacktop",job="node-exporter",expected_sleep="true"}', "values": "0+0x440"},
+                {"series": 'up{instance="server",job="node-exporter"}', "values": "0+0x440"},
+                {"series": 'app_state_backup_recovery_point{operation="publish"' + stream + "}", "values": "0+300x440"},
+                {
+                    "series": 'app_state_backup_recovery_point{instance="blacktop",operation="mirror",expected_sleep="true"' + stream + "}",
+                    "values": "0 0 stale",
+                },
+                {
+                    "series": 'app_state_backup_recovery_point{instance="blacktop",operation="mirror"' + stream + "}",
+                    "values": "-129600 stale",
+                },
+                {"series": 'app_state_backup_last_run_success{instance="plex",operation="publish"' + stream + "}", "values": "0+0x5"},
+                {
+                    "series": 'app_state_backup_last_run_success{instance="blacktop",operation="mirror",expected_sleep="true"'
+                    + stream
+                    + "}",
+                    "values": "1 0 stale",
+                },
+            ],
+            "alert_rule_test": [
+                {
+                    "eval_time": "15m",
+                    "alertname": "PrometheusTargetDown",
+                    "exp_alerts": [
+                        {
+                            "exp_labels": {"instance": "server", "job": "node-exporter", "severity": "critical"},
+                            "exp_annotations": {
+                                "summary": "Prometheus target down: node-exporter/server",
+                                "description": "Prometheus has been unable to scrape node-exporter on server for 5 minutes.",
+                                "priority": "8",
+                            },
+                        }
+                    ],
+                },
+                {
+                    "eval_time": "15m",
+                    "alertname": "NodeExporterDown",
+                    "exp_alerts": [
+                        {
+                            "exp_labels": {"instance": "server", "job": "node-exporter", "severity": "critical"},
+                            "exp_annotations": {
+                                "summary": "Node exporter down on server",
+                                "description": "Prometheus has been unable to scrape node-exporter on server for 5 minutes.",
+                                "priority": "9",
+                            },
+                        }
+                    ],
+                },
+                {
+                    "eval_time": "15m",
+                    "alertname": "ApplicationStateBackupFailed",
+                    "exp_alerts": [
+                        {
+                            "exp_labels": {"instance": "plex", "operation": "publish", "stream": "fedora-media", "severity": "warning"},
+                            "exp_annotations": {
+                                "summary": "Application state backup operation failed for fedora-media",
+                                "description": "Inspect the backup unit for the operation in the alert labels. "
+                                "The previous verified recovery point remains eligible for recovery.",
+                            },
+                        },
+                        {
+                            "exp_labels": mirror_labels | {"severity": "warning"},
+                            "exp_annotations": {
+                                "summary": "Application state backup operation failed for fedora-media",
+                                "description": "Inspect the backup unit for the operation in the alert labels. "
+                                "The previous verified recovery point remains eligible for recovery.",
+                            },
+                        },
+                    ],
+                },
+                {"eval_time": "35h55m", "alertname": "ApplicationStateBackupStale", "exp_alerts": []},
+                {
+                    "eval_time": "36h",
+                    "alertname": "ApplicationStateBackupStale",
+                    "exp_alerts": [
+                        {
+                            "exp_labels": mirror_labels | {"severity": "critical"},
+                            "exp_annotations": {
+                                "summary": "Application state capture or protected recovery point is stale for fedora-media",
+                                "description": "Confirm the source and independent destination are available and their backup jobs are running.",
+                            },
+                        }
+                    ],
+                },
+            ],
+        }
+    ]
+    fixture = tmp_path / "alerts.json"
+    fixture.write_text(json.dumps({"rule_files": files, "evaluation_interval": "5m", "tests": tests}))
+    result = subprocess.run([promtool, "test", "rules", fixture.name], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.integration

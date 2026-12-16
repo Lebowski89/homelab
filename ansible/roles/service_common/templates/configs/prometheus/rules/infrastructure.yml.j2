@@ -2,7 +2,7 @@ groups:
   - name: infrastructure.rules
     rules:
       - alert: PrometheusTargetDown
-        expr: up{job!~"alertmanager|blackbox-.*|patroni|postgres-exporter"} == 0
+        expr: up{job!~"alertmanager|blackbox-.*|patroni|postgres-exporter",expected_sleep!="true"} == 0
         for: 5m
         labels:
           severity: critical
@@ -61,6 +61,7 @@ groups:
           priority: "6"
 
 {% for backup_stream in app_state_backup_alert_streams | default([]) %}
+{% set sleeping = backup_stream in (app_state_backup_sleeping_streams | default([])) %}
       - alert: ApplicationStateDatabaseBackupInvalid
         expr: app_state_backup_database_validation_failed{stream={{ backup_stream | tojson }},operation="publish"} == 1
         for: 10m
@@ -71,7 +72,13 @@ groups:
           description: "Review the capture unit before attempting another backup. Use an existing verified point for recovery."
 
       - alert: ApplicationStateBackupFailed
+{% if sleeping %}
+        expr: |
+          (app_state_backup_last_run_success{stream={{ backup_stream | tojson }},operation="publish"} == 0)
+          or (last_over_time(app_state_backup_last_run_success{stream={{ backup_stream | tojson }},expected_sleep="true"}[36h]) == 0)
+{% else %}
         expr: app_state_backup_last_run_success{stream={{ backup_stream | tojson }}} == 0
+{% endif %}
         for: 10m
         labels:
           severity: warning
@@ -82,10 +89,17 @@ groups:
       - alert: ApplicationStateBackupStale
         expr: |
           (time() - app_state_backup_last_capture_success{stream={{ backup_stream | tojson }},operation="publish"} > 36 * 3600)
+{% if sleeping %}
+          or (time() - app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="publish"} > 36 * 3600)
+          or (time() - last_over_time(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="mirror",expected_sleep="true"}[36h]) >= 36 * 3600)
+          or absent(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="publish"})
+          or absent_over_time(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="mirror",expected_sleep="true"}[36h])
+{% else %}
           or (time() - app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation=~"publish|mirror"} > 36 * 3600)
           or absent(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="publish"})
           or absent(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="mirror"})
         for: 15m
+{% endif %}
         labels:
           severity: critical
         annotations:
@@ -94,10 +108,17 @@ groups:
 
       - alert: ApplicationStateBackupVerificationStale
         expr: |
+{% if sleeping %}
+          (time() - last_over_time(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="maintain",expected_sleep="true"}[36h]) > 9 * 86400)
+          or (time() - last_over_time(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="restore",expected_sleep="true"}[36h]) > 35 * 86400)
+          or absent_over_time(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="maintain",expected_sleep="true"}[36h])
+          or absent_over_time(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="restore",expected_sleep="true"}[36h])
+{% else %}
           (time() - app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="maintain"} > 9 * 86400)
           or (time() - app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="restore"} > 35 * 86400)
           or absent(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="maintain"})
           or absent(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="restore"})
+{% endif %}
         for: 1h
         labels:
           severity: warning
@@ -107,8 +128,13 @@ groups:
 
       - alert: ApplicationStateBackupCapacityLow
         expr: |
+{% if sleeping %}
+          last_over_time(app_state_backup_available_bytes{stream={{ backup_stream | tojson }},operation="mirror",expected_sleep="true"}[36h]) < 25 * 1024 * 1024 * 1024
+          or last_over_time(app_state_backup_secondary_available_bytes{stream={{ backup_stream | tojson }},operation="mirror",expected_sleep="true"}[36h]) < 25 * 1024 * 1024 * 1024
+{% else %}
           app_state_backup_available_bytes{stream={{ backup_stream | tojson }},operation="mirror"} < 25 * 1024 * 1024 * 1024
           or app_state_backup_secondary_available_bytes{stream={{ backup_stream | tojson }},operation="mirror"} < 25 * 1024 * 1024 * 1024
+{% endif %}
         for: 1h
         labels:
           severity: warning
