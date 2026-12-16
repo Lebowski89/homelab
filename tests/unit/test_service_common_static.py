@@ -641,7 +641,7 @@ def test_manager_owned_compose_and_drift_state_have_single_ordered_writers():
     drift_expression = drift_append["ansible.builtin.set_fact"]["docker_services_image_drift"]
     assert "hostvars[docker_services_primary_manager].docker_services_image_drift" in drift_expression
     assert drift_append["run_once"] is True
-    assert drift_include["when"] == "docker_services_is_deploy_host | bool"
+    assert "docker_services_is_deploy_host | bool" in drift_include["when"]
 
     global_dispatch = operation_tasks(GLOBAL_DISPATCH)
     materialize = next(

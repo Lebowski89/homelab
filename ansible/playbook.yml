@@ -662,7 +662,7 @@
       no_log: true
       when:
         - inventory_hostname == service_catalog_controller_host
-        - service_catalog_action != 'recreate'
+        - service_catalog_action in ['deploy', 'update', 'bootstrap']
         - not ansible_check_mode
         - >-
           (

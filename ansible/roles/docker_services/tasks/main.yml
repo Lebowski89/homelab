@@ -66,7 +66,9 @@
     ################################
 
     - name: Docker services | Check image drift
-      when: docker_services_is_deploy_host | bool
+      when:
+        - docker_services_common_action == 'drift'
+        - docker_services_is_deploy_host | bool
       ansible.builtin.include_tasks:
         file: sub_tasks/drift/image.yml
         apply:
@@ -91,7 +93,9 @@
     - name: Docker services | Build Compose configuration
       # Preflight already assembled ordinary services. Only versioned Swarm
       # configs gain effective names during materialization and need rebuilding.
-      when: docker_services_svc.swarm_configs | default([]) | length > 0
+      when:
+        - docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+        - docker_services_svc.swarm_configs | default([]) | length > 0
       no_log: true
       ansible.builtin.include_tasks:
         file: sub_tasks/compose.yml
@@ -106,6 +110,7 @@
     ################################
 
     - name: Docker services | Save stack configuration
+      when: docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
       no_log: true
       ansible.builtin.include_tasks:
         file: sub_tasks/save_stack.yml

@@ -15,6 +15,148 @@ ROLE = REPO_ROOT / "ansible/roles/docker_services"
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("operation", ["remove", "deploy", "recreate"])
+def test_swarm_environment_preparation_respects_lifecycle_operation(tmp_path, operation):
+    """Run the inherited guards, Swarm cleanup and application template on isolated files."""
+    from test_podman_rootless_check_mode import run_local_playbook
+
+    prepare = yaml.safe_load((ROLE / "tasks/sub_tasks/prepare.yml").read_text())
+    main = yaml.safe_load((ROLE / "tasks/main.yml").read_text())[1]["block"]
+    include = next(task for task in main if task.get("ansible.builtin.include_tasks", {}).get("file") == "sub_tasks/prepare.yml")
+    guarded_includes = {
+        "Secrets | Manage Docker secrets": "secret",
+        "Swarm configs | Manage service configs": "config",
+        "Docker services | Build Compose configuration": "compose",
+        "Docker services | Save stack configuration": "save",
+    }
+    selected = [
+        task
+        for task in prepare
+        if task["name"].startswith("Cleanup |")
+        or task["name"] == "Prepare | Render Swarm environment templates"
+        or task["name"] in guarded_includes
+    ]
+    selected += [task for task in main if task["name"] in guarded_includes]
+
+    for task in selected:
+        if task["name"] not in guarded_includes:
+            continue
+        name = guarded_includes[task["name"]]
+        stub = tmp_path / f"{name}.yml"
+        stub.write_text(
+            yaml.safe_dump([{"ansible.builtin.copy": {"dest": str(tmp_path / name), "content": "NONPRODUCTION", "mode": "0600"}}])
+        )
+        task["ansible.builtin.include_tasks"]["file"] = str(stub)
+
+    state = tmp_path / "running"
+    state.touch()
+    manifest = tmp_path / "stack.yml"
+    manifest.touch()
+    cleanup = [
+        task
+        for task in yaml.safe_load((ROLE / "tasks/sub_tasks/cleanup.yml").read_text())
+        if task["name"] != "Cleanup | Remove standalone Compose project"
+    ]
+    swarm = next(task for task in cleanup if task["name"] == "Cleanup | Remove Swarm stack")
+    swarm["block"][-1]["ansible.builtin.file"]["path"] = str(manifest)
+    (tmp_path / "sub_tasks").mkdir()
+    (tmp_path / "sub_tasks/cleanup.yml").write_text(yaml.safe_dump(cleanup))
+    (tmp_path / "prepare.yml").write_text(yaml.safe_dump(selected))
+
+    actions = tmp_path / "collections/ansible_collections/community/docker/plugins/action"
+    actions.mkdir(parents=True)
+    (actions / "docker_stack.py").write_text(
+        """from pathlib import Path
+from ansible.plugins.action import ActionBase
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        assert self._task.args["state"] == "absent"
+        stack = Path(task_vars["test_stack_state"])
+        changed = stack.exists()
+        stack.unlink(missing_ok=True)
+        return {"changed": changed}
+"""
+    )
+    (actions / "docker_host_info.py").write_text(
+        """from pathlib import Path
+from ansible.plugins.action import ActionBase
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        assert self._task.args["networks_filters"] == {"label": "com.docker.stack.namespace=fixture"}
+        assert not Path(task_vars["test_stack_state"]).exists()
+        return {"changed": False, "networks": []}
+"""
+    )
+
+    template_role = tmp_path / "roles/service_common"
+    (template_role / "tasks").mkdir(parents=True)
+    (template_role / "templates").mkdir()
+    (template_role / "templates/fixture.env.j2").write_text("DB_USER={{ service_common_infisical_values.postgres_user }}\n")
+    (template_role / "tasks/templates.yml").symlink_to(REPO_ROOT / "ansible/roles/service_common/tasks/templates.yml")
+    (template_role / "filter_plugins").symlink_to(REPO_ROOT / "ansible/roles/service_common/filter_plugins")
+    env_file = tmp_path / "fixture.env"
+    vars_ = {
+        "ansible_python_interpreter": sys.executable,
+        "docker_services_common_action": operation,
+        "docker_services_controller_host": "localhost",
+        "docker_services_is_deploy_host": True,
+        "docker_services_stack_deploy_type": "swarm",
+        "docker_services_stack_name_effective": "fixture",
+        "docker_services_service_name": "fixture",
+        "docker_services_common_host_defaults": {},
+        "docker_services_common_values": {} if operation == "remove" else {"postgres_user": "NONPRODUCTION"},
+        "docker_services_application_template_vars": {},
+        "docker_services_effective_secret_declarations": [{"name": "fixture"}],
+        "docker_services_svc": {
+            "swarm_env_templates": [
+                {"src": "fixture.env.j2", "dest": str(env_file), "mode": "0600", "owner": os.getuid(), "group": os.getgid()}
+            ],
+            "swarm_configs": [{"name": "fixture", "data": "NONPRODUCTION"}],
+        },
+        "test_stack_state": str(state),
+    }
+    play = [
+        {
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "vars": vars_,
+            "tasks": [
+                {
+                    "ansible.builtin.include_tasks": {"file": "prepare.yml", "apply": include["ansible.builtin.include_tasks"]["apply"]},
+                    "tags": include["tags"],
+                }
+            ],
+        }
+    ]
+    runs = 2 if operation == "remove" else 1
+    for attempt in range(runs):
+        result = run_local_playbook(
+            tmp_path,
+            play,
+            check_mode=False,
+            run_tags=operation,
+            extra_env={
+                "ANSIBLE_ROLES_PATH": str(tmp_path / "roles"),
+                "ANSIBLE_COLLECTIONS_PATH": str(tmp_path / "collections"),
+                "ANSIBLE_STDOUT_CALLBACK": "default",
+            },
+        )
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        assert state.exists() is (operation == "deploy")
+        assert manifest.exists() is (operation == "deploy")
+        if operation == "remove":
+            assert not env_file.exists()
+            assert all(not (tmp_path / name).exists() for name in guarded_includes.values())
+            if attempt:
+                assert "changed=0" in output
+        else:
+            assert env_file.read_text() == "DB_USER=NONPRODUCTION\n"
+            assert all((tmp_path / name).exists() for name in guarded_includes.values())
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("operation", "force", "expected_cleanup"),
     [
