@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/04 |
+| Readme update        | 2026/12/16 |
 
 
 
@@ -97,7 +97,7 @@
 | Docker services ¦ Check image drift | ansible.builtin.include_tasks | True |  |  |
 | Docker services ¦ Prepare service | ansible.builtin.include_tasks | False |  |  |
 | Docker services ¦ Build Compose configuration | ansible.builtin.include_tasks | True |  |  |
-| Docker services ¦ Save stack configuration | ansible.builtin.include_tasks | False |  |  |
+| Docker services ¦ Save stack configuration | ansible.builtin.include_tasks | True |  |  |
 | Docker services ¦ Hand the prepared replacement to stack lifecycle | ansible.builtin.set_fact | True |  | Finish this replacement before another service can fail preparation.
 The existing stack helper owns deployment, verification and containment. |
 | Docker services ¦ Complete the prepared recreation | ansible.builtin.include_tasks | True |  |  |
@@ -376,11 +376,11 @@ The existing stack helper owns deployment, verification and containment. |
 | Initialize ¦ Validate shared service context | ansible.builtin.assert | False |  |
 | Initialize ¦ Reset per-service state | ansible.builtin.set_fact | False |  |
 | Initialize ¦ Load shared service context | ansible.builtin.set_fact | False |  |
-| Initialize ¦ Validate Docker secret attachments | ansible.builtin.set_fact | False |  |
 | Initialize ¦ Add resolved environment to service | ansible.builtin.set_fact | False |  |
 | Initialize ¦ Decide whether service schema validation is needed | ansible.builtin.set_fact | False |  |
 | Initialize ¦ Validate service schema | ansible.builtin.include_tasks | True |  |
 | Initialize ¦ Set service name, deploy type, deploy host, and action | ansible.builtin.set_fact | False |  |
+| Initialize ¦ Validate Docker secret attachments | ansible.builtin.set_fact | True |  |
 | Docker services ¦ Require the firewall plan to belong to this service | ansible.builtin.assert | True |  |
 | Initialize ¦ Enforce effective operational requirements | ansible.builtin.include_role | False |  |
 | Initialize ¦ Set stack name | ansible.builtin.set_fact | False |  |
@@ -413,10 +413,10 @@ intact. Runtime secrets and application files are applied after interruption. |
 | Prepare ¦ Save application validation results | ansible.builtin.set_fact | False |  |  |
 | Prepare ¦ Generate application secrets | ansible.builtin.include_role | True |  |  |
 | Prepare ¦ Save generated application secrets | ansible.builtin.set_fact | True |  |  |
-| Secrets ¦ Combine shared and generated secrets | ansible.builtin.set_fact | False |  |  |
-| Secrets ¦ Validate service secret attachments | ansible.builtin.set_fact | False |  |  |
+| Secrets ¦ Combine shared and generated secrets | ansible.builtin.set_fact | True |  |  |
+| Secrets ¦ Validate service secret attachments | ansible.builtin.set_fact | True |  |  |
 | Prepare ¦ Build application template values | ansible.builtin.include_role | True |  |  |
-| Prepare ¦ Save application template values | ansible.builtin.set_fact | False |  |  |
+| Prepare ¦ Save application template values | ansible.builtin.set_fact | True |  |  |
 | Prepare ¦ Complete prerequisites before interrupting the service | ansible.builtin.include_tasks | True |  |  |
 | Cleanup ¦ Read cleanup settings | ansible.builtin.set_fact | False |  |  |
 | Cleanup ¦ Start cleaned-stack tracker | ansible.builtin.set_fact | True |  |  |
@@ -427,7 +427,7 @@ intact. Runtime secrets and application files are applied after interruption. |
 | Prepare ¦ Prepare shared files and integrations | ansible.builtin.include_role | True |  |  |
 | Prepare ¦ Restore scoped storage labels after filesystem preparation | ansible.builtin.include_tasks | True |  | Fresh paths and generated files must have policy labels before Swarm starts. |
 | Prepare ¦ Apply shared Traefik integration | ansible.builtin.include_role | True |  |  |
-| Prepare ¦ Snapshot managed configuration changes | ansible.builtin.set_fact | False |  |  |
+| Prepare ¦ Snapshot managed configuration changes | ansible.builtin.set_fact | True |  |  |
 | Prepare ¦ Render Swarm environment templates | ansible.builtin.include_role | True |  |  |
 | Prepare ¦ Apply application configuration | ansible.builtin.include_role | True |  |  |
 | Prepare ¦ Run Plex bootstrap | ansible.builtin.include_role | True |  |  |
