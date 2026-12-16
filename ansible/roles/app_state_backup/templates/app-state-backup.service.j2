@@ -20,7 +20,7 @@ IOSchedulingPriority=6
                     app_state_backup_mirror_wait_seconds if app_state_backup_operation == 'mirror' else 0 %}
 TimeoutStartSec={{ 21600 + ready_wait + (125 if app_state_backup_wake_system else 0) }}s
 {% if app_state_backup_wake_system %}
-ExecStartPre=/usr/local/sbin/app-state-backup wait-for-resume
+ExecStartPre=/usr/local/sbin/app-state-backup wait-for-resume {{ app_state_backup_operation }}
 ExecStart=:/usr/bin/systemd-inhibit --what=idle:sleep:handle-lid-switch --mode=block --who=Restic --why="Protected backup and metric collection" /bin/sh -c '/usr/local/sbin/app-state-backup "$1"; status=$?; sleep 65; exit "$status"' sh {{ app_state_backup_operation }}
 {% else %}
 ExecStart=/usr/local/sbin/app-state-backup {{ app_state_backup_operation }}

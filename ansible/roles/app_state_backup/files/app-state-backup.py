@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 CONFIG = Path("/etc/app-state-backup")
@@ -253,7 +254,6 @@ def copy_to_secondary(config):
     stream = config["stream"]
     mirror_wait = config.get("mirror_wait_seconds", 0)
     if mirror_wait:
-        today = datetime.date.today()
 
         def fresh_primary(*, timeout):
             points = snapshots("primary", stream, timeout=timeout)
@@ -261,9 +261,10 @@ def copy_to_secondary(config):
                 return None
             latest = max(points, key=captured_at)
             timestamp = captured_at(latest)
-            if timestamp > time.time():
+            now = time.time()
+            if timestamp > now:
                 raise RuntimeError("Newest verified primary recovery point is in the future")
-            return latest if datetime.datetime.fromtimestamp(timestamp).date() == today else None
+            return latest if datetime.date.fromtimestamp(timestamp) == datetime.date.fromtimestamp(now) else None
 
         source = wait_for_primary(fresh_primary, mirror_wait, "No verified primary recovery point was published today")
     else:
@@ -429,7 +430,8 @@ def collect_capacity(config, action, state):
             logging.warning("Protected backup storage capacity is unavailable")
 
 
-def run(action):
+@contextmanager
+def operation_state(action):
     os.umask(0o077)
     config = json.loads((CONFIG / "config.json").read_text())
     metric_path = Path(config["metrics_dir"]) / f"app_state_backup_{config['stream']}_{action}.prom"
@@ -439,6 +441,29 @@ def run(action):
         state = dict.fromkeys(METRICS, 0)
         if state_path.is_file():
             state.update(json.loads(state_path.read_text()))
+        try:
+            yield config, state
+        finally:
+            atomic_write(state_path, json.dumps(state))
+            labels = f'stream="{config["stream"]}",operation="{action}"'
+            metrics = "".join(f"app_state_backup_{key}{{{labels}}} {'NaN' if value is None else value}\n" for key, value in state.items())
+            atomic_write(metric_path, metrics, mode=0o644)
+
+
+def resume_gate(action):
+    if action not in ("mirror", "maintain", "restore", "restore-full"):
+        raise ValueError("Unsupported destination backup operation")
+    started = int(time.time())
+    try:
+        wait_for_resume()
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        with operation_state(action) as (_, state):
+            state.update(last_attempt=started, last_run_success=0)
+        raise
+
+
+def run(action):
+    with operation_state(action) as (config, state):
         started = int(time.time())
         state.update(last_attempt=started, last_run_success=0)
         state.update(capture_failed=0, database_validation_failed=0, upload_failed=0)
@@ -458,17 +483,15 @@ def run(action):
         finally:
             state["duration"] = int(time.time()) - started
             collect_capacity(config, action, state)
-            atomic_write(state_path, json.dumps(state))
-            labels = f'stream="{config["stream"]}",operation="{action}"'
-            metrics = "".join(f"app_state_backup_{key}{{{labels}}} {'NaN' if value is None else value}\n" for key, value in state.items())
-            atomic_write(metric_path, metrics, mode=0o644)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     try:
         if sys.argv[1] == "wait-for-resume":
-            wait_for_resume()
+            if len(sys.argv) != 3:
+                raise ValueError("Specify the destination backup operation for the resume gate")
+            resume_gate(sys.argv[2])
         else:
             run(sys.argv[1])
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired, StopIteration) as error:

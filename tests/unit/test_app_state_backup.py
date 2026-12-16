@@ -1,5 +1,6 @@
 """Check that the backup workflow promotes and copies only complete captures."""
 
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -139,23 +140,74 @@ def test_wake_job_waits_for_logind_before_acquiring_inhibitor(workflow, monkeypa
     monkeypatch.setattr(workflow.time, "sleep", sleep)
     monkeypatch.setattr(workflow, "execute", read_logind)
     if resumes:
-        workflow.wait_for_resume()
+        workflow.resume_gate("mirror")
         assert probes == [0, 1]
+        assert list(workflow.STATE.iterdir()) == []
     else:
         with pytest.raises(RuntimeError, match="Logind did not finish resuming"):
             workflow.wait_for_resume()
         assert probes == [0, 1, 2]
 
 
-def test_early_mirror_waits_for_todays_verified_primary(workflow, monkeypatch):
-    import datetime
+@pytest.mark.parametrize(
+    ("operation", "failure"),
+    [("mirror", "deadline"), ("maintain", "busctl"), ("restore", "busctl_timeout"), ("restore-full", "unexpected")],
+)
+def test_failed_resume_records_attempt_without_changing_recovery_evidence(workflow, tmp_path, monkeypatch, operation, failure):
+    started = 2_000_000_000
+    previous = dict.fromkeys(workflow.METRICS, 0) | {
+        "last_attempt": started - 110,
+        "last_success": started - 100,
+        "last_run_success": 1,
+        "recovery_point": started - 200,
+        "available_bytes": 12345,
+    }
+    path = workflow.STATE / f"{operation}.json"
+    path.write_text(json.dumps(previous))
+    (workflow.CONFIG / "config.json").write_text(json.dumps({"metrics_dir": str(tmp_path), "stream": "sample"}))
+    clock = iter([0, 0, 60, 60])
 
-    now = datetime.datetime.combine(datetime.date.today(), datetime.time(7)).timestamp()
+    def read_logind(*args, **_kwargs):
+        assert args[0] == "/usr/bin/busctl" and args[-1] == "PreparingForSleep"
+        if failure == "busctl":
+            raise workflow.CommandFailure("busctl", 1)
+        if failure == "busctl_timeout":
+            raise subprocess.TimeoutExpired("busctl", 5)
+        return b"b true" if failure == "deadline" else b"invalid"
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("A resume gate must not access repositories or probe capacity")
+
+    monkeypatch.setattr(workflow.time, "time", lambda: started)
+    monkeypatch.setattr(workflow.time, "monotonic", lambda: next(clock, 60))
+    monkeypatch.setattr(workflow.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(workflow, "execute", read_logind)
+    monkeypatch.setattr(workflow, "restic", unexpected)
+    monkeypatch.setattr(workflow, "collect_capacity", unexpected)
+    error = subprocess.TimeoutExpired if failure == "busctl_timeout" else RuntimeError
+    with pytest.raises(error):
+        workflow.resume_gate(operation)
+    expected = previous | {"last_attempt": started, "last_run_success": 0}
+    assert json.loads(path.read_text()) == expected
+    labels = f'stream="sample",operation="{operation}"'
+    metric_path = tmp_path / f"app_state_backup_sample_{operation}.prom"
+    assert set(metric_path.read_text().splitlines()) == {f"app_state_backup_{key}{{{labels}}} {value}" for key, value in expected.items()}
+
+
+@pytest.mark.parametrize("crosses_midnight", [False, True])
+def test_early_mirror_waits_for_todays_verified_primary(workflow, monkeypatch, crosses_midnight):
+    now = datetime.datetime(2026, 1, 16, 0, 0, 5).timestamp()
+    clock = now - 10 if crosses_midnight else now
     today = {"time": datetime.datetime.fromtimestamp(now).astimezone().isoformat(), "id": "a" * 64, "tags": ["run-" + "a" * 32]}
-    yesterday = {"time": datetime.datetime.fromtimestamp(now - 86400).astimezone().isoformat(), "id": "b" * 64}
-    listings = iter([[yesterday], [yesterday, today]])
+    old = {"time": datetime.datetime.fromtimestamp(now - 2 * 86400).astimezone().isoformat(), "id": "b" * 64}
+    listings = iter([[old], [old, today]])
     attempts = []
     calls = []
+
+    def sleep(seconds):
+        nonlocal clock
+        attempts.append(seconds)
+        clock = now
 
     def snapshots(repository, stream, *, timeout):
         assert (repository, stream) == ("primary", "sample")
@@ -165,8 +217,8 @@ def test_early_mirror_waits_for_todays_verified_primary(workflow, monkeypatch):
         assert snapshot is today
         return {"run": today["tags"][0], "stream": "sample"}
 
-    monkeypatch.setattr(workflow.time, "time", lambda: now)
-    monkeypatch.setattr(workflow.time, "sleep", attempts.append)
+    monkeypatch.setattr(workflow.time, "time", lambda: clock)
+    monkeypatch.setattr(workflow.time, "sleep", sleep)
     monkeypatch.setattr(workflow, "snapshots", snapshots)
     monkeypatch.setattr(workflow, "receipt", receipt)
     monkeypatch.setattr(workflow, "exact_snapshot", lambda *_args: today)
@@ -444,6 +496,12 @@ def test_sleeping_destination_alerts_keep_recovery_evidence(tmp_path):
                     "values": "-129600 stale",
                 },
                 {"series": 'app_state_backup_last_run_success{instance="plex",operation="publish"' + stream + "}", "values": "0+0x5"},
+                {
+                    "series": 'app_state_backup_last_run_success{instance="blacktop",operation="mirror",expected_sleep="true"'
+                    + stream
+                    + "}",
+                    "values": "1 0 stale",
+                },
             ],
             "alert_rule_test": [
                 {
@@ -485,7 +543,15 @@ def test_sleeping_destination_alerts_keep_recovery_evidence(tmp_path):
                                 "description": "Inspect the backup unit for the operation in the alert labels. "
                                 "The previous verified recovery point remains eligible for recovery.",
                             },
-                        }
+                        },
+                        {
+                            "exp_labels": mirror_labels | {"severity": "warning"},
+                            "exp_annotations": {
+                                "summary": "Application state backup operation failed for fedora-media",
+                                "description": "Inspect the backup unit for the operation in the alert labels. "
+                                "The previous verified recovery point remains eligible for recovery.",
+                            },
+                        },
                     ],
                 },
                 {"eval_time": "35h55m", "alertname": "ApplicationStateBackupStale", "exp_alerts": []},

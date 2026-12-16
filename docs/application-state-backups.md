@@ -148,8 +148,10 @@ the workstation. Keep both hosts on the same calendar timezone.
 
 The 06:15 timer wakes Blacktop ahead of Fedora's 06:30 upload. It has no
 jitter. The backup unit gives logind up to one minute to finish resuming
-before acquiring the sleep inhibitor. The mirror waits for a verified
-primary point from the current local day. Fedora retries the pinned SFTP
+before acquiring the sleep inhibitor. A failed resume gate records a failed
+attempt for the destination operation and retains its previous successful
+recovery evidence. The mirror waits for a verified primary point from the
+current local day. Fedora retries the pinned SFTP
 repository probe before mounting its capture snapshot. An unavailable
 destination eventually fails the source job and leaves the previous
 recovery points in place. If the workstation is powered off or misses the
