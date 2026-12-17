@@ -4,29 +4,30 @@ qbittorrent:
   ################################
   # IDENTITY
   ################################
-  enabled: true
-  runtime: docker
+  # Enable only in the reviewed cutover after the old writer is stopped.
+  enabled: false
+  runtime: podman
   tags: [torrents, qbittorrent]
   name: qbittorrent
-  stack: qbittorrent
 
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/hotio/qbittorrent:release-v5.3.0
+  image: ghcr.io/hotio/qbittorrent:release-v5.2.4@sha256:2d8325e9905ca7f642b814037193b2f67ac7b609f5b9fb2972057d5527913f33
   hostname: qbittorrent.internal
 
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
+    PUID: "24103"
+    PGID: "24103"
+    UMASK: "002"
     TZ: "{{ timezone }}"
     FILE__VPN_PIA_USER: /run/secrets/qbittorrent_pia_user_secret
     FILE__VPN_PIA_PASS: /run/secrets/qbittorrent_pia_pass_secret
   env_file:
-    - /opt/stacks/qbittorrent.env
+    - "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/.hotio.env"
   infisical:
     secrets_map:
       - var: qbittorrent_pia_user
@@ -48,14 +49,6 @@ qbittorrent:
       - var: qbittorrent_api
         path: "/qBittorrent"
         name: API
-  swarm_env_templates:
-    - src: configs/qbittorrent/qBittorrent.env.j2
-      dest: /opt/stacks/qbittorrent.env
-      owner: "{{ hostvars[services_storage_host].container_host_puid }}"
-      group: "{{ hostvars[services_storage_host].container_host_pgid }}"
-      mode: "0600"
-      force: true
-
   ################################
   # APPLICATION PREPARATION
   ################################
@@ -66,58 +59,60 @@ qbittorrent:
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
+    qbittorrent:
+      driver: bridge
+      enable_ipv6: false
   ports:
     web_backend:
       exposure: private
       callers: [traefik]
       published: 22606
       target: 8090
-      mode: host
 
   ################################
   # FILESYSTEM
   ################################
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/torrents"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent"
       state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/qbittorrent"
+      owner: "24103"
+      group: "24103"
+      mode: "0750"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/config"
       state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/qbittorrent/config"
+      owner: "24103"
+      group: "24103"
+      mode: "0750"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/wireguard"
       state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/qbittorrent/wireguard"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/torrents/completed"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/torrents/incoming"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/torrents/watched"
-      state: directory
-      mode: "0755"
+      owner: "24103"
+      group: "24103"
+      mode: "0750"
   templates:
+    - src: configs/qbittorrent/qBittorrent.env.j2
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/.hotio.env"
+      owner: root
+      group: root
+      mode: "0600"
     - src: configs/qbittorrent/qBittorrent.conf.j2
-      dest: "{{ hostvars[services_storage_host].container_host_appdata_root }}/qbittorrent/config/qBittorrent.conf"
-      mode: "0664"
-      force: true
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/config/qBittorrent.conf"
+      owner: "24103"
+      group: "24103"
+      mode: "0660"
+      force: false
       no_log: true
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/qbittorrent"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent"
       target: /config
       read_only: false
     media:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}/torrents"
+      source: "{{ hostvars['rocky'].container_host_data_root }}/torrents"
       target: /data/torrents
       read_only: false
+      selinux: preserve
 
   ################################
   # DEVICES/SECURITY
@@ -149,16 +144,18 @@ qbittorrent:
     exposure: private
     port: 22606
     backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
+    backend_host_inventory: rocky
 
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-  operational_requirements:
-    acl: [worker_backends]
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: rocky
+    execution:
+      mode: rootful
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

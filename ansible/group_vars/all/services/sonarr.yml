@@ -4,24 +4,25 @@ sonarr:
   ################################
   # IDENTITY
   ################################
-  enabled: true
-  runtime: docker
+  # Cutover candidate. Enable only after storage, provider and writer gates.
+  enabled: false
+  runtime: podman
   tags: [arrs, pgsql, sonarr]
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/hotio/sonarr:nightly-5.0.0.2838
+  image: ghcr.io/hotio/sonarr:nightly-5.0.0.2838@sha256:dfeb7d62bec1b5e5f55143bf2c102c31c92c4e285a5cffabbfb97e8556367336
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
-    UMASK: "022"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
+    UMASK: "002"
+    PUID: "1000"
+    PGID: "1000"
     SONARR__SERVER__PORT: "8989"
     SONARR__AUTH__METHOD: "External"
-    SONARR__POSTGRES__HOST: "haproxy"
+    SONARR__POSTGRES__HOST: "{{ hostvars['rocky'].local_ip }}"
     SONARR__POSTGRES__PORT: "5432"
     FILE__SONARR__POSTGRES__USER: /run/secrets/postgres_user_secret
     FILE__SONARR__POSTGRES__PASSWORD: /run/secrets/postgres_pass_secret
@@ -41,17 +42,18 @@ sonarr:
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
+    sonarr:
+      driver: bridge
   ################################
   # FILESYSTEM
   ################################
   volumes:
     media:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}"
+      source: "{{ hostvars['rocky'].container_host_data_root }}"
       target: /data
       read_only: false
+      selinux: preserve
   ################################
   # INTEGRATIONS
   ################################
@@ -59,22 +61,27 @@ sonarr:
     enable: true
     exposure: private
     port: 8989
-  themepark:
-    app: sonarr
-    theme: hotline
+    themepark:
+      app: sonarr
+      theme: hotline
   ################################
   # RUNTIME/LIFECYCLE
   ################################
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    hosts: "{{ services_storage_host }}"
-    restart_policy:
-      condition: on-failure
-      delay: 10s
-      max_attempts: 5
-      window: 2m
+    hosts: rocky
+    execution:
+      mode: rootless
+      userns: {mode: keep-id, uid: "1000", gid: "1000"}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data
+  systemd:
+    restart: on-failure
+    restart_sec: 10s
   ################################
   # TARGETS (INSTANCES)
   ################################
@@ -88,7 +95,6 @@ sonarr:
       ################################
       tags: [sonarr-1080p]
       name: sonarr
-      stack: sonarr
       ################################
       # ENVIRONMENT/SECRETS
       ################################
@@ -113,18 +119,14 @@ sonarr:
           callers: [traefik]
           published: 22614
           target: 8989
-          mode: host
       paths:
-        - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sonarr"
-          state: directory
-          mode: "0755"
-        - path: "{{ hostvars[services_storage_host].container_host_data_root }}/media/tv"
+        - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sonarr"
           state: directory
           mode: "0755"
       volumes:
         config:
           type: bind
-          source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sonarr"
+          source: "{{ hostvars['rocky'].container_host_appdata_root }}/sonarr"
           target: /config
           read_only: false
       ################################
@@ -142,17 +144,21 @@ sonarr:
         exposure: private
         port: 22614
         backend_mode: host
-        backend_host_inventory: "{{ services_storage_host }}"
+        backend_host_inventory: rocky
       postgres:
         enable: true
+        host_inventory: rocky
         databases:
           - sonarr-main
           - sonarr-log
+      deploy:
+        execution:
+          host_user: podman-sonarr
+          host_id: 24102
+
     ################################
     # SONARR 2160p SERVICE
     ################################
-      operational_requirements:
-        acl: [worker_backends]
 
     sonarr_4k:
       ################################
@@ -160,7 +166,6 @@ sonarr:
       ################################
       tags: [sonarr-4k]
       name: sonarr-4k
-      stack: sonarr-4k
       ################################
       # ENVIRONMENT/SECRETS
       ################################
@@ -185,18 +190,14 @@ sonarr:
           callers: [traefik]
           published: 22615
           target: 8989
-          mode: host
       paths:
-        - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sonarr-4k"
-          state: directory
-          mode: "0755"
-        - path: "{{ hostvars[services_storage_host].container_host_data_root }}/media/tv-4k"
+        - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sonarr-4k"
           state: directory
           mode: "0755"
       volumes:
         config:
           type: bind
-          source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sonarr-4k"
+          source: "{{ hostvars['rocky'].container_host_appdata_root }}/sonarr-4k"
           target: /config
           read_only: false
       ################################
@@ -214,11 +215,14 @@ sonarr:
         exposure: private
         port: 22615
         backend_mode: host
-        backend_host_inventory: "{{ services_storage_host }}"
+        backend_host_inventory: rocky
       postgres:
         enable: true
+        host_inventory: rocky
         databases:
           - sonarr-4k-main
           - sonarr-4k-log
-      operational_requirements:
-        acl: [worker_backends]
+      deploy:
+        execution:
+          host_user: podman-sonarr-4k
+          host_id: 24112
