@@ -68,21 +68,6 @@
     docker_services_controller_host: "{{ docker_services_common_context.controller_host }}"
   tags: [deploy, update, remove, recreate, bootstrap, drift]
 
-- name: Initialize | Validate Docker secret attachments
-  no_log: true
-  diff: false
-  ansible.builtin.set_fact:
-    docker_services_secret_attachments_validated: >-
-      {{
-        docker_services_svc.secrets
-        | default([])
-        | docker_services_secret_attachments(
-            docker_services_secret_declarations,
-            (docker_services_svc.deploy | default({})).type | default('swarm', true)
-          )
-      }}
-  tags: [deploy, update, recreate, bootstrap]
-
 - name: Initialize | Add resolved environment to service
   no_log: true
   diff: false
@@ -131,6 +116,22 @@
         ('bootstrap' if 'bootstrap' in (ansible_run_tags | default([])) else 'deploy'))))
       }}
   tags: [remove, drift]
+
+- name: Initialize | Validate Docker secret attachments
+  when: docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+  no_log: true
+  diff: false
+  ansible.builtin.set_fact:
+    docker_services_secret_attachments_validated: >-
+      {{
+        docker_services_svc.secrets
+        | default([])
+        | docker_services_secret_attachments(
+            docker_services_secret_declarations,
+            docker_services_stack_deploy_type
+          )
+      }}
+  tags: [deploy, update, recreate, bootstrap]
 
 - name: Docker services | Require the firewall plan to belong to this service
   when: ((docker_services_common_context | default({})).firewall_plan | default({})).managed | default(false)

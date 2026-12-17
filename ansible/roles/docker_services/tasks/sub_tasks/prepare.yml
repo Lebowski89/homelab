@@ -73,6 +73,7 @@
   tags: [deploy, update, recreate, bootstrap]
 
 - name: Secrets | Combine shared and generated secrets
+  when: docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
   no_log: true
   diff: false
   ansible.builtin.set_fact:
@@ -83,6 +84,7 @@
   tags: [deploy, update, recreate, bootstrap]
 
 - name: Secrets | Validate service secret attachments
+  when: docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
   no_log: true
   diff: false
   ansible.builtin.set_fact:
@@ -116,6 +118,7 @@
   tags: [deploy, update, recreate, bootstrap]
 
 - name: Prepare | Save application template values
+  when: docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
   no_log: true
   diff: false
   ansible.builtin.set_fact:
@@ -190,6 +193,7 @@
 
 - name: Secrets | Manage Docker secrets
   when:
+    - docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
     - not ansible_check_mode
     - docker_services_effective_secret_declarations | length > 0
     - >-
@@ -281,6 +285,7 @@
   tags: [deploy, update, remove, recreate, bootstrap]
 
 - name: Prepare | Snapshot managed configuration changes
+  when: docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
   no_log: true
   diff: false
   ansible.builtin.set_fact:
@@ -289,6 +294,7 @@
 
 - name: Prepare | Render Swarm environment templates
   when:
+    - docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
     - inventory_hostname == docker_services_controller_host
     - docker_services_stack_deploy_type == 'swarm'
     - docker_services_svc.swarm_env_templates | default([]) | length > 0
@@ -334,6 +340,7 @@
 
 - name: Prepare | Run Plex bootstrap
   when:
+    - docker_services_common_action == 'bootstrap'
     - service_prepare_handler == 'plex'
     - docker_services_is_deploy_host
   no_log: true
@@ -354,6 +361,7 @@
 
 - name: Swarm configs | Manage service configs
   when:
+    - docker_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
     - inventory_hostname == docker_services_controller_host
     - docker_services_svc.swarm_configs | default([]) | length > 0
   ansible.builtin.include_tasks:
