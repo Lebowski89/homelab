@@ -615,3 +615,97 @@ def test_verified_point_survives_protected_copy_and_full_readback(workflow, tmp_
     assert metadata.read_text() == "synthetic persisted metadata"
     assert metadata.stat().st_mode & 0o777 == 0o640
     assert os.getxattr(metadata, "user.test") == b"expected"
+
+
+def test_isolated_backup_stream_cannot_reuse_fedora_state_or_credentials(workflow):
+    legacy_config, legacy_state, legacy_capture = workflow.CONFIG, workflow.STATE, workflow.CAPTURE
+    (legacy_config / "config.json").write_text('{"stream":"fedora-media"}')
+    (legacy_state / "mirror.json").write_text('{"recovery_point":123}')
+    candidate = legacy_config / "rocky-apps"
+    candidate.mkdir()
+    (candidate / "config.json").write_text('{"stream":"different"}')
+
+    with pytest.raises(ValueError, match="Invalid isolated backup stream"):
+        workflow.select_stream("fedora-media")
+    with pytest.raises(ValueError, match="differs"):
+        workflow.select_stream("rocky-apps")
+    assert (legacy_config, legacy_state, legacy_capture) == (workflow.CONFIG, workflow.STATE, workflow.CAPTURE)
+
+    (candidate / "config.json").write_text('{"stream":"rocky-apps"}')
+    workflow.select_stream("rocky-apps")
+    assert candidate == workflow.CONFIG
+    assert legacy_state / "rocky-apps" == workflow.STATE
+    assert legacy_capture != workflow.CAPTURE
+    assert any(f"{candidate}/known_hosts" in option for option in workflow.ssh_options())
+    assert json.loads((legacy_state / "mirror.json").read_text())["recovery_point"] == 123
+
+
+def test_rocky_capture_fails_before_snapshot_when_mount_is_missing_or_different(tmp_path, monkeypatch):
+    adapter = load_backup_script(BACKUP.with_name("rocky-zfs-capture.py"))
+    config = {"datasets": [{"name": "apps", "dataset": "firecuda/appdata", "mountpoint": "/mnt/firecuda/appdata", "paths": ["example"]}]}
+    monkeypatch.setattr(adapter, "exact_directory", lambda _path: None)
+    calls = []
+    monkeypatch.setattr(adapter, "command", lambda *args, **_kw: calls.append(args))
+    for mount in (None, {"source": "different/appdata", "fstype": "zfs"}, {"source": "firecuda/appdata", "fstype": "xfs"}):
+        monkeypatch.setattr(adapter, "mounted", lambda _path, current=mount: current)
+        with pytest.raises(RuntimeError, match="exact configured ZFS dataset"):
+            adapter.prepare(tmp_path, config, tmp_path / "record.json")
+    assert calls == []
+    assert not (tmp_path / "record.json").exists()
+
+
+def test_rocky_capture_cleanup_uses_persisted_ownership_after_workspace_is_removed(tmp_path, monkeypatch):
+    adapter = load_backup_script(BACKUP.with_name("rocky-zfs-capture.py"))
+    snapshot = "skynet-restic-" + "a" * 32
+    name = f"firecuda/appdata@{snapshot}"
+    record = tmp_path / "record.json"
+    entry = {"name": "apps", "dataset": "firecuda/appdata", "mountpoint": "/mnt/firecuda/appdata", "paths": ["example"]}
+    record.write_text(json.dumps({"snapshot": snapshot, "datasets": [entry]}))
+    workspace = tmp_path / "missing-run-directory" / "capture"
+    destroyed = []
+    property_source = "inherited from firecuda/appdata"
+
+    def fake_zfs(*argv, **_kwargs):
+        if argv[1] == "list":
+            return f"firecuda/appdata\n{name}\nfirecuda/appdata@manual-cutover\n"
+        if argv[1] == "get":
+            assert argv[-1] == name
+            return f"{snapshot}\t{property_source}\n"
+        assert argv[1] == "destroy"
+        destroyed.append(argv[-1])
+
+    monkeypatch.setattr(adapter, "command", fake_zfs)
+    with pytest.raises(RuntimeError, match="different ownership"):
+        adapter.cleanup(workspace, record)
+    assert record.exists() and not destroyed
+
+    property_source = "local"
+    adapter.cleanup(workspace, record)
+    adapter.cleanup(workspace, record)
+    assert destroyed == [name]
+    assert not record.exists()
+
+
+def test_rocky_restored_snapshot_requires_selected_paths_and_verified_exports(tmp_path):
+    adapter = load_backup_script(BACKUP.with_name("rocky-zfs-capture.py"))
+    selected = tmp_path / "zfs/apps/example"
+    selected.mkdir(parents=True)
+    export = tmp_path / "exports/database.dump"
+    export.parent.mkdir()
+    export.write_bytes(b"synthetic dump")
+    (tmp_path / "receipt.json").write_text(
+        json.dumps(
+            {
+                "zfs_paths": ["zfs/apps/example", "zfs/apps/another"],
+                "exports": {"database.dump": hashlib.sha256(export.read_bytes()).hexdigest()},
+            }
+        )
+    )
+    adapter.validate_restore(tmp_path, full=False)
+    with pytest.raises(RuntimeError, match="not restored"):
+        adapter.validate_restore(tmp_path, full=True)
+    (selected.parent / "another").mkdir()
+    adapter.validate_restore(tmp_path, full=True)
+    export.write_bytes(b"different dump")
+    with pytest.raises(RuntimeError, match="checksum differs"):
+        adapter.validate_restore(tmp_path, full=True)

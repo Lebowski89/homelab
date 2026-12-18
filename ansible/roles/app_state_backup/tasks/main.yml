@@ -4,7 +4,15 @@
     that:
       - app_state_backup_side in ['source', 'destination']
       - app_state_backup_stream is match('^[a-z][a-z0-9_-]+$')
-      - app_state_backup_profile == 'fedora-media' or app_state_backup_profile == ''
+      - app_state_backup_isolate_stream is boolean
+      - >-
+        not app_state_backup_isolate_stream or (
+          app_state_backup_stream is match('^[a-z][a-z0-9_-]{1,47}$')
+          and app_state_backup_stream != 'fedora-media'
+          and app_state_backup_profile != 'fedora-media'
+        )
+      - app_state_backup_profile in ['', 'fedora-media', 'rocky-zfs']
+      - app_state_backup_profile != 'rocky-zfs' or app_state_backup_isolate_stream
       - app_state_backup_schedule_enabled is boolean
       - app_state_backup_wake_system is boolean
       - not app_state_backup_wake_system or app_state_backup_side == 'destination'
@@ -17,12 +25,33 @@
       - app_state_backup_retention.daily is integer and app_state_backup_retention.daily > 0
       - app_state_backup_retention.weekly is integer and app_state_backup_retention.weekly > 0
       - app_state_backup_retention.monthly is integer and app_state_backup_retention.monthly > 0
-      - app_state_backup_profile == 'fedora-media' or app_state_backup_side != 'source' or app_state_backup_capture is defined
-      - app_state_backup_profile == 'fedora-media' or app_state_backup_side != 'destination' or app_state_backup_restore_validator is defined
+      - app_state_backup_profile != '' or app_state_backup_side != 'source' or app_state_backup_capture is defined
+      - app_state_backup_profile != '' or app_state_backup_side != 'destination' or app_state_backup_restore_validator is defined
     fail_msg: Declare a source or destination, capture or validator, stream and private credential bundle.
+
+- name: Validate declared Rocky ZFS capture inputs
+  when: app_state_backup_profile == 'rocky-zfs'
+  ansible.builtin.assert:
+    that:
+      - >-
+        app_state_backup_side != 'source' or (
+          app_state_backup_zfs_datasets is sequence
+          and app_state_backup_zfs_datasets is not string
+          and app_state_backup_zfs_datasets | length > 0
+        )
+      - >-
+        app_state_backup_side != 'destination' or (
+          'receipt.json' in app_state_backup_restore_sample
+          and app_state_backup_restore_sample | select('match', '^zfs/') | list | length > 0
+        )
+    fail_msg: Select source ZFS datasets or explicitly declare the destination's restore sample.
 
 - name: Record applicable backup operations
   ansible.builtin.set_fact:
+    app_state_backup_unit_prefix: "{{ 'app-state-backup@' ~ app_state_backup_stream if app_state_backup_isolate_stream else 'app-state-backup' }}"
+    app_state_backup_runtime_name: "{{ 'app-state-backup-' ~ app_state_backup_stream if app_state_backup_isolate_stream else 'app-state-backup' }}"
+    app_state_backup_config_dir: "/etc/app-state-backup{{ '/' ~ app_state_backup_stream if app_state_backup_isolate_stream else '' }}"
+    app_state_backup_state_dir: "/var/lib/app-state-backup{{ '/' ~ app_state_backup_stream if app_state_backup_isolate_stream else '' }}"
     app_state_backup_operations: "{{ ['publish'] if app_state_backup_side == 'source' else ['mirror', 'maintain', 'restore', 'restore-full'] }}"
     app_state_backup_config_files: >-
       {{ ['primary', 'primary.password', 'ssh_config', 'known_hosts']
@@ -88,9 +117,7 @@
     owner: root
     group: root
     mode: "0700"
-  loop:
-    - /etc/app-state-backup
-    - /var/lib/app-state-backup
+  loop: "{{ ['/etc/app-state-backup', '/var/lib/app-state-backup', app_state_backup_config_dir, app_state_backup_state_dir] | unique }}"
   loop_control:
     loop_var: app_state_backup_dir
 
@@ -111,13 +138,38 @@
     group: root
     mode: "0755"
 
+- name: Install the Rocky ZFS capture and restore adapter
+  when: app_state_backup_profile == 'rocky-zfs'
+  ansible.builtin.copy:
+    src: rocky-zfs-capture.py
+    dest: /usr/local/sbin/rocky-zfs-capture
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the scoped Rocky dataset and database export selections
+  when:
+    - app_state_backup_profile == 'rocky-zfs'
+    - app_state_backup_side == 'source'
+  ansible.builtin.copy:
+    content: |
+      {{ {
+        'datasets': app_state_backup_zfs_datasets,
+        'export_command': app_state_backup_zfs_export_command,
+        'required_exports': app_state_backup_zfs_required_exports
+      } | to_nice_json }}
+    dest: "{{ app_state_backup_config_dir }}/zfs-capture.json"
+    owner: root
+    group: root
+    mode: "0600"
+
 - name: Install credential and transport files from the offline backup bundle
   when: not ansible_check_mode
   no_log: true
   diff: false
   ansible.builtin.copy:
     src: "{{ app_state_backup_private_dir }}/{{ app_state_backup_file }}"
-    dest: "/etc/app-state-backup/{{ app_state_backup_file }}"
+    dest: "{{ app_state_backup_config_dir }}/{{ app_state_backup_file }}"
     owner: root
     group: root
     mode: "0600"
@@ -131,8 +183,10 @@
     content: |
       {{ {
         'stream': app_state_backup_stream,
-        'capture': app_state_backup_capture | default('/usr/local/sbin/fedora-media-capture'),
-        'restore_validator': app_state_backup_restore_validator | default('/usr/local/sbin/fedora-media-validate'),
+        'capture': '/usr/local/sbin/rocky-zfs-capture' if app_state_backup_profile == 'rocky-zfs'
+          else app_state_backup_capture | default('/usr/local/sbin/fedora-media-capture'),
+        'restore_validator': '/usr/local/sbin/rocky-zfs-capture' if app_state_backup_profile == 'rocky-zfs'
+          else app_state_backup_restore_validator | default('/usr/local/sbin/fedora-media-validate'),
         'restore_sample': app_state_backup_restore_sample,
         'restore_omit_selinux_label': (ansible_facts.selinux.status | default('disabled')) != 'enabled',
         'metrics_dir': app_state_backup_metrics_dir,
@@ -141,8 +195,8 @@
         'primary_ready_wait_seconds': app_state_backup_primary_ready_wait_seconds,
         'mirror_wait_seconds': app_state_backup_mirror_wait_seconds,
         'retention': app_state_backup_retention
-      } | to_nice_json }}
-    dest: /etc/app-state-backup/config.json
+      } | combine({'profile': 'rocky-zfs'} if app_state_backup_profile == 'rocky-zfs' else {}) | to_nice_json }}
+    dest: "{{ app_state_backup_config_dir }}/config.json"
     owner: root
     group: root
     mode: "0600"
@@ -150,7 +204,7 @@
 - name: Install backup service units
   ansible.builtin.template:
     src: app-state-backup.service.j2
-    dest: "/etc/systemd/system/app-state-backup-{{ app_state_backup_operation }}.service"
+    dest: "/etc/systemd/system/{{ app_state_backup_unit_prefix }}-{{ app_state_backup_operation }}.service"
     owner: root
     group: root
     mode: "0644"
@@ -162,7 +216,7 @@
 - name: Install backup timer units
   ansible.builtin.template:
     src: app-state-backup.timer.j2
-    dest: "/etc/systemd/system/app-state-backup-{{ app_state_backup_operation }}.timer"
+    dest: "/etc/systemd/system/{{ app_state_backup_unit_prefix }}-{{ app_state_backup_operation }}.timer"
     owner: root
     group: root
     mode: "0644"
@@ -181,7 +235,7 @@
 - name: Apply the explicit backup scheduling choice
   when: not ansible_check_mode
   ansible.builtin.systemd_service:
-    name: "app-state-backup-{{ app_state_backup_operation }}.timer"
+    name: "{{ app_state_backup_unit_prefix }}-{{ app_state_backup_operation }}.timer"
     enabled: "{{ app_state_backup_schedule_enabled }}"
     state: "{{ 'started' if app_state_backup_schedule_enabled else 'stopped' }}"
   loop: "{{ app_state_backup_operations | reject('equalto', 'restore-full') | list }}"

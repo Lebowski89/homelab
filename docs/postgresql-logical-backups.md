@@ -474,3 +474,48 @@ journalctl -u postgres-logical-backup-restore-validation.service
 
 WAL/PITR, physical backups, automatic execution of cluster globals, and
 application-specific semantic queries remain separate recovery decisions.
+
+## Rocky migration prerequisite
+
+Keep the current PostgreSQL logical backup timers in service. Commission
+remote upload and isolated restore validation before the combined Rocky
+cutover. The one-off Blacktop archive and isolated Vaultwarden restore are
+existing recovery evidence. Recurring remote upload and validation still
+need commissioned timers on the PostgreSQL cluster.
+
+The 16 December complete backup measured 332,419,072 bytes. At that size,
+34 daily, weekly and monthly retention slots would use up to about 11.3 GB
+before deduplication, repository overhead and growth. Reserve at least
+20 GiB on an independent destination as an initial planning allowance,
+then measure actual retention, prune and restore requirements. Verify the
+restore host's workspace against the configured free-space floor and the
+size of the largest restored database. Keep the PostgreSQL repository
+separate from Fedora and Rocky application repositories.
+
+Use the existing activation workflow and keep both remote timer enablement
+flags false for the first manual runs. For SFTP, use a dedicated repository
+account, root-only Infisical-backed key and pinned host key for the checked
+address. The existing `postgres_backup_remote_options` supports
+`sftp.args=-F /etc/restic/postgres-logical-backup/ssh_config`. Place the
+root-owned SSH configuration and known-hosts file on each uploading member
+and the designated restore host using trusted fingerprints. Set
+`StrictHostKeyChecking yes`, `IdentitiesOnly yes` and a dedicated key. Keep
+offline recovery access independent of those PostgreSQL members and Infisical.
+A restricted SFTP writer can still remove data it owns. Retain a copy
+protected by destination credentials outside that write scope.
+
+On the commissioning inventory, select the dedicated repository, set
+`postgres_backup_remote_manage: true`,
+`postgres_backup_restore_validation_manage: true` and
+`postgres_backup_restore_validation_max_snapshot_age_hours: 36`. Run
+`skynet check postgres backup-remote-setup` and
+`skynet check postgres backup-restore-validation-run` before applying setup.
+Initialize only the confirmed empty new repository through the explicit
+init operation. Run the manual upload and
+`skynet run postgres backup-restore-validation-run`. Verify the snapshot
+age, expected database roster, isolated PostgreSQL restore and alerts.
+Enable managed timers only after the independent copy and isolated
+restore are verified. Use an always-on destination or a proven wake
+window that covers the upload and retry schedule. Preserve the existing
+retention defaults. Refresh and verify the recovery points after
+quiescing cutover writers.
