@@ -1,6 +1,7 @@
 ---
 app_state_backup_side: ""
 app_state_backup_stream: ""
+app_state_backup_isolate_stream: false
 app_state_backup_profile: ""
 app_state_backup_schedule_enabled: false
 app_state_backup_wake_system: false
@@ -26,3 +27,6 @@ app_state_backup_restore_sample:
   - root/opt/technitium-recovery
 app_state_backup_transport_keys:
   - ssh-backup
+app_state_backup_zfs_datasets: []
+app_state_backup_zfs_export_command: ""
+app_state_backup_zfs_required_exports: []

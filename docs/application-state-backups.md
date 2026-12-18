@@ -274,3 +274,143 @@ paths and validated artifacts under the capture workspace and returns its
 manifest. Use guarded ZFS snapshots where appropriate and retain
 application-specific exports for database consistency. Keep recovery
 repositories and credentials independent of the workload's own pools.
+
+## Additional streams and Rocky ZFS capture
+
+Set `app_state_backup_isolate_stream: true` on both ends of a new stream.
+The installed Fedora stream retains its current units, configuration,
+working directories, repository paths and schedule. For a stream named
+`rocky-apps`, the role uses:
+
+| Resource | Rocky example |
+| --- | --- |
+| Credential and job configuration | `/etc/app-state-backup/rocky-apps` |
+| Writer lock, receipts and restore workspaces | `/var/lib/app-state-backup/rocky-apps` |
+| Temporary capture and cache | `/run/app-state-backup-rocky-apps/capture` and `/var/cache/app-state-backup-rocky-apps` |
+| Units | `app-state-backup@rocky-apps-publish.service`, `app-state-backup@rocky-apps-mirror.service`, and the corresponding maintenance, restore and timer units |
+| Metrics | Stream label `rocky-apps` with separate textfiles per operation |
+
+Use separate SFTP identities, host-key pins and repository passwords for
+each stream. Set the SSH alias's `IdentityFile` to its own scoped credential
+file. The source receives no protected-copy credentials. Place both Rocky
+repositories on independent storage outside all Rocky production pools.
+The protected Fedora repository remains a distinct repository during its
+Unraid-to-Rocky handover. Confirm its current repository ID, snapshot
+history, mount identity and restricted access before pointing Blacktop at
+the moved endpoint.
+
+Use `app_state_backup_profile: rocky-zfs` with explicit dataset and directory
+selections in the private source inventory. For example, the following
+selects one reviewed application directory. Replace the example with the
+validated inventory and keep the timers disabled through initial acceptance.
+
+```yaml
+app_state_backup_stream: rocky-apps
+app_state_backup_isolate_stream: true
+app_state_backup_profile: rocky-zfs
+app_state_backup_schedule_enabled: false
+app_state_backup_zfs_datasets:
+  - name: apps
+    dataset: firecuda/appdata
+    mountpoint: /mnt/firecuda/appdata
+    paths: [example]
+```
+
+Selections are canonical directories relative to the exact mountpoint.
+Use `.` only when the entire dataset is intentionally in the backup scope.
+Select child datasets separately. Declare only reviewed application-state
+paths. For the combined migration exclude Matrix media, skynetz1, container images and reviewed runtime caches.
+
+The source verifies the mounted filesystem and snapshots only the declared
+datasets. The role runs in a private mount namespace. Restic reads the
+selected paths from read-only snapshot binds. A private persistent record
+and a local ownership property identify the snapshots belonging to that
+stream. The runner reconciles those exact snapshots under the stream lock
+after an interruption, including after systemd removes the runtime
+directory. A missing or conflicting mount, unexpected snapshot owner or
+unclean workspace fails the operation and preserves the previous verified
+recovery point. [OpenZFS snapshot command](https://openzfs.github.io/openzfs-docs/man/master/8/zfs-snapshot.8.html)
+
+For databases requiring an application-native export, configure
+`app_state_backup_zfs_export_command` to an audited, root-owned executable
+under `/usr/local/sbin`. It receives a private empty export directory.
+Declare the required relative artifact names in
+`app_state_backup_zfs_required_exports`. The adapter verifies the files and
+records their SHA-256 hashes in the receipt. The export hook must enforce
+its own application consistency and health checks. The independently
+timed exports and per-dataset snapshots have separate consistency points.
+Where an application needs an atomic recovery set, validate a coordinated
+capture or take a quiesced final backup before storage ownership changes.
+PostgreSQL on the independent HA cluster continues using its logical
+backup role.
+
+On the destination list `receipt.json`, selected `zfs/<label>/<directory>`
+paths and every required `exports/<artifact>` in
+`app_state_backup_restore_sample`. Initial commissioning uses the scoped
+`publish`, `mirror`, `restore-full`, `restore` and `maintain` units. The
+Rocky validator checks the restored paths and export hashes. Independently
+restore and validate the applications and databases in an isolated
+environment before enabling timers. Record bytes, growth, durations,
+snapshot IDs and restore evidence. Schedule Rocky operations around the
+already commissioned Fedora window if both use Blacktop. Register the
+new stream with the existing freshness and failure alerts when its timer
+is enabled. Keep the 36-hour recovery threshold and 14 daily, 8 weekly,
+12 monthly retention through commissioning.
+
+
+### Proposed Rocky destinations
+
+Use a dedicated filesystem on Fedora for the Rocky primary repository,
+with a scoped SFTP account and a capture identity that can write only
+that repository. Run the Rocky stream's destination operations on Fedora
+using its local repository path and a separate restricted SFTP endpoint
+on Blacktop for the protected copy. Keep both Rocky Restic credentials and
+both paths distinct from the Fedora stream. Keep the Rocky private
+inventory explicit and timers disabled until both repositories and an
+isolated restore pass acceptance.
+
+The planning envelope is 100 GiB for the primary filesystem and about
+48 GiB for independent restore workspace, based on the initial 38.1 GiB
+application-state estimate before all named and anonymous volumes and
+native-service state are measured. Reserve additional repository space
+for sustained growth and pruning headroom. Size the protected repository
+for the same retention after measuring the seed and changes. On 18
+December Fedora had 43.4 GiB free in its 64 GiB root LV. The 474.4 GiB
+PV partition minus the one visible 64 GiB LV gives a planning estimate
+of 410.4 GiB unallocated. Confirm actual free extents with authorised
+read-only `vgs` before allocating space and reserve space for the existing
+Fedora LVM capture snapshot. Blacktop had 100.8 GiB available on the
+existing repository filesystem. A provisional 64 GiB Rocky ceiling
+would leave roughly 36.8 GiB for the existing Fedora repository's growth
+and filesystem reserve. Verify the complete encrypted seed and retained
+growth fit before choosing this destination. If PostgreSQL receives
+storage on Fedora, assess its separate 20 GiB repository allowance and
+restore workspace before enabling timers.
+
+Prove Blacktop availability for the Rocky mirror and restore jobs.
+Start with the existing RTC wake window and stagger the Rocky copy to
+avoid peak I/O with Fedora's capture. If the measured window cannot cover
+both streams, choose a verified additional wake window or another
+approved destination. Keep Fedora's existing RTC timers, credentials,
+snapshot history and monitoring intact. Record copied snapshot identity,
+restore proof and alert visibility before unattended operation.
+
+### Preserve Fedora's existing protected repository at handoff
+
+Record the current protected repository ID, newest verified snapshot ID,
+restricted SSH account and original host-key pin from Blacktop. Review
+only the exact directory serving that repository. During the combined
+outage, pause the destination-side protected copy while switching its
+receiver. Import the skynet pool intact. Rebind the same repository
+directory into the Rocky role-owned root-owned SFTP chroot with the
+existing repository data permissions. Preserve all other skynetz1 paths,
+dataset properties, ACLs and archives. A missing dataset must leave the
+receiver path unwritable.
+
+Verify the Rocky receiver's SSH host key independently and change only
+the protected endpoint alias and verified key pin in Blacktop's Fedora
+backup bundle. Confirm the same repository ID and a known verified
+snapshot using read-only Restic checks before re-enabling mirror writes.
+Keep the existing maintenance, retention, wake and freshness settings.
+If acceptance fails, keep writes blocked and return the endpoint to the
+prior owner through the coordinated storage rollback.

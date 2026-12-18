@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Publish only complete captures and replicate exact Restic recovery points."""
 
+import argparse
 import datetime
 import fcntl
 import json
@@ -156,13 +157,20 @@ def wait_for_primary(probe, seconds, failure_message):
 
 def publish(config, state):
     adapter = config["capture"]
+
+    def capture(operation, timeout):
+        args = [adapter, operation, str(CAPTURE)]
+        if config.get("profile") == "rocky-zfs":
+            args.extend([str(CONFIG / "zfs-capture.json"), str(STATE)])
+        execute(*args, timeout=timeout)
+
     state["capture_failed"] = 1
     if CAPTURE.exists() or CAPTURE.is_symlink():
         raise RuntimeError("Capture workspace already exists")
     # systemd can discard the workspace after an interruption while an LVM
     # snapshot remains. Reconcile the adapter's owned state under the same
     # writer lock, even if the remote repository is currently unavailable.
-    execute(adapter, "cleanup", str(CAPTURE), timeout=180)
+    capture("cleanup", timeout=180)
     state["capture_failed"] = 0
     state["upload_failed"] = 1
     ready_wait = config.get("primary_ready_wait_seconds", 0)
@@ -181,7 +189,7 @@ def publish(config, state):
     CAPTURE.mkdir(parents=True, mode=0o700)
     try:
         try:
-            execute(adapter, "prepare", str(CAPTURE), timeout=1800)
+            capture("prepare", timeout=1800)
         except CommandFailure as error:
             state["database_validation_failed"] = int(error.code == 20)
             raise
@@ -227,11 +235,11 @@ def publish(config, state):
             entry for entry in reversed([json.loads(line) for line in output.splitlines()]) if entry.get("message_type") == "summary"
         )
         candidate = snapshot_id(summary["snapshot_id"])
-        execute(adapter, "verify", str(CAPTURE), timeout=60)
+        capture("verify", timeout=60)
     finally:
         # Preserve an unclean workspace for explicit recovery if the adapter cannot
         # prove it has released its mounts and snapshots.
-        execute(adapter, "cleanup", str(CAPTURE), timeout=180)
+        capture("cleanup", timeout=180)
         shutil.rmtree(CAPTURE)
     if receipt("primary", {"id": candidate}) != capture_receipt:
         raise RuntimeError("Candidate snapshot did not contain the completed capture receipt")
@@ -376,7 +384,10 @@ def restore(config, full):
             for path in config["restore_sample"]:
                 args.extend(["--include", f"/{path}"])
         restic("secondary", *args)
-        execute(config["restore_validator"], target, "full" if full else "sample", timeout=1800)
+        validator = [config["restore_validator"]]
+        if config.get("profile") == "rocky-zfs":
+            validator.append("validate")
+        execute(*validator, target, "full" if full else "sample", timeout=1800)
     return captured_at(snapshot), 0
 
 
@@ -485,17 +496,41 @@ def run(action):
             collect_capacity(config, action, state)
 
 
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+def select_stream(stream):
+    global CONFIG, STATE, CAPTURE
+    if stream == "fedora-media" or not re.fullmatch(r"[a-z][a-z0-9_-]{1,47}", stream):
+        raise ValueError("Invalid isolated backup stream")
+    config = CONFIG / stream
+    if json.loads((config / "config.json").read_text())["stream"] != stream:
+        raise ValueError("Isolated backup stream differs from its installed configuration")
+    CONFIG = config
+    STATE = STATE / stream
+    CAPTURE = CAPTURE.parent.with_name(f"{CAPTURE.parent.name}-{stream}") / CAPTURE.name
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    operations = ("publish", "mirror", "maintain", "restore", "restore-full")
+    parser.add_argument("operation", choices=(*operations, "wait-for-resume"))
+    parser.add_argument("destination_operation", nargs="?")
+    parser.add_argument("--stream")
+    args = parser.parse_args()
+    if (args.operation == "wait-for-resume") != (args.destination_operation is not None):
+        parser.error("Only wait-for-resume requires a destination operation")
     try:
-        if sys.argv[1] == "wait-for-resume":
-            if len(sys.argv) != 3:
-                raise ValueError("Specify the destination backup operation for the resume gate")
-            resume_gate(sys.argv[2])
+        if args.stream is not None:
+            select_stream(args.stream)
+        if args.operation == "wait-for-resume":
+            resume_gate(args.destination_operation)
         else:
-            run(sys.argv[1])
+            run(args.operation)
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired, StopIteration) as error:
-        logging.error("%s failed (%s)", sys.argv[1], type(error).__name__)
+        logging.error("%s failed (%s)", args.operation, type(error).__name__)
         if isinstance(error, RuntimeError):
             logging.error("%s", error)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    main()

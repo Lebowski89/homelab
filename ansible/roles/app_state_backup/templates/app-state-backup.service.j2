@@ -8,9 +8,9 @@ After=network-online.target
 Type=oneshot
 User=root
 UMask=0077
-RuntimeDirectory=app-state-backup
-CacheDirectory=app-state-backup
-Environment=RESTIC_CACHE_DIR=/var/cache/app-state-backup
+RuntimeDirectory={{ app_state_backup_runtime_name | default('app-state-backup') }}
+CacheDirectory={{ app_state_backup_runtime_name | default('app-state-backup') }}
+Environment=RESTIC_CACHE_DIR=/var/cache/{{ app_state_backup_runtime_name | default('app-state-backup') }}
 PrivateMounts=yes
 Nice=10
 IOSchedulingClass=best-effort
@@ -19,9 +19,11 @@ IOSchedulingPriority=6
 {% set ready_wait = app_state_backup_primary_ready_wait_seconds if app_state_backup_operation == 'publish' else
                     app_state_backup_mirror_wait_seconds if app_state_backup_operation == 'mirror' else 0 %}
 TimeoutStartSec={{ 21600 + ready_wait + (125 if app_state_backup_wake_system else 0) }}s
+{% set stream_arg = ' --stream ' ~ app_state_backup_stream if app_state_backup_isolate_stream | default(false) else '' %}
 {% if app_state_backup_wake_system %}
-ExecStartPre=/usr/local/sbin/app-state-backup wait-for-resume {{ app_state_backup_operation }}
-ExecStart=:/usr/bin/systemd-inhibit --what=idle:sleep:handle-lid-switch --mode=block --who=Restic --why="Protected backup and metric collection" /bin/sh -c '/usr/local/sbin/app-state-backup "$1"; status=$?; sleep 65; exit "$status"' sh {{ app_state_backup_operation }}
+ExecStartPre=/usr/local/sbin/app-state-backup wait-for-resume {{ app_state_backup_operation }}{{ stream_arg }}
+{% set operation_args = '"$@"' if app_state_backup_isolate_stream | default(false) else '"$1"' %}
+ExecStart=:/usr/bin/systemd-inhibit --what=idle:sleep:handle-lid-switch --mode=block --who=Restic --why="Protected backup and metric collection" /bin/sh -c '/usr/local/sbin/app-state-backup {{ operation_args }}; status=$?; sleep 65; exit "$status"' sh {{ app_state_backup_operation }}{{ stream_arg }}
 {% else %}
-ExecStart=/usr/local/sbin/app-state-backup {{ app_state_backup_operation }}
+ExecStart=/usr/local/sbin/app-state-backup {{ app_state_backup_operation }}{{ stream_arg }}
 {% endif %}
