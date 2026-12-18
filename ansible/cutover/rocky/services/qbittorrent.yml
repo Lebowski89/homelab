@@ -1,0 +1,161 @@
+---
+
+qbittorrent:
+  ################################
+  # IDENTITY
+  ################################
+  # Enable only in the reviewed cutover after the old writer is stopped.
+  enabled: false
+  runtime: podman
+  tags: [torrents, qbittorrent]
+  name: qbittorrent
+
+  ################################
+  # IMAGE/PROCESS
+  ################################
+  image: ghcr.io/hotio/qbittorrent:release-v5.2.4@sha256:2d8325e9905ca7f642b814037193b2f67ac7b609f5b9fb2972057d5527913f33
+  hostname: qbittorrent.internal
+
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  environment:
+    PUID: "24103"
+    PGID: "24103"
+    UMASK: "002"
+    TZ: "{{ timezone }}"
+    FILE__VPN_PIA_USER: /run/secrets/qbittorrent_pia_user_secret
+    FILE__VPN_PIA_PASS: /run/secrets/qbittorrent_pia_pass_secret
+  env_file:
+    - "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/.hotio.env"
+  infisical:
+    secrets_map:
+      - var: qbittorrent_pia_user
+        path: "/PIA"
+        name: USER
+        secret:
+          name: qbittorrent_pia_user_secret
+      - var: qbittorrent_pia_pass
+        path: "/PIA"
+        name: PASS
+        secret:
+          name: qbittorrent_pia_pass_secret
+      - var: qbittorrent_user
+        path: "/qBittorrent"
+        name: USER
+      - var: qbittorrent_pass
+        path: "/qBittorrent"
+        name: PASS
+      - var: qbittorrent_api
+        path: "/qBittorrent"
+        name: API
+  ################################
+  # APPLICATION PREPARATION
+  ################################
+  application_prepare:
+    handler: qbittorrent
+
+  ################################
+  # CONNECTIVITY
+  ################################
+  named_networks:
+    qbittorrent:
+      driver: bridge
+      enable_ipv6: false
+  ports:
+    web_backend:
+      exposure: private
+      callers: [traefik]
+      published: 22606
+      target: 8090
+
+  ################################
+  # FILESYSTEM
+  ################################
+  paths:
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent"
+      state: directory
+      owner: "24103"
+      group: "24103"
+      mode: "0750"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/config"
+      state: directory
+      owner: "24103"
+      group: "24103"
+      mode: "0750"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/wireguard"
+      state: directory
+      owner: "24103"
+      group: "24103"
+      mode: "0750"
+  templates:
+    - src: configs/qbittorrent/qBittorrent.env.j2
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/.hotio.env"
+      owner: root
+      group: root
+      mode: "0600"
+    - src: configs/qbittorrent/qBittorrent.conf.j2
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/config/qBittorrent.conf"
+      owner: "24103"
+      group: "24103"
+      mode: "0660"
+      force: false
+      no_log: true
+  volumes:
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent"
+      target: /config
+      read_only: false
+    media:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_data_root }}/torrents"
+      target: /data/torrents
+      read_only: false
+      selinux: preserve
+
+  ################################
+  # DEVICES/SECURITY
+  ################################
+  devices:
+    - "/dev/net/tun:/dev/net/tun"
+  cap_add:
+    - NET_ADMIN
+  sysctls:
+    net.ipv4.conf.all.src_valid_mark: "1"
+    net.ipv6.conf.all.disable_ipv6: "1"
+
+  ################################
+  # HEALTH
+  ################################
+  healthcheck:
+    test:
+      - "CMD"
+      - "wget"
+      - "--spider"
+      - "-q"
+      - "http://127.0.0.1:8090/"
+
+  ################################
+  # INTEGRATIONS
+  ################################
+  traefik:
+    enable: true
+    exposure: private
+    port: 22606
+    backend_mode: host
+    backend_host_inventory: rocky
+
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+  deploy:
+    type: container
+    mode: replicated
+    replicas: 1
+    hosts: rocky
+    execution:
+      mode: rootful
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

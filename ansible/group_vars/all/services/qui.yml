@@ -4,16 +4,16 @@ qui:
   ################################
   # IDENTITY
   ################################
-  # Cutover candidate. Enable only after storage, provider and writer gates.
-  enabled: false
-  runtime: podman
+  enabled: true
+  runtime: docker
   tags: [torrents, pgsql, qui]
   name: qui
+  stack: qui
 
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/autobrr/qui:v1.33.1@sha256:c83ce0370ab372c931ccb3f0ddd0eb1bc850026ce9eafc13ce94443f6f2a2cd3
+  image: ghcr.io/autobrr/qui:v1.35.0
   hostname: qui.internal
 
   ################################
@@ -21,11 +21,11 @@ qui:
   ################################
   environment:
     TZ: "{{ timezone }}"
-    PUID: "1000"
-    PGID: "1000"
-    UMASK: "002"
+    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
+    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
+    UMASK: "022"
   env_file:
-    - "{{ hostvars['rocky'].container_host_appdata_root }}/qui/.qui.env"
+    - /opt/stacks/qui.env
   infisical:
     secrets_map:
       - var: postgres_user
@@ -34,43 +34,43 @@ qui:
       - var: postgres_pass
         path: /Postgres
         name: PASS
+  swarm_env_templates:
+    - src: configs/qui.env.j2
+      no_log: true
+      dest: /opt/stacks/qui.env
+      mode: "0600"
+      force: true
 
   ################################
   # CONNECTIVITY
   ################################
   named_networks:
-    qui:
-      driver: bridge
+    overlay:
+      external: true
   ports:
     web_backend:
       exposure: private
       callers: [traefik]
       published: 22608
       target: 7476
+      mode: host
 
   ################################
   # FILESYSTEM
   ################################
   paths:
-    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qui"
+    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/qui"
       state: directory
       mode: "0755"
-  templates:
-    - src: configs/qui.env.j2
-      no_log: true
-      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/qui/.qui.env"
-      mode: "0600"
-      force: true
   volumes:
     media:
       type: bind
-      source: "{{ hostvars['rocky'].container_host_data_root }}"
+      source: "{{ hostvars[services_storage_host].container_host_data_root }}"
       target: /data
       read_only: false
-      selinux: preserve
     config:
       type: bind
-      source: "{{ hostvars['rocky'].container_host_appdata_root }}/qui"
+      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/qui"
       target: /config
       read_only: false
 
@@ -82,27 +82,20 @@ qui:
     exposure: private
     port: 22608
     backend_mode: host
-    backend_host_inventory: rocky
+    backend_host_inventory: "{{ services_storage_host }}"
   postgres:
     enable: true
-    host_inventory: rocky
     databases:
       - qui-alpha
 
   ################################
   # RUNTIME/LIFECYCLE
   ################################
+  operational_requirements:
+    acl: [worker_backends]
   deploy:
-    type: container
+    type: swarm
     mode: replicated
     replicas: 1
-    hosts: rocky
-    execution:
-      mode: rootless
-      host_user: podman-qui
-      host_id: 24105
-      userns: {mode: keep-id, uid: "1000", gid: "1000"}
-      storage_groups: [skynet-storage-media]
-      storage_mount:
-        dataset: matrix/data
-        mountpoint: /mnt/matrix/data
+    profile: standard
+    hosts: "{{ services_storage_host }}"
