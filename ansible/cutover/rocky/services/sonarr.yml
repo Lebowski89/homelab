@@ -154,7 +154,7 @@ sonarr:
       deploy:
         execution:
           host_user: podman-sonarr
-          host_id: 24102
+          host_id: 24132
 
     ################################
     # SONARR 2160p SERVICE

@@ -119,10 +119,30 @@ Keep the reviewed candidate declarations in
 inventory does not load these files. The handoff commit replaces the
 corresponding canonical files under `ansible/group_vars/all/services/`
 after deployable candidate review and source writer withdrawal. Retain the
-original Git revision for rollback. Preview an individual inactive
-candidate without including it in routine production operations by adding
-`--extra-vars @ansible/cutover/rocky/services/<service>.yml` to an offline
-Ansible catalogue preview with a synthetic Rocky inventory.
+original Git revision for rollback. From the repository root, use the
+workstation Ansible environment to load the candidate file directly with
+the same catalogue filter as the playbook. This preview reads candidate
+metadata locally and performs no dispatch. The candidate stays disabled.
+
+```bash
+python - ansible/cutover/rocky/services/qui.yml <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+import yaml
+
+sys.path.insert(0, str(Path("ansible/filter_plugins").resolve()))
+from service_catalog import service_catalog_effective
+
+candidate = yaml.safe_load(Path(sys.argv[1]).read_text())
+for entry in service_catalog_effective(candidate, "rocky", {"all": ["rocky"]}):
+    assert entry["enabled"] is False
+    assert entry["runtime"] == "podman"
+    assert entry["resolved_hosts"] == ["rocky"]
+    print(json.dumps({key: entry.get(key) for key in ("name", "target", "enabled", "runtime", "resolved_hosts")}))
+PYTHON
+```
 
 Keep NetBox as the source for target identity and addresses. Do not change
 the shared `services_storage_host` while Unraid still owns the catalogue
@@ -191,7 +211,10 @@ FireCuda. Preserve the existing FireCuda appdata mount and use a verified
 bind or mount at `/opt` for the application view. Configure the private
 Rocky cutover inventory to require the exact dataset at that view and at
 each Podman store. Example values follow. Use the verified production
-mountpoints and configured graphroots from the cutover receipt.
+mountpoints and configured graphroots from the cutover receipt. The
+host-path checks require the Podman role from [PR #776](https://github.com/Lebowski89/homelab/pull/776).
+Install that implementation and verify a missing-mount refusal before
+any Rocky production workload starts.
 
 ```yaml
 podman_services_rootless_home_root: /mnt/firecuda/appdata/podman/users
@@ -318,11 +341,16 @@ reviewed shared container context on the required subtrees, and preserve
 new writes. Named ACLs on required file owners and writers remain essential
 when an application drops supplementary groups or rewrites its file modes.
 
-1. Before changing permissions, quiesce workers and take verified backups and
-   a dataset snapshot. Record exact mounts and build a private manifest keyed
-   by dataset and `(st_dev, st_ino)`. Record every pathname in each hardlink
-   class, link count, UID, GID, mode, numeric ACL and xattrs. Walk each dataset
-   without following symlinks and flag unseen link members before any change.
+1. Quiesce workers and verify independent recovery for the scoped application
+   state. For the approved Matrix permission changes, take and retain a
+   named local snapshot of `matrix/data` and a private numeric metadata
+   manifest of the reviewed media paths. Comprehensive media backup is
+   deferred. Record the exact mount and key the manifest by dataset and
+   `(st_dev, st_ino)`. Record every pathname in each affected hardlink class,
+   link count, UID, GID, mode, numeric ACL and xattrs. Keep a verified copy
+   of the manifest off the pool. Traverse only reviewed paths without
+   following symlinks, and stop on unseen link members. Exclude skynetz1
+   from snapshots, metadata collection and permission changes.
 2. Work through bounded subtrees. Establish setgid directory and default ACL
    policy for the writer paths. Change shared files from 99:100 to their
    actual service owner and media group once per inode. Apply only necessary
@@ -419,8 +447,9 @@ before creating storage. [Restic commissioning and endpoint handover](applicatio
 Require remote PostgreSQL upload and isolated restore validation, and
 independent restores of representative application and native state.
 Refresh those recovery points after freezing application writers. Keep
-all existing archives. Take named cutover snapshots only of reviewed
-affected application datasets. Record pool GUIDs and topology for all
+all existing archives. Take named cutover snapshots of reviewed
+affected application datasets and `matrix/data` for reviewed media
+permission changes. Record pool GUIDs and topology for all
 pools and use only dataset-level metadata for the protected personal
 storage.
 
@@ -505,8 +534,10 @@ rollback checkpoint.
 3. **Snapshot and inventory.** Use `zfs list -o name,mountpoint,used,available`
    and `zpool status -gLP` to compare the mounted datasets and vdevs with the
    receipt. Create named pre-cutover snapshots of the reviewed application
-   datasets only. Record the snapshot GUIDs and the final FireCuda source and
-   Matrix destination inventories. Include all links, types, hashes at
+   datasets and `matrix/data` if Matrix permission changes are planned.
+   Verify the scoped Matrix numeric metadata manifest alongside its
+   snapshot. Leave skynetz1 unchanged. Record the snapshot GUIDs and the
+   final FireCuda source and Matrix destination inventories. Include all links, types, hashes at
    collisions, numeric IDs, modes, ACLs and xattrs. Inventory again if the
    freeze fails. Resolve content or topology conflicts before promotion.
 4. **Handoff.** Verify that independent DNS and trusted management work

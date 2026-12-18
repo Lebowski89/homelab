@@ -20,8 +20,8 @@ qbittorrent:
   # ENVIRONMENT/SECRETS
   ################################
   environment:
-    PUID: "24103"
-    PGID: "24103"
+    PUID: "24133"
+    PGID: "24133"
     UMASK: "002"
     TZ: "{{ timezone }}"
     FILE__VPN_PIA_USER: /run/secrets/qbittorrent_pia_user_secret
@@ -75,18 +75,18 @@ qbittorrent:
   paths:
     - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent"
       state: directory
-      owner: "24103"
-      group: "24103"
+      owner: "24133"
+      group: "24133"
       mode: "0750"
     - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/config"
       state: directory
-      owner: "24103"
-      group: "24103"
+      owner: "24133"
+      group: "24133"
       mode: "0750"
     - path: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/wireguard"
       state: directory
-      owner: "24103"
-      group: "24103"
+      owner: "24133"
+      group: "24133"
       mode: "0750"
   templates:
     - src: configs/qbittorrent/qBittorrent.env.j2
@@ -96,8 +96,8 @@ qbittorrent:
       mode: "0600"
     - src: configs/qbittorrent/qBittorrent.conf.j2
       dest: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent/config/qBittorrent.conf"
-      owner: "24103"
-      group: "24103"
+      owner: "24133"
+      group: "24133"
       mode: "0660"
       force: false
       no_log: true
