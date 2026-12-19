@@ -1,12 +1,15 @@
 """Validate the real VM fixture contract; this is not runtime acceptance."""
 
 import importlib.util
+import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar
+from jinja2 import Environment, StrictUndefined
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,13 +47,19 @@ def test_preparation_failure_evidence_handles_loop_results_without_accepting_unr
 @pytest.mark.parametrize("mode", ["compose", "swarm", "rootful", "rootless"])
 def test_application_fixture_uses_supported_storage_and_adapter_fields_after_target_merge(mode):
     loader = DataLoader()
-    raw = loader.load_from_file(str(ROOT / "molecule/shared/fixtures/application.yml"), trusted_as_template=True)["svcfiles"]["writer"]
+    services = loader.load_from_file(str(ROOT / "molecule/shared/fixtures/application.yml"), trusted_as_template=True)["svcfiles"]
+    raw = services["writer"]
     run_id = "a" * 32
-    templar = Templar(loader=loader, variables={"molecule_vm_runtime": mode, "molecule_vm_run_id": run_id})
+    inventory = {"subject": {"local_ip": "192.0.2.10"}}
+    templar = Templar(loader=loader, variables={"molecule_vm_runtime": mode, "molecule_vm_run_id": run_id, **inventory["subject"]})
     catalog = {"writer:" + target: templar.template(CATALOG.service_catalog_merge_target(raw, target)) for target in raw["targets"]}
     # Unselected fixture variants must not reserve the selected publication.
     assert sum(cfg["enabled"] for cfg in catalog.values()) == 1
-    FIREWALL.plan("writer:" + mode, catalog, "subject", [], {"subject": {"local_ip": "192.0.2.10"}})
+    catalog["application_provider"] = templar.template(services["application_provider"])
+    plan = FIREWALL.plan("writer:" + mode, catalog, "subject", [], inventory)
+    assert [provider["runtime"]["service"] for provider in plan["providers"]] == (
+        [catalog["application_provider"]["name"]] if mode == "rootless" else []
+    )
     # Production merges raw base/target declarations before host templating.
     merged = CATALOG.service_catalog_merge_target(raw, mode)
     cfg = templar.template(merged)
@@ -66,9 +75,22 @@ def test_application_fixture_uses_supported_storage_and_adapter_fields_after_tar
         assert DOCKER.docker_services_canonical_volumes(cfg["volumes"])
         DOCKER_FIELDS.docker_services_no_new_privileges_security_opts(cfg["no_new_privileges"], cfg["deploy"]["type"])
         assert DOCKER_PORTS.docker_services_canonical_ports(ports=cfg["ports"], stack_deploy_type=cfg["deploy"]["type"])
-    # Shell/environment interpolation must not be delegated to Compose or
-    # systemd: the same literal command reaches both runtime adapters.
-    assert "$" not in " ".join(cfg["command"])
+    if mode == "rootless":
+        template = (ROOT / "ansible/roles/podman_services/templates/container.container.j2").read_text()
+        unit = (
+            Environment(undefined=StrictUndefined)
+            .from_string(template)
+            .render(podman_service=normalized, podman_services_quadlet_dir="/synthetic/quadlets")
+        )
+        exec_line = next(line.removeprefix("Exec=") for line in unit.splitlines() if line.startswith("Exec="))
+        # Quadlet unquotes each argument. systemd must pass the escaped dollars
+        # through to the explicit shell, which performs the DNS and HTTP checks.
+        argv = [json.loads(arg) for arg in re.findall(r'"(?:\\.|[^"\\])*"', exec_line)]
+        assert "$" in cfg["command"][-1]
+        assert argv == [arg.replace("$", "$$").replace("%", "%%") for arg in cfg["command"]]
+    else:
+        # These fixtures require no interpolation by Compose or systemd.
+        assert "$" not in " ".join(cfg["command"])
 
 
 def test_diagnostic_storage_removes_sensitive_daemon_lines_but_keeps_failure_evidence():

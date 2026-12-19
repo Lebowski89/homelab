@@ -1,6 +1,43 @@
 ---
 
 svcfiles:
+  application_provider:
+    enabled: '{{ molecule_vm_runtime == "rootless" }}'
+    runtime: podman
+    tags: [molecule_provider]
+    name: 'molecule-provider-{{ molecule_vm_run_id[:12] }}'
+    image: docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4
+    user: '1000:1000'
+    command:
+      - /bin/sh
+      - -ec
+      - >-
+        printf '%s' '{{ molecule_vm_run_id }}' > /tmp/index.html;
+        exec httpd -f -p 8080 -h /tmp
+    named_networks:
+      provider:
+        driver: bridge
+        external: false
+    ports:
+      http:
+        exposure: private
+        callers: [writer:rootless]
+        host_ip: '{{ local_ip }}'
+        published: 18082
+        target: 8080
+        protocol: tcp
+    cap_drop: [ALL]
+    traefik:
+      enable: false
+    operational_requirements:
+      acl: []
+      ownership_transition: false
+    deploy:
+      type: container
+      hosts: [subject]
+      execution:
+        mode: rootful
+
   writer:
     enabled: true
     runtime: docker
@@ -17,6 +54,18 @@ svcfiles:
         grep -q '^molecule-{{ molecule_vm_run_id }}-' /run/secrets/molecule_credential;
         env | grep -qx 'CONFIG_ID={{ molecule_vm_run_id }}';
         id -u | grep -qx 1000;
+        {% if molecule_vm_runtime == 'rootless' %}
+        fqdn='provider-{{ molecule_vm_run_id[:12] }}.test.invalid';
+        for attempt in $(seq 20); do
+        address="$(timeout 2 nslookup -type=A "$fqdn" |
+        awk '$1 == "Name:" { answer = 1 } answer && $1 == "Address:" { print $2 }')";
+        if [ "$address" = '{{ local_ip }}' ] &&
+        response="$(wget -T 2 -qO- "http://$address:18082/")" &&
+        [ "$response" = '{{ molecule_vm_run_id }}' ]; then break; fi;
+        [ "$attempt" != 20 ] || { echo 'Protected DNS or provider HTTP unavailable' >&2; exit 1; };
+        sleep 1;
+        done;
+        {% endif %}
         test -f /data/persisted || printf '%s' '{{ molecule_vm_run_id }}' > /data/persisted;
         printf 'ok' > /data/health;
         exec httpd -f -p 8080 -h /data
@@ -110,6 +159,7 @@ svcfiles:
         enabled: '{{ molecule_vm_runtime == "rootless" }}'
         runtime: podman
         tags: [molecule_rootless]
+        image: docker.io/library/busybox:1.37.0@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4
 
         deploy:
           execution:
