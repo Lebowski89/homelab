@@ -618,10 +618,16 @@ def test_managed_secret_manifest_repairs_exact_legacy_content_and_converges(tmp_
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     assert "changed=0" in repeated.stdout
 
-    manifest.write_text(f"{config_dir / 'unexpected'}\\n")
-    rejected = run_reconciliation()
-    assert rejected.returncode != 0
-    assert all(path.exists() for path in paths)
+    unrelated = config_dir / "unexpected"
+    unrelated.touch()
+    for malformed in (f"{unrelated}\\n", f"{unrelated}\n\n", f"{unrelated}\r\n"):
+        manifest.write_bytes(malformed.encode())
+        rejected = run_reconciliation()
+        assert rejected.returncode != 0
+        assert "Validate raw manifest line endings" in rejected.stdout
+        assert manifest.read_bytes() == malformed.encode()
+        assert unrelated.is_file()
+        assert all(path.exists() for path in paths)
 
 
 def test_backend_schema_is_shell_safe_and_secret_files_stay_under_config_dir():

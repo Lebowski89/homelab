@@ -247,10 +247,11 @@ effects, so automated validation intentionally proves database archive
 restorability independently from production ownership, ACL, and tablespace
 state.
 
-The validation root is `root:postgres-restore` mode `0710`. The runner grants
-the restore identity access to each dump only after checking the manifest and
-hashes. The validator stops the temporary cluster and removes only its
-strictly named run workspace. Before stopping PostgreSQL recorded in an old
+The validation root is `root:postgres-restore` mode `0710`. The run workspace
+stays private through manifest and hash verification. The runner makes the
+verified dump files and their parent directories root-owned before granting
+read access and starting PostgreSQL. The validator stops the temporary cluster
+and removes only its strictly named run workspace. Before stopping PostgreSQL recorded in an old
 workspace, cleanup proves through `/proc` that the process belongs to
 `postgres-restore` and uses that exact validation PGDATA. Ambiguous or reused
 PIDs fail closed. An overlap exits successfully without overwriting health

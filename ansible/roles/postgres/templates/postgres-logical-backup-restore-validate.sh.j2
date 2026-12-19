@@ -518,6 +518,8 @@ def reject(message):
 
 
 artifact = pathlib.Path(sys.argv[1])
+if not stat.S_ISDIR(artifact.lstat().st_mode):
+    reject("artifact root is not a directory")
 
 
 def require_regular(relative_path, nonempty=False):
@@ -722,8 +724,6 @@ require_repository
 
 run_timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_DIR="$(mktemp -d "$WORK_ROOT/run-$run_timestamp-$$-XXXXXX")"
-chown "root:$VALIDATION_USER" "$RUN_DIR"
-chmod 0710 "$RUN_DIR"
 
 snapshots_file="$RUN_DIR/snapshots.json"
 selected_file="$RUN_DIR/selected-snapshot"
@@ -771,8 +771,18 @@ validate_restored_artifact "$artifact_dir" "$database_list_file"
 )
 mapfile -t DATABASES < "$database_list_file"
 (( ${{ '{' }}#DATABASES[@]} > 0 )) || fail "Validated manifest contains no databases."
-chgrp -- "$VALIDATION_USER" "$artifact_dir" "$artifact_dir/databases"
+dump_paths=()
+for source_database in "${DATABASES[@]}"; do
+  [[ "$source_database" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "Manifest database name is unsafe."
+  dump_paths+=("$artifact_dir/databases/$source_database.dump")
+done
+
+# Restic can restore source UID/GID values. Hold the private parent closed
+# until all validated input paths are root-owned and read-only to the runner.
+chown --no-dereference -- "root:$VALIDATION_USER" "$artifact_dir" "$artifact_dir/databases" "${dump_paths[@]}" "$RUN_DIR"
 chmod 0710 -- "$artifact_dir" "$artifact_dir/databases"
+chmod 0640 -- "${dump_paths[@]}"
+chmod 0710 -- "$RUN_DIR"
 
 CLUSTER_DIR="$RUN_DIR/cluster"
 PGDATA="$CLUSTER_DIR/data"
@@ -818,13 +828,9 @@ actual_port="$(psql_value postgres 'SHOW port;')"
   fail "Temporary PostgreSQL safety check found an unexpected port."
 
 validated_database_count=0
-for source_database in "${DATABASES[@]}"; do
-  [[ "$source_database" =~ ^[A-Za-z0-9_.-]+$ ]] ||
-    fail "Manifest database name is unsafe."
-  dump_path="$artifact_dir/databases/$source_database.dump"
-  chgrp -- "$VALIDATION_USER" "$dump_path"
-  chmod 0640 -- "$dump_path"
-  log "Validating restore of source database $source_database."
+for dump_path in "${dump_paths[@]}"; do
+  source_database="${dump_path##*/}"
+  log "Validating restore of source database ${source_database%.dump}."
   run_validation "$CREATEDB" \
     --host="$SOCKET_DIR" \
     --port="$VALIDATION_PORT" \

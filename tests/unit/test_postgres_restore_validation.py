@@ -295,6 +295,7 @@ set -euo pipefail
 printf 'PG_RESTORE' >> "$FAKE_COMMAND_LOG"
 printf '\t%s' "$@" >> "$FAKE_COMMAND_LOG"
 printf '\n' >> "$FAKE_COMMAND_LOG"
+[[ "$(stat -c '%a' -- "${@: -1}")" == 640 ]]
 if [[ -n "${FAKE_PG_RESTORE_SLEEP:-}" ]]; then /bin/sleep "$FAKE_PG_RESTORE_SLEEP"; fi
 [[ "${FAKE_PG_RESTORE_FAIL:-0}" != 1 ]]
 """,
@@ -343,8 +344,16 @@ for argument in "$@"; do
 done
 """,
     )
-    write_executable(fake_bin / "chown", "#!/usr/bin/env bash\nexit 0\n")
-    write_executable(fake_bin / "chgrp", "#!/usr/bin/env bash\nexit 0\n")
+    write_executable(
+        fake_bin / "chown",
+        """#!/usr/bin/env bash
+set -euo pipefail
+printf 'CHOWN' >> "$FAKE_COMMAND_LOG"
+printf '\t%s' "$@" >> "$FAKE_COMMAND_LOG"
+printf '\n' >> "$FAKE_COMMAND_LOG"
+[[ "$(stat -c '%a' -- "${@: -1}")" == 700 ]]
+""",
+    )
     write_executable(fake_bin / "id", "#!/usr/bin/env bash\nif [[ $2 == postgres ]]; then echo 998; else echo 999; fi\n")
     write_executable(fake_bin / "postgres", "#!/usr/bin/env bash\nexit 0\n")
     write_executable(fake_bin / "sleep", "#!/usr/bin/env bash\nexit 0\n")
@@ -483,9 +492,6 @@ def test_validation_host_and_remote_capability_are_required_before_mutation():
         "root",
         "0700",
     )
-    runner = RUNNER_TEMPLATE_PATH.read_text()
-    assert 'chown "root:$VALIDATION_USER" "$RUN_DIR"' in runner
-    assert 'chmod 0710 "$RUN_DIR"' in runner
 
 
 def test_systemd_job_converges_validation_host_migration_and_uses_network_online():
@@ -635,6 +641,16 @@ def test_successful_validation_restores_every_database_sequentially_and_emits_me
     first_safety_query = next(index for index, line in enumerate(log) if "SHOW data_directory;" in line)
     first_restore = next(index for index, line in enumerate(log) if line.startswith("PG_RESTORE\t"))
     assert first_safety_query < first_restore
+    ownership_calls = [line.split("\t")[1:] for line in log if line.startswith("CHOWN\t")]
+    assert len(ownership_calls) == 1
+    options, separator, owner, artifact, dump_directory, *dumps, workspace = ownership_calls[0]
+    assert (options, separator, owner) == ("--no-dereference", "--", "root:postgres-restore")
+    assert artifact == f"{workspace}/artifact"
+    assert dump_directory == f"{artifact}/databases"
+    assert set(dumps) == {f"{dump_directory}/appdb.dump", f"{dump_directory}/postgres.dump"}
+    assert next(i for i, line in enumerate(log) if line.startswith("CHOWN\t")) < next(
+        i for i, line in enumerate(log) if line.startswith("INITDB\t")
+    )
     restricted_calls = [line for line in log if line.startswith("RUNUSER\t-u\tpostgres-restore\t--\t/usr/bin/env\t-i\t")]
     for command in ("initdb", "pg_ctl", "createdb", "psql", "pg_restore", "dropdb"):
         assert any(f"/fake-bin/{command}\t" in line for line in restricted_calls)
