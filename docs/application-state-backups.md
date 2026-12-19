@@ -311,9 +311,9 @@ app_state_backup_profile: rocky-zfs
 app_state_backup_schedule_enabled: false
 app_state_backup_zfs_datasets:
   - name: apps
-    dataset: firecuda/appdata
-    mountpoint: /mnt/firecuda/appdata
-    paths: [example]
+    dataset: firecuda
+    mountpoint: /mnt/firecuda
+    paths: [appdata/example]
 ```
 
 Selections are canonical directories relative to the exact mountpoint.
