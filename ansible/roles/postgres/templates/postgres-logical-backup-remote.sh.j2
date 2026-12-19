@@ -306,7 +306,7 @@ maintain_repository() {
   run_restic forget \
     --prune \
     --host "$SNAPSHOT_HOST" \
-    --tag postgres-logical-backup \
+    --tag "postgres-logical-backup,cluster=$CLUSTER_SCOPE" \
     --group-by host \
     --keep-daily "$KEEP_DAILY" \
     --keep-weekly "$KEEP_WEEKLY" \

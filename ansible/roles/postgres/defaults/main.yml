@@ -110,6 +110,7 @@ postgres_backup_metrics_file: /var/lib/node_exporter/textfile_collector_postgres
 
 postgres_backup_remote_manage: false
 postgres_backup_remote_enabled: false
+postgres_backup_remote_maintenance_enabled: true
 postgres_backup_remote_restic_path: /usr/bin/restic
 postgres_backup_remote_script_path: /usr/local/sbin/postgres-logical-backup-remote
 postgres_backup_remote_state_dir: /var/lib/postgres-logical-backup-remote
@@ -152,6 +153,7 @@ postgres_backup_restore_validation_enabled: false
 postgres_backup_restore_validation_host: "{{ postgres_backup_remote_maintenance_host }}"
 postgres_backup_restore_validation_script_path: /usr/local/sbin/postgres-logical-backup-restore-validate
 postgres_backup_restore_validation_runuser_path: /usr/sbin/runuser
+postgres_backup_restore_validation_unshare_path: /usr/bin/unshare
 postgres_backup_restore_validation_work_root: /var/lib/postgres-logical-backup-restore-validation
 postgres_backup_restore_validation_timer_name: postgres-logical-backup-restore-validation
 postgres_backup_restore_validation_timer_on_calendar: "Sun *-*-* 07:00:00"

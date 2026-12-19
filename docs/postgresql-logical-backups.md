@@ -86,6 +86,7 @@ configured. Its main variables are:
 | --- | --- | --- |
 | `postgres_backup_remote_manage` | `false` | Install and configure the capability |
 | `postgres_backup_remote_enabled` | `false` | Enable upload and maintenance timers |
+| `postgres_backup_remote_maintenance_enabled` | `true` | Permit the maintenance timer when remote scheduling is enabled |
 | `postgres_backup_remote_repository` | empty | Provider-neutral Restic repository URL |
 | `postgres_backup_remote_password_secret` | `/Restic/Postgres` / `PASSWORD` | Infisical repository-password declaration |
 | `postgres_backup_remote_backend_environment` | `{}` | Non-secret backend environment |
@@ -182,8 +183,11 @@ credentials to Infisical, and provide any safe provider options. Then:
    `skynet run postgres backup-remote-init` once.
 6. Run `skynet run postgres backup-remote-run` and inspect snapshots and
    metrics.
-7. Set `postgres_backup_remote_enabled: true`, rerun setup, and verify both
-   timers.
+7. Verify a restore and a separate copy outside the source writer's access.
+   Set `postgres_backup_remote_enabled: true`, rerun setup, and verify the
+   timers. On a repository replacement, keep
+   `postgres_backup_remote_maintenance_enabled: false` until the new recovery
+   and protected copy are verified. Keep existing recovery points throughout.
 
 Normal role execution and setup never initialize, upload, forget, or prune.
 All remote actions first probe `restic cat config`. Explicit initialization
@@ -221,8 +225,10 @@ and every declared custom-format dump are revalidated. The manifest must
 exactly match the dump files; missing, duplicate, unsafe, or unexpected dumps
 fail before PostgreSQL starts.
 
-The throwaway PostgreSQL 18 cluster runs as OS user `postgres`, with TCP
-disabled, a private workspace socket, its own PGDATA, a non-production port,
+The throwaway PostgreSQL 18 cluster and its PostgreSQL clients run as the
+dedicated non-login OS user `postgres-restore`. Each invocation uses a fresh
+network namespace and an environment without repository credentials. The
+cluster uses a private filesystem socket, its own PGDATA, a non-production port,
 and configurable deterministic `UTF8` / `C.UTF-8` encoding and locale defaults.
 These defaults do not claim to reproduce the source cluster locale. Before any
 database is created, the validator queries
@@ -241,14 +247,22 @@ effects, so automated validation intentionally proves database archive
 restorability independently from production ownership, ACL, and tablespace
 state.
 
-The validation root is `root:postgres` mode `0710`: PostgreSQL can traverse to
-its private runtime directories without gaining directory listing or write
-access. The validator always stops the temporary cluster and removes only its
+The validation root is `root:postgres-restore` mode `0710`. The runner grants
+the restore identity access to each dump only after checking the manifest and
+hashes. The validator stops the temporary cluster and removes only its
 strictly named run workspace. Before stopping PostgreSQL recorded in an old
-workspace, cleanup proves through `/proc` that the live process belongs to the
-`postgres` user, is PostgreSQL, and uses that exact validation PGDATA. Ambiguous
-or reused PIDs fail closed, so stale state cannot stop production or unrelated
-processes. An overlap exits successfully without overwriting health metrics.
+workspace, cleanup proves through `/proc` that the process belongs to
+`postgres-restore` and uses that exact validation PGDATA. Ambiguous or reused
+PIDs fail closed. An overlap exits successfully without overwriting health
+metrics.
+
+When changing the validation identity or work root, stop the validation timer
+and let any active service finish. Inspect the previous work root for direct
+`run-*` children, and reconcile any interrupted run with its original validator
+before installing the new configuration. Verify the old work root has no live
+validation process or pending run before re-enabling the timer. An ownership
+change refuses an existing pending run. Keep production's local sockets on
+peer authentication and keep the validation identity out of production groups.
 Real attempts atomically publish:
 
 - `postgres_backup_restore_validation_last_attempt_timestamp_seconds`
@@ -477,11 +491,11 @@ application-specific semantic queries remain separate recovery decisions.
 
 ## Rocky migration prerequisite
 
-Keep the current PostgreSQL logical backup timers in service. Commission
-remote upload and isolated restore validation before the combined Rocky
-cutover. The one-off Blacktop archive and isolated Vaultwarden restore are
-existing recovery evidence. Recurring remote upload and validation still
-need commissioned timers on the PostgreSQL cluster.
+Keep the current PostgreSQL logical backup timers in service. Confirm recent
+successful remote uploads and isolated restore validation before the combined
+Rocky cutover. The encrypted Blacktop archive and isolated Vaultwarden restore
+are independent evidence alongside the managed Fedora repository and its
+42-database restore. Refresh both recovery paths after freezing writers.
 
 The 16 December complete backup measured 332,419,072 bytes. At that size,
 34 daily, weekly and monthly retention slots would use up to about 11.3 GB
@@ -501,8 +515,10 @@ root-owned SSH configuration and known-hosts file on each uploading member
 and the designated restore host using trusted fingerprints. Set
 `StrictHostKeyChecking yes`, `IdentitiesOnly yes` and a dedicated key. Keep
 offline recovery access independent of those PostgreSQL members and Infisical.
-A restricted SFTP writer can still remove data it owns. Retain a copy
-protected by destination credentials outside that write scope.
+A restricted SFTP writer can still remove data it owns. Manifests and hashes
+detect inconsistent backup artifacts. Repository writers can supply both the
+data and the hashes, so use trusted repository writers and retain a verified
+copy under destination-controlled credentials outside their write scope.
 
 On the commissioning inventory, select the dedicated repository, set
 `postgres_backup_remote_manage: true`,

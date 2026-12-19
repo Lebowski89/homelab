@@ -5,6 +5,7 @@
     that:
       - postgres_backup_remote_manage is boolean
       - postgres_backup_remote_enabled is boolean
+      - postgres_backup_remote_maintenance_enabled is boolean
       - postgres_backup_remote_repository is string
       - "'\n' not in postgres_backup_remote_repository"
       - postgres_backup_remote_restic_path is string
@@ -31,7 +32,7 @@
       - postgres_backup_remote_environment_file is string
       - postgres_backup_remote_environment_file is match('^/[A-Za-z0-9_./-]+$')
       - postgres_backup_remote_managed_secret_files_manifest is string
-      - postgres_backup_remote_managed_secret_files_manifest is match('^/[A-Za-z0-9_./-]+$')
+      - postgres_backup_remote_managed_secret_files_manifest is match('^/[A-Za-z0-9_./-]+\Z')
       - >-
         postgres_backup_remote_managed_secret_files_manifest
         | basename
@@ -225,7 +226,7 @@
       - postgres_backup_remote_secret_file is mapping
       - postgres_backup_remote_secret_file.keys() | difference(['path', 'infisical', 'mode']) | length == 0
       - postgres_backup_remote_secret_file.path | default('') is string
-      - postgres_backup_remote_secret_file.path | default('') is match('^/')
+      - postgres_backup_remote_secret_file.path | default('') is match('^/[A-Za-z0-9_./-]+\Z')
       - postgres_backup_remote_secret_file.path | default('') | dirname == postgres_backup_remote_config_dir
       - >-
         postgres_backup_remote_secret_file.path | default('')
@@ -771,6 +772,7 @@
           {{
             postgres_backup_remote_manage
             and postgres_backup_remote_enabled
+            and postgres_backup_remote_maintenance_enabled
             and inventory_hostname == postgres_backup_remote_maintenance_host
           }}
   tags:

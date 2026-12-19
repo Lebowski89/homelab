@@ -23,6 +23,9 @@
       - postgres_backup_restore_validation_runuser_path is string
       - postgres_backup_restore_validation_runuser_path
         is match('^/[A-Za-z0-9_./-]+$')
+      - postgres_backup_restore_validation_unshare_path is string
+      - postgres_backup_restore_validation_unshare_path
+        is match('^/[A-Za-z0-9_./-]+\Z')
       - postgres_backup_restore_validation_work_root is string
       - postgres_backup_restore_validation_work_root
         is match('^/[A-Za-z0-9_./-]+$')
@@ -104,15 +107,82 @@
         or postgres_backup_remote_repository | trim | length > 0
     fail_msg: PostgreSQL backup restore-validation configuration is invalid.
 
+- name: Backup restore validation | Inspect workspace before changing its owner group
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.stat:
+    path: "{{ postgres_backup_restore_validation_work_root }}"
+    follow: false
+  register: postgres_backup_restore_validation_work_root_stat
+
+- name: Backup restore validation | Reject a workspace alias or unexpected owner
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - postgres_backup_restore_validation_work_root_stat.stat.exists
+  ansible.builtin.assert:
+    that:
+      - postgres_backup_restore_validation_work_root_stat.stat.isdir
+      - postgres_backup_restore_validation_work_root_stat.stat.uid == 0
+
+- name: Backup restore validation | Inspect previous workspace ownership
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - postgres_backup_restore_validation_work_root_stat.stat.exists
+    - postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+  ansible.builtin.find:
+    paths: "{{ postgres_backup_restore_validation_work_root }}"
+    patterns: 'run-*'
+    file_type: any
+    hidden: true
+    recurse: false
+  register: postgres_backup_restore_validation_previous_runs
+
+- name: Backup restore validation | Reject abandoned previous-identity workspaces
+  when:
+    - postgres_backup_restore_validation_previous_runs is not skipped
+  ansible.builtin.assert:
+    that:
+      - postgres_backup_restore_validation_previous_runs.skipped_paths | length == 0
+      - postgres_backup_restore_validation_previous_runs.matched == 0
+    fail_msg: Finish or recover the previous validation runs before changing the workspace owner group.
+
+- name: Backup restore validation | Create a private restore group
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.group:
+    name: postgres-restore
+    system: true
+  register: postgres_backup_restore_validation_group
+
+- name: Backup restore validation | Create an isolated verification identity
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode or postgres_backup_restore_validation_group.gid is defined
+  ansible.builtin.user:
+    name: postgres-restore
+    group: postgres-restore
+    groups: []
+    append: false
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+    password_lock: true
+
 - name: Backup restore validation | Create protected work root
   when:
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode or postgres_backup_restore_validation_group.gid is defined
   ansible.builtin.file:
     path: "{{ postgres_backup_restore_validation_work_root }}"
     state: directory
     owner: root
-    group: postgres
+    group: postgres-restore
     mode: "0710"
 
 - name: Backup restore validation | Ensure PostgreSQL metrics directory exists

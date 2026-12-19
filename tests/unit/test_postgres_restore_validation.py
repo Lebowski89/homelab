@@ -207,9 +207,21 @@ set -euo pipefail
 printf 'RUNUSER' >> "$FAKE_COMMAND_LOG"
 printf '\t%s' "$@" >> "$FAKE_COMMAND_LOG"
 printf '\n' >> "$FAKE_COMMAND_LOG"
-[[ "$1" == -u && "$2" == postgres && "$3" == -- ]]
-shift 3
+[[ "$1" == -u && "$2" == postgres-restore && "$3" == -- ]]
+[[ "$4" == /usr/bin/env && "$5" == -i && "$6" == PATH=/usr/bin:/bin && "$7" == PGPASSFILE=/dev/null ]]
+[[ "${FAKE_NETWORK_ISOLATED:-}" == yes && ! -e /proc/self/fd/9 ]]
+shift 7
+unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
 exec "$@"
+""",
+    )
+    write_executable(
+        fake_bin / "unshare",
+        """#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == --net && "$2" == -- ]]
+shift 2
+FAKE_NETWORK_ISOLATED=yes exec "$@"
 """,
     )
     write_executable(
@@ -332,7 +344,8 @@ done
 """,
     )
     write_executable(fake_bin / "chown", "#!/usr/bin/env bash\nexit 0\n")
-    write_executable(fake_bin / "id", "#!/usr/bin/env bash\nprintf '999\\n'\n")
+    write_executable(fake_bin / "chgrp", "#!/usr/bin/env bash\nexit 0\n")
+    write_executable(fake_bin / "id", "#!/usr/bin/env bash\nif [[ $2 == postgres ]]; then echo 998; else echo 999; fi\n")
     write_executable(fake_bin / "postgres", "#!/usr/bin/env bash\nexit 0\n")
     write_executable(fake_bin / "sleep", "#!/usr/bin/env bash\nexit 0\n")
 
@@ -355,6 +368,7 @@ done
         postgres_backup_restore_validation_encoding=encoding,
         postgres_backup_restore_validation_locale=locale,
         postgres_backup_restore_validation_runuser_path=str(fake_bin / "runuser"),
+        postgres_backup_restore_validation_unshare_path=str(fake_bin / "unshare"),
         postgres_backup_remote_options=[],
     )
     script_path = tmp_path / "postgres-logical-backup-restore-validate"
@@ -460,18 +474,18 @@ def test_validation_host_and_remote_capability_are_required_before_mutation():
     assert work_root["when"] == [
         "postgres_backup_restore_validation_manage",
         "inventory_hostname == postgres_backup_restore_validation_host",
+        "not ansible_check_mode or postgres_backup_restore_validation_group.gid is defined",
     ]
     assert work_root["ansible.builtin.file"]["owner"] == "root"
-    assert work_root["ansible.builtin.file"]["group"] == "postgres"
+    assert work_root["ansible.builtin.file"]["group"] == "postgres-restore"
     assert work_root["ansible.builtin.file"]["mode"] == "0710"
     assert (work_root["ansible.builtin.file"]["group"], work_root["ansible.builtin.file"]["mode"]) != (
         "root",
         "0700",
     )
     runner = RUNNER_TEMPLATE_PATH.read_text()
-    assert 'chown root:postgres "$RUN_DIR"' in runner
+    assert 'chown "root:$VALIDATION_USER" "$RUN_DIR"' in runner
     assert 'chmod 0710 "$RUN_DIR"' in runner
-    assert 'install -d -o postgres -g postgres -m 0700 "$CLUSTER_DIR" "$PGDATA" "$SOCKET_DIR"' in runner
 
 
 def test_systemd_job_converges_validation_host_migration_and_uses_network_online():
@@ -605,7 +619,7 @@ def test_successful_validation_restores_every_database_sequentially_and_emits_me
     assert "\t--tag\tpostgres-logical-backup,cluster=pg-cluster" in snapshots_call
     assert snapshots_call.count("\t--tag\t") == 1
     install_call = next(line for line in log if line.startswith("INSTALL\t"))
-    assert "\t-o\tpostgres\t-g\tpostgres\t-m\t0700" in install_call
+    assert "\t-o\tpostgres-restore\t-g\tpostgres-restore\t-m\t0700" in install_call
     for directory in ("/cluster", "/cluster/data", "/cluster/socket"):
         assert directory in install_call
     for line in [line for line in log if line.startswith(("PSQL\t", "CREATEDB\t", "DROPDB\t", "PG_RESTORE\t"))]:
@@ -621,7 +635,9 @@ def test_successful_validation_restores_every_database_sequentially_and_emits_me
     first_safety_query = next(index for index, line in enumerate(log) if "SHOW data_directory;" in line)
     first_restore = next(index for index, line in enumerate(log) if line.startswith("PG_RESTORE\t"))
     assert first_safety_query < first_restore
-    assert "RUNUSER\t-u\tpostgres\t--" in joined
+    restricted_calls = [line for line in log if line.startswith("RUNUSER\t-u\tpostgres-restore\t--\t/usr/bin/env\t-i\t")]
+    for command in ("initdb", "pg_ctl", "createdb", "psql", "pg_restore", "dropdb"):
+        assert any(f"/fake-bin/{command}\t" in line for line in restricted_calls)
     assert "INITDB\t" in joined
     assert "PG_CTL\t" in joined and "\tstart" in joined and "\tstop" in joined
     assert "--auth-local=trust" in joined
