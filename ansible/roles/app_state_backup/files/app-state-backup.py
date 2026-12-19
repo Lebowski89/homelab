@@ -29,6 +29,7 @@ LOCK_WAIT_SECONDS = 3 * 3600
 LOCK_RETRY_SECONDS = 5
 PRIMARY_RETRY_SECONDS = 15
 RESUME_WAIT_SECONDS = 60
+SECONDARY_READY_WAIT_SECONDS = 120
 METRICS = (
     "last_attempt",
     "last_success",
@@ -134,11 +135,14 @@ def exact_snapshot(repository, stream, tag):
     return matches[0]
 
 
-def wait_for_primary(probe, seconds, failure_message):
+def wait_for_repository(probe, seconds, failure_message):
     deadline = time.monotonic() + seconds
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(failure_message)
         try:
-            result = probe(timeout=min(20, max(1, deadline - time.monotonic())))
+            result = probe(timeout=min(20, remaining))
         except CommandFailure as error:
             # Restic uses status 1 for transport failures. Specific errors,
             # including missing repository and wrong password, remain fatal.
@@ -175,7 +179,7 @@ def publish(config, state):
     state["upload_failed"] = 1
     ready_wait = config.get("primary_ready_wait_seconds", 0)
     if ready_wait:
-        wait_for_primary(
+        wait_for_repository(
             lambda *, timeout: restic("primary", "cat", "config", timeout=timeout),
             ready_wait,
             "The primary Restic repository was not ready before the capture deadline",
@@ -274,7 +278,7 @@ def copy_to_secondary(config):
                 raise RuntimeError("Newest verified primary recovery point is in the future")
             return latest if datetime.date.fromtimestamp(timestamp) == datetime.date.fromtimestamp(now) else None
 
-        source = wait_for_primary(fresh_primary, mirror_wait, "No verified primary recovery point was published today")
+        source = wait_for_repository(fresh_primary, mirror_wait, "No verified primary recovery point was published today")
     else:
         source = newest("primary", stream)
     source_receipt = receipt("primary", source)
@@ -467,10 +471,23 @@ def resume_gate(action):
     started = int(time.time())
     try:
         wait_for_resume()
+        wait_for_repository(
+            lambda *, timeout: restic("secondary", "cat", "config", timeout=timeout),
+            SECONDARY_READY_WAIT_SECONDS,
+            "The protected Restic repository was not ready before the destination deadline",
+        )
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
         with operation_state(action) as (_, state):
             state.update(last_attempt=started, last_run_success=0)
         raise
+
+
+def record_unit_failure(action):
+    # systemd can fail before the inhibitor starts the Python runner.
+    if os.environ.get("SERVICE_RESULT", "success") != "success":
+        with operation_state(action) as (_, state):
+            if state["last_run_success"] or not state["last_attempt"]:
+                state.update(last_attempt=int(time.time()), last_run_success=0)
 
 
 def run(action):
@@ -511,17 +528,22 @@ def select_stream(stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     operations = ("publish", "mirror", "maintain", "restore", "restore-full")
-    parser.add_argument("operation", choices=(*operations, "wait-for-resume"))
+    parser.add_argument("operation", choices=(*operations, "wait-for-resume", "record-unit-failure"))
     parser.add_argument("destination_operation", nargs="?")
     parser.add_argument("--stream")
     args = parser.parse_args()
-    if (args.operation == "wait-for-resume") != (args.destination_operation is not None):
-        parser.error("Only wait-for-resume requires a destination operation")
+    if args.operation in ("wait-for-resume", "record-unit-failure"):
+        if args.destination_operation not in operations[1:]:
+            parser.error("A destination operation is required")
+    elif args.destination_operation is not None:
+        parser.error("Unexpected destination operation")
     try:
         if args.stream is not None:
             select_stream(args.stream)
         if args.operation == "wait-for-resume":
             resume_gate(args.destination_operation)
+        elif args.operation == "record-unit-failure":
+            record_unit_failure(args.destination_operation)
         else:
             run(args.operation)
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired, StopIteration) as error:
