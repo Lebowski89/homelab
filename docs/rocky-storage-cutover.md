@@ -98,6 +98,11 @@ and run a read-only identity query. For Traefik, require the correct TLS
 name, intended authentication and expected backend from an authenticated
 client. Verify anonymous access and an unrelated service remain denied
 where required. Include both IP families for policies that publish both.
+For Upbrr, verify the TCP peer reported behind the restored Rocky
+Traefik route and test header handling with the authoritative backend.
+Keep the legacy proxy allowlist until that peer is measured. Configure
+only the verified peer or dedicated proxy subnet and verify the provider
+firewall still denies unrelated sources.
 Use the accepted provider and firewall mechanisms, keeping origins,
 schema and assets in place. Supply credentials by the existing managed
 secret files or authenticated clients. Keep connection strings, response
@@ -195,9 +200,9 @@ with the freeze receipt before bringing their Rocky replacements online.
 Standalone cross-seed remains absent. Keep its retained data available
 for recovery.
 
-The isolated candidate directory holds the disabled Rocky declarations.
-Further application candidates are reviewed separately. The live catalogue
-keeps the production placements through the handoff. Reuse the mgt catalogue definitions on Rocky by
+The isolated candidate directory holds 20 disabled Rocky instances.
+The live catalogue keeps the production placements through the handoff.
+Reuse the mgt catalogue definitions on Rocky by
 changing the controller inventory placement only during the approved
 handoff. Preserve target names, service accounts, native service state and
 the existing endpoints. Confirm each digest against the freeze receipt
@@ -229,7 +234,8 @@ existing account homes where already provisioned by moving and binding
 their exact directories if necessary. Never relabel unrelated FireCuda
 or personal storage. The Podman role checks the declared paths before
 preparing files, accounts or container state, and the generated system
-and user units repeat the check before startup. The Matrix and OpenCloud
+and user units repeat the check before startup, including before Quadlet
+network and volume creation can open Podman storage. The Matrix and OpenCloud
 guards still check their service-specific mounts. Confirm actual Podman
 graphroots for both stores and verify a missing-mount refusal before
 activating workloads.
@@ -389,11 +395,12 @@ accepted scratch copy with POSIX ACLs preserved full hardlink classes,
 bytes, numeric IDs, modes, ACLs, xattrs and symlinks. Recheck properties
 and exact mount identities before copying any residual paths.
 
-1. Stop write-producing services, mover and schedules. Recheck mount identities
-   and repeat the collision and complete-link-class inventory from the real
-   datasets. Capture source and destination manifests. Stop on unresolved
-   bytes, type, ownership, ACL or xattr conflicts, and account for links
-   outside the intended scope. Keep OpenCloud outside this operation.
+1. Stop write-producing services, mover and schedules. Recheck mount
+   identities. Enumerate the residual FireCuda paths and complete link
+   classes and check only their corresponding Matrix destinations.
+   Account for every source link. Stop on unexplained links or unresolved
+   content, type, ownership, ACL or xattr conflicts. Keep OpenCloud
+   outside this operation.
 2. Stop serving the merged Unraid user shares before making the staging copy
    visible. If the final manifests identify residual paths requiring
    promotion, stage approved groups on `matrix/data` in one pass using
@@ -587,7 +594,7 @@ rollback checkpoint.
    ambiguous device, incompatible feature, or degraded pool. Perform no
    feature upgrades. Mount only the reviewed datasets and verify paths,
    ZFS identities, health and mounted mode before continuing.
-5. **Consolidate and establish permissions.** Use the offline promotion
+5. **Verify the residual and establish permissions.** Use the offline promotion
    procedure above. Leave FireCuda originals outside active application
    paths. Reconcile the OpenCloud datasets and application metadata
    separately, with explicit mounts for both sources. Apply the
@@ -654,8 +661,8 @@ rollback checkpoint.
     configurations and disks, boot USB, FireCuda originals and snapshots
     through acceptance. If acceptance fails and the operator chooses to
     return to the source hosts, use the [full combined rollback](#full-combined-rollback).
-    Once Rocky acceptance and independent recovery pass, use VM104's retained
-    manager to confirm the final service, secret and network inventory
+    After Rocky acceptance, independent recovery and explicit retirement
+    approval, use VM104's retained manager to confirm the final service, secret and network inventory
     and retire the cluster through its managed lifecycle, then shut down
     VM104. If Swarm was cleaned up before shutdown, verify the recorded
     closeout evidence and keep VM104 offline. Preserve both source VMs

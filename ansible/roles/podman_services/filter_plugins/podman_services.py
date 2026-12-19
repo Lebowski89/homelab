@@ -731,6 +731,29 @@ def _storage_mount(value: Any, *, name: str) -> dict[str, str]:
     return {"dataset": dataset, "mountpoint": mountpoint}
 
 
+def podman_host_zfs_paths(value: Any) -> list[dict[str, str]]:
+    """Validate host-owned dataset checks used before preparation and Quadlet startup."""
+    field = "podman_services_host_zfs_paths"
+    if not isinstance(value, list):
+        raise AnsibleFilterError(f"{field} must be a list")
+    result = []
+    for index, entry in enumerate(value):
+        name = f"{field}[{index}]"
+        record = _as_mapping(entry, name=name)
+        if set(record) != {"dataset", "mountpoint", "path"}:
+            raise AnsibleFilterError(f"{name} requires dataset, mountpoint and path")
+        dataset, mountpoint, path = (record[key] for key in ("dataset", "mountpoint", "path"))
+        if not isinstance(dataset, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+", dataset):
+            raise AnsibleFilterError(f"{name}.dataset must be a ZFS child dataset")
+        for key, target in (("mountpoint", mountpoint), ("path", path)):
+            if not _canonical_absolute_path(target) or not re.fullmatch(r"(/[A-Za-z0-9_.-]+)+", target):
+                raise AnsibleFilterError(f"{name}.{key} must be a literal canonical absolute path")
+        if path != mountpoint and not path.startswith(mountpoint + "/"):
+            raise AnsibleFilterError(f"{name}.path must be within its declared mountpoint")
+        result.append(dict(record))
+    return result
+
+
 def podman_subid_range(value: Any, account: Any, minimum_count: Any = 65536) -> dict[str, int]:
     """Validate one account's exact subordinate-ID range declaration.
 
@@ -1222,10 +1245,15 @@ def _validate_rootless_subset(
     if container.get("shm_size"):
         raise AnsibleFilterError(f"{name}.shm_size is not supported for rootless Podman in this phase")
     handler = _as_mapping(cfg.get("application_prepare", {}), name=f"{name}.application_prepare").get("handler", "")
-    if handler not in {"", "haproxy", "authelia", "vaultwarden"}:
+    if handler not in {"", "haproxy", "authelia", "vaultwarden", "bazarr", "nzbhydra2", "romm"}:
         raise AnsibleFilterError(f"{name}.application_prepare has no supported rootless handler")
     if cfg.get("prep"):
-        raise AnsibleFilterError(f"{name}.prep has no supported rootless preparation contract")
+        prep = _as_mapping(cfg["prep"], name=f"{name}.prep")
+        if handler != "bazarr" or set(prep) != {"postgres"}:
+            raise AnsibleFilterError(f"{name}.prep has no supported rootless preparation contract")
+        postgres = _as_mapping(prep["postgres"], name=f"{name}.prep.postgres")
+        if set(postgres) != {"host", "port"}:
+            raise AnsibleFilterError(f"{name}.prep.postgres must declare exactly host and port")
     if cfg.get("paths_vault"):
         if handler != "vaultwarden":
             raise AnsibleFilterError(f"{name}.paths_vault requires the vaultwarden handler")
@@ -1560,6 +1588,7 @@ class FilterModule:
             "podman_image_reference_drift": podman_image_reference_drift,
             "podman_secret_policy": podman_secret_policy,
             "podman_secret_declarations": podman_secret_declarations,
+            "podman_host_zfs_paths": podman_host_zfs_paths,
             "podman_subid_range": podman_subid_range,
             "podman_rootless_account_contract": podman_rootless_account_contract,
             "podman_rootless_pasta_config": podman_rootless_pasta_config,

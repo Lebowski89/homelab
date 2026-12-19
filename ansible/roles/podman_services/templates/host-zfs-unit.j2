@@ -1,0 +1,5 @@
+{% if (podman_service | default({})).get('execution', {}).get('mode', 'rootful') == 'rootful' %}
+{% for required_mount in podman_services_host_zfs_paths_effective | default([]) | map(attribute='mountpoint') | unique %}
+RequiresMountsFor={{ required_mount }}
+{% endfor %}
+{% endif %}

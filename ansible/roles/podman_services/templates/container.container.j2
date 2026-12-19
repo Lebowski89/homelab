@@ -11,6 +11,7 @@ After=firewalld.service
 {% if storage.nfs_export is defined %}
 RequiresMountsFor={{ storage.mountpoint }}
 {% endif %}
+{% include 'host-zfs-unit.j2' %}
 {% for after in container_systemd.after | default([]) %}
 After={{ after }}
 {% endfor %}
@@ -111,6 +112,7 @@ HealthStartPeriod={{ podman_service.container.healthcheck.start_period | default
 {% endif %}
 
 [Service]
+{% include 'host-zfs-service.j2' %}
 {% if podman_service.container.host_listeners | default(false) %}
 ExecStartPre=/usr/local/libexec/skynet-host-listeners start {{ podman_service.unit_name }}
 ExecStartPost=/usr/local/libexec/skynet-host-listeners finish {{ podman_service.unit_name }}

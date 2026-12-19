@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -21,13 +22,14 @@ service_common_filters = importlib.util.module_from_spec(common_filter_spec)
 common_filter_spec.loader.exec_module(service_common_filters)
 
 
-def render(name, service, quadlet_dir="/etc/containers/systemd"):
+def render(name, service, quadlet_dir="/etc/containers/systemd", **variables):
     env = Environment(loader=FileSystemLoader(TEMPLATE_DIR), trim_blocks=True, lstrip_blocks=True)
     env.filters["podman_env_file_key"] = podman_services_filters.podman_env_file_key
     env.filters["podman_env_file_value"] = podman_services_filters.podman_env_file_value
     return env.get_template(name).render(
         podman_service=service,
         podman_services_quadlet_dir=quadlet_dir,
+        **variables,
     )
 
 
@@ -695,3 +697,110 @@ def test_native_nfs_guard_rejects_missing_wrong_or_overmounted_exports(tmp_path,
         check=False,
     )
     assert (result.returncode == 0) == accepted, result.stderr
+
+
+@pytest.mark.parametrize("service_name", ["bazarr", "nzbhydra2", "romm"])
+def test_rocky_rootless_config_preparation_uses_the_real_service_contract(service_name):
+    catalog = REPO_ROOT / "ansible/cutover/rocky/services"
+    raw = yaml.safe_load((catalog / f"{service_name}.yml").read_text())[service_name]
+    service = render_structure(
+        raw,
+        {
+            "timezone": "UTC",
+            "hostvars": {
+                "rocky": {
+                    "container_host_appdata_root": "/opt",
+                    "container_host_data_root": "/mnt/matrix/data",
+                    "local_ip": "192.0.2.46",
+                },
+            },
+        },
+    )
+    normalized = podman_services_filters.podman_service_normalize(service, service_name)
+    assert normalized["execution"]["mode"] == "rootless"
+    assert "UserNS=keep-id" in render("container.container.j2", normalized)
+    service["prep"] = {"unreviewed": {"path": "/opt/other-application"}}
+    with pytest.raises(AnsibleFilterError, match="no supported rootless preparation contract"):
+        podman_services_filters.podman_service_normalize(service, service_name)
+
+
+def test_host_zfs_paths_guard_appdata_and_container_store_for_both_executions():
+    paths = [
+        {"dataset": "firecuda/appdata", "mountpoint": "/opt", "path": "/opt"},
+        {"dataset": "firecuda/appdata", "mountpoint": "/mnt/firecuda/appdata", "path": "/mnt/firecuda/appdata/podman/users"},
+    ]
+    normalized = podman_services_filters.podman_host_zfs_paths(paths)
+    value = service()
+    for mode in ("rootless", "rootful"):
+        value["execution"] = {"mode": mode}
+        rendered = render("container.container.j2", value, podman_services_host_zfs_paths_effective=normalized)
+        assert "ExecStartPre=/usr/local/bin/skynet-require-zfs firecuda/appdata /opt /opt" in rendered
+        assert (
+            "ExecStartPre=/usr/local/bin/skynet-require-zfs firecuda/appdata /mnt/firecuda/appdata /mnt/firecuda/appdata/podman/users"
+            in rendered
+        )
+        assert ("RequiresMountsFor=/opt" in rendered) == (mode == "rootful")
+    with pytest.raises(AnsibleFilterError, match="literal canonical"):
+        podman_services_filters.podman_host_zfs_paths([{**paths[0], "path": "/opt/../var/lib"}])
+    with pytest.raises(AnsibleFilterError, match="within its declared mountpoint"):
+        podman_services_filters.podman_host_zfs_paths([{**paths[0], "path": "/opt-backup"}])
+
+
+@pytest.mark.parametrize("template", ["network.network.j2", "volume.volume.j2"])
+@pytest.mark.integration
+def test_quadlet_dependencies_guard_storage_before_creation(tmp_path, template):
+    fallback = tmp_path / "unmounted-store"
+    fallback.mkdir()
+    mount_check = {"dataset": "firecuda/appdata", "mountpoint": str(fallback), "path": str(fallback)}
+    normalized = podman_services_filters.podman_host_zfs_paths([mount_check])
+    quadlet = render(template, service(), volume={"name": "data"}, podman_services_host_zfs_paths_effective=normalized)
+    check = next(line.removeprefix("ExecStartPre=") for line in quadlet.splitlines() if line.startswith("ExecStartPre="))
+    argv = shlex.split(check)
+    assert argv[0] == "/usr/local/bin/skynet-require-zfs"
+    assert f"RequiresMountsFor={fallback}" in quadlet
+    argv = ["/bin/sh", str(REPO_ROOT / "ansible/roles/system/files/skynet-require-zfs"), *argv[1:]]
+
+    findmnt = tmp_path / "findmnt"
+    findmnt.write_text('#!/bin/sh\nprintf "%s\n" "$MOCK_MOUNT"\n')
+    findmnt.chmod(0o700)
+    marker = fallback / "podman-storage-created"
+
+    # Run the real guard before the synthetic storage operation, with the
+    # same success requirement systemd applies to the generated ExecStartPre.
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "MOCK_MOUNT": "/dev/mapper/os ext4"}
+    run = ["/bin/sh", "-c", 'marker="$1"; shift; "$@" && touch -- "$marker"', "sh", str(marker), *argv]
+    result = subprocess.run(run, env=env, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert not marker.exists()
+
+    findmnt.write_text(f'#!/bin/sh\ncase "$4" in --mountpoint) echo "firecuda/appdata zfs";; *) echo "{fallback}";; esac\n')
+    result = subprocess.run(run, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert marker.is_file()
+
+
+@pytest.mark.parametrize("name", ["romm", "lidarr", "sportarr"])
+def test_rocky_file_credentials_render_with_mapped_owner_and_private_mode(name):
+    path = REPO_ROOT / f"ansible/cutover/rocky/services/{name}.yml"
+    cfg = render_structure(
+        yaml.safe_load(path.read_text())[name],
+        {
+            "timezone": "UTC",
+            "hostvars": {
+                "rocky": {
+                    "container_host_appdata_root": "/opt",
+                    "container_host_data_root": "/mnt/matrix/data",
+                    "local_ip": "192.0.2.46",
+                },
+            },
+        },
+    )
+    normalized = podman_services_filters.podman_service_normalize(cfg, name)
+    common = service_common_filters.service_common_infisical_normalize(cfg["infisical"]["secrets_map"])
+    normalized["secrets"] = podman_services_filters.podman_secret_declarations(common["secret_declarations"])
+    quadlet = render("container.container.j2", normalized)
+    mounted = {line.split(",")[1].removeprefix("target="): line for line in quadlet.splitlines() if line.startswith("Secret=")}
+    files = {item for item in cfg["environment"].values() if isinstance(item, str) and item.startswith("/run/secrets/")}
+    assert files
+    assert files == mounted.keys()
+    assert all(line.endswith(",uid=1000,gid=1000,mode=0400") for line in mounted.values())

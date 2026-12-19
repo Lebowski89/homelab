@@ -8,6 +8,7 @@
   ansible.builtin.include_tasks:
     file: applications/bazarr/configure.yml
     apply:
+      become_user: "{{ (service_prepare_context.execution | default({})).host_user | default('root') }}"
       tags: [deploy, update, recreate]
       no_log: true
       diff: false
@@ -20,6 +21,7 @@
   ansible.builtin.include_tasks:
     file: applications/romm/configure.yml
     apply:
+      become_user: "{{ (service_prepare_context.execution | default({})).host_user | default('root') }}"
       tags: [deploy, update, recreate, bootstrap]
       no_log: true
       diff: false
@@ -40,6 +42,7 @@
   ansible.builtin.include_tasks:
     file: applications/nzbhydra2/configure.yml
     apply:
+      become_user: "{{ (service_prepare_context.execution | default({})).host_user | default('root') }}"
       tags: [deploy, update, recreate]
       no_log: true
       diff: false

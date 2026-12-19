@@ -33,11 +33,17 @@ radarr:
         name: USER
         secret:
           name: postgres_user_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
       - var: postgres_pass
         path: "/Postgres"
         name: PASS
         secret:
           name: postgres_pass_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
   ################################
   # CONNECTIVITY
   ################################
@@ -107,6 +113,9 @@ radarr:
             name: API
             secret:
               name: radarr_api_secret
+              uid: "1000"
+              gid: "1000"
+              mode: "0400"
       ################################
       # FILESYSTEM
       ################################
@@ -178,6 +187,9 @@ radarr:
             name: API
             secret:
               name: radarr_4k_api_secret
+              uid: "1000"
+              gid: "1000"
+              mode: "0400"
       ################################
       # FILESYSTEM
       ################################

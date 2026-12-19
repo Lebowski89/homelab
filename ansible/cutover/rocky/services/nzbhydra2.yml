@@ -1,0 +1,108 @@
+---
+
+nzbhydra2:
+  ################################
+  # IDENTITY
+  ################################
+  # Cutover candidate. Enable only after storage, provider and writer gates.
+  enabled: false
+  runtime: podman
+  tags: [usenet, nzbhydra2]
+  name: nzbhydra2
+  image: ghcr.io/hotio/nzbhydra2:release-v8.9.0@sha256:5880aa8848fa0c3e096fda9a476989018f9c12df6ac4e4ae90d0ff0c461b2be1
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  environment:
+    TZ: "{{ timezone }}"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "022"
+  infisical:
+    secrets_map:
+      - var: nzbhydra2_user
+        path: "/NZBHydra2"
+        name: USER
+      - var: nzbhydra2_pass
+        path: "/NZBHydra2"
+        name: PASS
+      - var: nzbhydra2_api
+        path: "/NZBHydra2"
+        name: API
+      - var: althub_user
+        path: "/NZBHydra2"
+        name: ALTHUB_USER
+      - var: althub_api
+        path: "/NZBHydra2"
+        name: ALTHUB_API
+      - var: althub_vip_expiration
+        path: "/NZBHydra2"
+        name: ALTHUB_VIP_EXPIRY
+      - var: geek_user
+        path: "/NZBHydra2"
+        name: GEEK_USER
+      - var: geek_api
+        path: "/NZBHydra2"
+        name: GEEK_API
+      - var: geek_vip_expiration
+        path: "/NZBHydra2"
+        name: GEEK_VIP_EXPIRY
+      - var: slug_user
+        path: "/NZBHydra2"
+        name: SLUG_USER
+      - var: slug_api
+        path: "/NZBHydra2"
+        name: SLUG_API
+      - var: slug_vip_expiration
+        path: "/NZBHydra2"
+        name: SLUG_VIP_EXPIRY
+      - var: sabnzbd_api
+        path: "/SABnzbd"
+        name: API
+  application_prepare:
+    handler: nzbhydra2
+  ################################
+  # CONNECTIVITY
+  ################################
+  named_networks:
+    nzbhydra2:
+      driver: bridge
+  ports:
+    web_backend:
+      published: 22603
+      target: 5076
+      exposure: private
+      callers: [traefik]
+  paths:
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/nzbhydra2"
+      state: directory
+      mode: "0755"
+  volumes:
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/nzbhydra2"
+      target: /config
+      read_only: false
+  ################################
+  # INTEGRATIONS
+  ################################
+  traefik:
+    enable: true
+    exposure: private
+    port: 22603
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+    backend_mode: host
+    backend_host_inventory: "rocky"
+
+  deploy:
+    type: container
+    mode: replicated
+    replicas: 1
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-nzbhydra2
+      host_id: 24118
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}

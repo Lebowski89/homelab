@@ -1,0 +1,176 @@
+---
+
+romm:
+  ################################
+  # IDENTITY
+  ################################
+  # Cutover candidate. Enable only after storage, provider and writer gates.
+  enabled: false
+  runtime: podman
+  tags: [gaming, romm]
+  name: romm
+  image: ghcr.io/rommapp/romm:5.3.1@sha256:0d66b4ea152a237c7f24b95e87459f46d3c596a7c0b35a82f26bc971487278b3
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  environment:
+    TZ: "{{ timezone }}"
+    ROMM_PORT: "8080"
+    ROMM_DB_DRIVER: postgresql
+    DB_HOST: "{{ hostvars['rocky'].local_ip }}"
+    DB_PORT: "5432"
+    DB_NAME: "romm"
+    DB_USER_FILE: /run/secrets/postgres_user_secret
+    DB_PASSWD_FILE: /run/secrets/postgres_pass_secret
+    ROMM_BASE_URL_FILE: /run/secrets/romm_base_url_secret
+    ROMM_AUTH_SECRET_KEY_FILE: /run/secrets/romm_auth_key_secret
+    ROMM_SESSION_SECURE_COOKIE: "true"
+    HASHEOUS_API_ENABLED: "true"
+    # Add later after creating accounts/API keys.
+    # IGDB_CLIENT_ID: ""
+    # IGDB_CLIENT_SECRET_FILE: /run/secrets/romm_igdb_client_secret
+    # STEAMGRIDDB_API_KEY_FILE: /run/secrets/romm_steamgriddb_api_key
+    # RETROACHIEVEMENTS_API_KEY_FILE: /run/secrets/romm_retroachievements_api_key
+  infisical:
+    secrets_map:
+      - var: romm_base_url
+        path: "/RomM"
+        name: BASE_URL
+        secret:
+          name: romm_base_url_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+      - var: romm_auth_key
+        path: "/RomM"
+        name: AUTH_KEY
+        secret:
+          name: romm_auth_key_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+      - var: postgres_user
+        path: "/Postgres"
+        name: USER
+        secret:
+          name: postgres_user_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+      - var: postgres_pass
+        path: "/Postgres"
+        name: PASS
+        secret:
+          name: postgres_pass_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+  application_prepare:
+    handler: romm
+  ################################
+  # CONNECTIVITY
+  ################################
+  named_networks:
+    romm:
+      driver: bridge
+  ports:
+    web_backend:
+      published: 22612
+      target: 8080
+      exposure: private
+      callers: [traefik]
+  paths:
+    # RomM application data root.
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm"
+      state: directory
+      mode: "0755"
+    # RomM downloaded metadata, artwork/cache resources, and internal app resources.
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/resources"
+      state: directory
+      mode: "0755"
+    # Persistent data for RomM's built-in Redis instance.
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/redis-data"
+      state: directory
+      mode: "0755"
+    # Required RomM filesystem config mounted into /romm/config.
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/config"
+      state: directory
+      mode: "0755"
+    # Host-side root for the overall RomM gaming workflow.
+    # Contains Igir script, inbox, DATs, reports, library, and assets.
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/persistent"
+      state: directory
+      mode: '0750'
+  copies:
+    # Seed only; service_prepare merges required filesystem settings on every update.
+    - src: files/romm/config.yml
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/config/config.yml"
+      mode: "0644"
+      force: false
+      wait: true
+      wait_timeout: 30
+  volumes:
+    persistent:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/persistent"
+      target: /romm
+      read_only: false
+    resources:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/resources"
+      target: /romm/resources
+      read_only: false
+    redis_data:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/redis-data"
+      target: /redis-data
+      read_only: false
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/config"
+      target: /romm/config
+      read_only: false
+    library:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_data_root }}/games/romm/library"
+      target: /romm/library
+      read_only: false
+      selinux: preserve
+    assets:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_data_root }}/games/romm/assets"
+      target: /romm/assets
+      read_only: false
+  ################################
+  # INTEGRATIONS
+  ################################
+      selinux: preserve
+  traefik:
+    enable: true
+    exposure: private
+    port: 22612
+    backend_mode: host
+    backend_host_inventory: "rocky"
+  postgres:
+    enable: true
+    host_inventory: rocky
+    databases:
+      - romm
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+
+  deploy:
+    type: container
+    mode: replicated
+    replicas: 1
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-romm
+      host_id: 24122
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

@@ -1544,3 +1544,72 @@ esac
     if response == "unused":
         expected += ["ansible.builtin.group", "ansible.builtin.user"]
     assert log.read_text().splitlines() == expected
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("mode", ["rootless", "rootful"])
+def test_drift_rewrites_quadlets_with_host_zfs_startup_guards(tmp_path, mode):
+    role = REPO_ROOT / "ansible/roles/podman_services"
+    role_tasks = yaml.safe_load((role / "tasks/main.yml").read_text())[1]["block"]
+    task_names = {
+        "sub_tasks/init.yml": "Init | Validate host-owned ZFS startup requirements",
+        "sub_tasks/quadlets.yml": "Quadlets | Write container Quadlet",
+    }
+    regression_tasks = []
+    for relative, task_name in task_names.items():
+        include = next(task for task in role_tasks if task.get("ansible.builtin.include_tasks", {}).get("file") == relative)
+        tasks = yaml.safe_load((role / "tasks" / relative).read_text())
+        actual_task = next(task for task in tasks if task["name"] == task_name)
+        if "ansible.builtin.template" in actual_task:
+            actual_task["ansible.builtin.template"]["src"] = str(role / "templates/container.container.j2")
+        fragment = tmp_path / Path(relative).name
+        fragment.write_text(yaml.safe_dump([actual_task], sort_keys=False))
+        include["ansible.builtin.include_tasks"]["file"] = str(fragment)
+        regression_tasks.append(include)
+
+    quadlet = tmp_path / "synthetic.container"
+    quadlet.write_text("# stale Quadlet\n")
+    execution = {"mode": mode}
+    result = run_local_playbook(
+        tmp_path,
+        [
+            {
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "vars": {
+                    "podman_services_common_action": "drift",
+                    "podman_services_state": "drift",
+                    "podman_services_host_zfs_paths": [{"dataset": "firecuda/appdata", "mountpoint": "/opt", "path": "/opt"}],
+                    "podman_services_execution": execution,
+                    "podman_services_quadlet_dir": str(tmp_path),
+                    "podman_services_execution_owner": os.getuid(),
+                    "podman_services_execution_group": os.getgid(),
+                    "podman_services_service": {
+                        "name": "synthetic",
+                        "unit_name": "synthetic",
+                        "description": "Synthetic",
+                        "image": "registry.example.invalid/synthetic:1.0",
+                        "execution": execution,
+                        "container": {},
+                        "network": None,
+                        "env": {},
+                        "volumes": [],
+                        "secrets": [],
+                    },
+                },
+                "tasks": regression_tasks,
+                "handlers": [{"name": "Podman services | daemon reload", "ansible.builtin.debug": {"msg": "stub reload"}}],
+            },
+        ],
+        check_mode=False,
+        run_tags="drift",
+        extra_env={
+            "ANSIBLE_FILTER_PLUGINS": os.pathsep.join(map(str, (REPO_ROOT / "ansible/filter_plugins", role / "filter_plugins"))),
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    rendered = quadlet.read_text()
+    assert "Image=registry.example.invalid/synthetic:1.0" in rendered
+    assert "ExecStartPre=/usr/local/bin/skynet-require-zfs firecuda/appdata /opt /opt" in rendered
+    assert ("RequiresMountsFor=/opt" in rendered) == (mode == "rootful")

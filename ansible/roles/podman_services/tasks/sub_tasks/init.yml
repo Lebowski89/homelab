@@ -193,6 +193,29 @@
       {{ podman_services_service.container.host | default(inventory_hostname) }}, not {{ inventory_hostname }}.
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+# Drift can rewrite Quadlets even when it does not prepare application storage.
+- name: Init | Validate host-owned ZFS startup requirements
+  when: podman_services_common_action in ['deploy', 'update', 'recreate', 'drift', 'bootstrap']
+  ansible.builtin.set_fact:
+    podman_services_host_zfs_paths_effective: "{{ podman_services_host_zfs_paths | default([]) | podman_host_zfs_paths }}"
+  tags: [deploy, update, recreate, drift, bootstrap]
+
+- name: Init | Check the exact host datasets before preparing Podman state
+  when:
+    - not ansible_check_mode
+    - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/skynet-require-zfs
+      - "{{ podman_services_host_zfs_path.dataset }}"
+      - "{{ podman_services_host_zfs_path.mountpoint }}"
+      - "{{ podman_services_host_zfs_path.path }}"
+  changed_when: false
+  loop: "{{ podman_services_host_zfs_paths_effective | default([]) }}"
+  loop_control:
+    loop_var: podman_services_host_zfs_path
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Init | Set initial execution settings
   ansible.builtin.set_fact:
     podman_services_execution: "{{ podman_services_service.execution }}"

@@ -1,0 +1,54 @@
+---
+
+blackbox_exporter:
+  ################################
+  # IDENTITY
+  ################################
+  # Cutover candidate. Enable only after storage, provider and writer gates.
+  enabled: false
+  runtime: podman
+  tags: [monitoring, blackbox_exporter]
+  name: blackbox-exporter
+  image: docker.io/prom/blackbox-exporter:v0.28.0@sha256:e753ff9f3fc458d02cca5eddab5a77e1c175eee484a8925ac7d524f04366c2fc
+  user: "65534:65534"
+  command:
+    - "--config.file=/etc/blackbox_exporter/config.yml"
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  named_networks:
+    blackbox-exporter:
+      driver: bridge
+  ports:
+    probe:
+      published: 22622
+      target: 9115
+      exposure: private
+      callers: [prometheus]
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+  paths:
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/blackbox-exporter"
+      state: directory
+      mode: '0755'
+  templates:
+    - src: "{{ playbook_dir }}/roles/docker_services/templates/configs/prometheus/blackbox.yml.j2"
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/blackbox-exporter/config.yml"
+      mode: '0644'
+  volumes:
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/blackbox-exporter"
+      target: /etc/blackbox_exporter
+      read_only: true
+
+  cap_add:
+    - NET_RAW
+  deploy:
+    type: container
+    mode: replicated
+    replicas: 1
+    hosts: "rocky"
+    execution:
+      mode: rootful

@@ -55,6 +55,8 @@
   loop_control:
     loop_var: volume
     label: "{{ volume.name }}"
+  vars:
+    podman_service: "{{ podman_services_service }}"
   register: podman_services_volume_quadlets
   notify: Podman services | daemon reload
   tags: [deploy, update, recreate, bootstrap]
