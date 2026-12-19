@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/10 |
+| Readme update        | 2026/12/20 |
 
 
 
@@ -76,54 +76,56 @@
 | [postgres_backup_metrics_file](defaults/main.yml#L105)   | str | `/var/lib/node_exporter/textfile_collector_postgres/postgres_logical_backup.prom` |    
 | [postgres_backup_remote_manage](defaults/main.yml#L111)   | bool | `False` |    
 | [postgres_backup_remote_enabled](defaults/main.yml#L112)   | bool | `False` |    
-| [postgres_backup_remote_restic_path](defaults/main.yml#L113)   | str | `/usr/bin/restic` |    
-| [postgres_backup_remote_script_path](defaults/main.yml#L114)   | str | `/usr/local/sbin/postgres-logical-backup-remote` |    
-| [postgres_backup_remote_state_dir](defaults/main.yml#L115)   | str | `/var/lib/postgres-logical-backup-remote` |    
-| [postgres_backup_remote_repository](defaults/main.yml#L116)   | str |  |    
-| [postgres_backup_remote_config_dir](defaults/main.yml#L117)   | str | `/etc/restic/postgres-logical-backup` |    
-| [postgres_backup_remote_repository_file](defaults/main.yml#L118)   | str | `{{ postgres_backup_remote_config_dir }}/repository` |    
-| [postgres_backup_remote_password_file](defaults/main.yml#L119)   | str | `{{ postgres_backup_remote_config_dir }}/password` |    
-| [postgres_backup_remote_environment_file](defaults/main.yml#L120)   | str | `{{ postgres_backup_remote_config_dir }}/backend.env` |    
-| [postgres_backup_remote_managed_secret_files_manifest](defaults/main.yml#L121)   | str | `<multiline value: folded_strip>` |    
-| [postgres_backup_remote_password_secret](defaults/main.yml#L123)   | dict | `{}` |    
-| [postgres_backup_remote_password_secret.**path**](defaults/main.yml#L124)   | str | `/Restic/Postgres` |    
-| [postgres_backup_remote_password_secret.**name**](defaults/main.yml#L125)   | str | `PASSWORD` |    
-| [postgres_backup_remote_backend_environment](defaults/main.yml#L126)   | dict | `{}` |    
-| [postgres_backup_remote_backend_secrets](defaults/main.yml#L127)   | list | `[]` |    
-| [postgres_backup_remote_secret_files](defaults/main.yml#L128)   | list | `[]` |    
-| [postgres_backup_remote_options](defaults/main.yml#L129)   | list | `[]` |    
-| [postgres_backup_remote_retry_lock](defaults/main.yml#L130)   | str | `10m` |    
-| [postgres_backup_remote_timer_name](defaults/main.yml#L131)   | str | `postgres-logical-backup-remote` |    
-| [postgres_backup_remote_timer_on_calendar](defaults/main.yml#L132)   | str | `*-*-* 04:00:00` |    
-| [postgres_backup_remote_timer_randomized_delay_sec](defaults/main.yml#L133)   | str | `30m` |    
-| [postgres_backup_remote_maintenance_timer_name](defaults/main.yml#L134)   | str | `postgres-logical-backup-remote-maintenance` |    
-| [postgres_backup_remote_maintenance_timer_on_calendar](defaults/main.yml#L135)   | str | `Sun *-*-* 05:00:00` |    
-| [postgres_backup_remote_maintenance_timer_randomized_delay_sec](defaults/main.yml#L136)   | str | `30m` |    
-| [postgres_backup_remote_maintenance_host](defaults/main.yml#L137)   | str | `<multiline value: folded_strip>` |    
-| [postgres_backup_remote_snapshot_host](defaults/main.yml#L139)   | str | `{{ postgres_patroni_scope }}` |    
-| [postgres_backup_remote_keep_daily](defaults/main.yml#L140)   | int | `14` |    
-| [postgres_backup_remote_keep_weekly](defaults/main.yml#L141)   | int | `8` |    
-| [postgres_backup_remote_keep_monthly](defaults/main.yml#L142)   | int | `12` |    
-| [postgres_backup_remote_metrics_file](defaults/main.yml#L143)   | str | `<multiline value: folded_strip>` |    
-| [postgres_backup_restore_validation_manage](defaults/main.yml#L150)   | bool | `False` |    
-| [postgres_backup_restore_validation_enabled](defaults/main.yml#L151)   | bool | `False` |    
-| [postgres_backup_restore_validation_host](defaults/main.yml#L152)   | str | `{{ postgres_backup_remote_maintenance_host }}` |    
-| [postgres_backup_restore_validation_script_path](defaults/main.yml#L153)   | str | `/usr/local/sbin/postgres-logical-backup-restore-validate` |    
-| [postgres_backup_restore_validation_runuser_path](defaults/main.yml#L154)   | str | `/usr/sbin/runuser` |    
-| [postgres_backup_restore_validation_work_root](defaults/main.yml#L155)   | str | `/var/lib/postgres-logical-backup-restore-validation` |    
-| [postgres_backup_restore_validation_timer_name](defaults/main.yml#L156)   | str | `postgres-logical-backup-restore-validation` |    
-| [postgres_backup_restore_validation_timer_on_calendar](defaults/main.yml#L157)   | str | `Sun *-*-* 07:00:00` |    
-| [postgres_backup_restore_validation_timer_randomized_delay_sec](defaults/main.yml#L158)   | str | `30m` |    
-| [postgres_backup_restore_validation_port](defaults/main.yml#L159)   | int | `55432` |    
-| [postgres_backup_restore_validation_max_snapshot_age_hours](defaults/main.yml#L160)   | int | `48` |    
-| [postgres_backup_restore_validation_min_free_bytes](defaults/main.yml#L161)   | int | `5368709120` |    
-| [postgres_backup_restore_validation_encoding](defaults/main.yml#L162)   | str | `UTF8` |    
-| [postgres_backup_restore_validation_locale](defaults/main.yml#L163)   | str | `C.UTF-8` |    
-| [postgres_backup_restore_validation_metrics_file](defaults/main.yml#L164)   | str | `<multiline value: folded_strip>` |    
-| [postgres_restore_dbs_dir](defaults/main.yml#L171)   | str | `/tmp` |    
-| [postgres_restore_dbs_drop_existing](defaults/main.yml#L172)   | bool | `True` |    
-| [postgres_restore_dbs_map](defaults/main.yml#L177)   | list | `[]` |    
-| [postgres_fix_owner_map](defaults/main.yml#L192)   | list | `[]` |    
+| [postgres_backup_remote_maintenance_enabled](defaults/main.yml#L113)   | bool | `True` |    
+| [postgres_backup_remote_restic_path](defaults/main.yml#L114)   | str | `/usr/bin/restic` |    
+| [postgres_backup_remote_script_path](defaults/main.yml#L115)   | str | `/usr/local/sbin/postgres-logical-backup-remote` |    
+| [postgres_backup_remote_state_dir](defaults/main.yml#L116)   | str | `/var/lib/postgres-logical-backup-remote` |    
+| [postgres_backup_remote_repository](defaults/main.yml#L117)   | str |  |    
+| [postgres_backup_remote_config_dir](defaults/main.yml#L118)   | str | `/etc/restic/postgres-logical-backup` |    
+| [postgres_backup_remote_repository_file](defaults/main.yml#L119)   | str | `{{ postgres_backup_remote_config_dir }}/repository` |    
+| [postgres_backup_remote_password_file](defaults/main.yml#L120)   | str | `{{ postgres_backup_remote_config_dir }}/password` |    
+| [postgres_backup_remote_environment_file](defaults/main.yml#L121)   | str | `{{ postgres_backup_remote_config_dir }}/backend.env` |    
+| [postgres_backup_remote_managed_secret_files_manifest](defaults/main.yml#L122)   | str | `<multiline value: folded_strip>` |    
+| [postgres_backup_remote_password_secret](defaults/main.yml#L124)   | dict | `{}` |    
+| [postgres_backup_remote_password_secret.**path**](defaults/main.yml#L125)   | str | `/Restic/Postgres` |    
+| [postgres_backup_remote_password_secret.**name**](defaults/main.yml#L126)   | str | `PASSWORD` |    
+| [postgres_backup_remote_backend_environment](defaults/main.yml#L127)   | dict | `{}` |    
+| [postgres_backup_remote_backend_secrets](defaults/main.yml#L128)   | list | `[]` |    
+| [postgres_backup_remote_secret_files](defaults/main.yml#L129)   | list | `[]` |    
+| [postgres_backup_remote_options](defaults/main.yml#L130)   | list | `[]` |    
+| [postgres_backup_remote_retry_lock](defaults/main.yml#L131)   | str | `10m` |    
+| [postgres_backup_remote_timer_name](defaults/main.yml#L132)   | str | `postgres-logical-backup-remote` |    
+| [postgres_backup_remote_timer_on_calendar](defaults/main.yml#L133)   | str | `*-*-* 04:00:00` |    
+| [postgres_backup_remote_timer_randomized_delay_sec](defaults/main.yml#L134)   | str | `30m` |    
+| [postgres_backup_remote_maintenance_timer_name](defaults/main.yml#L135)   | str | `postgres-logical-backup-remote-maintenance` |    
+| [postgres_backup_remote_maintenance_timer_on_calendar](defaults/main.yml#L136)   | str | `Sun *-*-* 05:00:00` |    
+| [postgres_backup_remote_maintenance_timer_randomized_delay_sec](defaults/main.yml#L137)   | str | `30m` |    
+| [postgres_backup_remote_maintenance_host](defaults/main.yml#L138)   | str | `<multiline value: folded_strip>` |    
+| [postgres_backup_remote_snapshot_host](defaults/main.yml#L140)   | str | `{{ postgres_patroni_scope }}` |    
+| [postgres_backup_remote_keep_daily](defaults/main.yml#L141)   | int | `14` |    
+| [postgres_backup_remote_keep_weekly](defaults/main.yml#L142)   | int | `8` |    
+| [postgres_backup_remote_keep_monthly](defaults/main.yml#L143)   | int | `12` |    
+| [postgres_backup_remote_metrics_file](defaults/main.yml#L144)   | str | `<multiline value: folded_strip>` |    
+| [postgres_backup_restore_validation_manage](defaults/main.yml#L151)   | bool | `False` |    
+| [postgres_backup_restore_validation_enabled](defaults/main.yml#L152)   | bool | `False` |    
+| [postgres_backup_restore_validation_host](defaults/main.yml#L153)   | str | `{{ postgres_backup_remote_maintenance_host }}` |    
+| [postgres_backup_restore_validation_script_path](defaults/main.yml#L154)   | str | `/usr/local/sbin/postgres-logical-backup-restore-validate` |    
+| [postgres_backup_restore_validation_runuser_path](defaults/main.yml#L155)   | str | `/usr/sbin/runuser` |    
+| [postgres_backup_restore_validation_unshare_path](defaults/main.yml#L156)   | str | `/usr/bin/unshare` |    
+| [postgres_backup_restore_validation_work_root](defaults/main.yml#L157)   | str | `/var/lib/postgres-logical-backup-restore-validation` |    
+| [postgres_backup_restore_validation_timer_name](defaults/main.yml#L158)   | str | `postgres-logical-backup-restore-validation` |    
+| [postgres_backup_restore_validation_timer_on_calendar](defaults/main.yml#L159)   | str | `Sun *-*-* 07:00:00` |    
+| [postgres_backup_restore_validation_timer_randomized_delay_sec](defaults/main.yml#L160)   | str | `30m` |    
+| [postgres_backup_restore_validation_port](defaults/main.yml#L161)   | int | `55432` |    
+| [postgres_backup_restore_validation_max_snapshot_age_hours](defaults/main.yml#L162)   | int | `48` |    
+| [postgres_backup_restore_validation_min_free_bytes](defaults/main.yml#L163)   | int | `5368709120` |    
+| [postgres_backup_restore_validation_encoding](defaults/main.yml#L164)   | str | `UTF8` |    
+| [postgres_backup_restore_validation_locale](defaults/main.yml#L165)   | str | `C.UTF-8` |    
+| [postgres_backup_restore_validation_metrics_file](defaults/main.yml#L166)   | str | `<multiline value: folded_strip>` |    
+| [postgres_restore_dbs_dir](defaults/main.yml#L173)   | str | `/tmp` |    
+| [postgres_restore_dbs_drop_existing](defaults/main.yml#L174)   | bool | `True` |    
+| [postgres_restore_dbs_map](defaults/main.yml#L179)   | list | `[]` |    
+| [postgres_fix_owner_map](defaults/main.yml#L194)   | list | `[]` |    
 
 
 ### Vars
@@ -399,6 +401,12 @@
 | Name | Module | Has Conditions | Tags |
 | ---- | ------ | -------------- | -----|
 | Backup restore validation ¦ Validate configuration | ansible.builtin.assert | False |  |
+| Backup restore validation ¦ Inspect workspace before changing its owner group | ansible.builtin.stat | True |  |
+| Backup restore validation ¦ Reject a workspace alias or unexpected owner | ansible.builtin.assert | True |  |
+| Backup restore validation ¦ Inspect previous workspace ownership | ansible.builtin.find | True |  |
+| Backup restore validation ¦ Reject abandoned previous-identity workspaces | ansible.builtin.assert | True |  |
+| Backup restore validation ¦ Create a private restore group | ansible.builtin.group | True |  |
+| Backup restore validation ¦ Create an isolated verification identity | ansible.builtin.user | True |  |
 | Backup restore validation ¦ Create protected work root | ansible.builtin.file | True |  |
 | Backup restore validation ¦ Ensure PostgreSQL metrics directory exists | ansible.builtin.file | True |  |
 | Backup restore validation ¦ Pre-create metrics file | ansible.builtin.file | True |  |
