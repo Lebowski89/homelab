@@ -793,7 +793,7 @@ run_validation \
   printf "unix_socket_directories = '%s'\n" "$SOCKET_DIR"
   printf "unix_socket_permissions = 0700\n"
   printf "port = %s\n" "$VALIDATION_PORT"
-} | run_validation /bin/sh -c 'cat >> "$1"' sh "$PGDATA/postgresql.conf"
+} | run_validation /usr/bin/tee -a -- "$PGDATA/postgresql.conf" > /dev/null
 
 CLUSTER_START_ATTEMPTED=1
 run_validation \
