@@ -1,0 +1,3 @@
+{% for path in podman_services_host_zfs_paths_effective | default([]) %}
+ExecStartPre=/usr/local/bin/skynet-require-zfs {{ path.dataset }} {{ path.mountpoint }} {{ path.path }}
+{% endfor %}

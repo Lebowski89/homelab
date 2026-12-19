@@ -1,0 +1,107 @@
+---
+
+sportarr:
+  ################################
+  # IDENTITY
+  ################################
+  # Cutover candidate. Enable only after storage, provider and writer gates.
+  enabled: false
+  runtime: podman
+  tags: [arrs, sportarr]
+  name: sportarr
+  image: docker.io/sportarr/sportarr:4.1.11.1121@sha256:5747ba701adac29fdf3c5139e4a9437c4b9d4f61ce8cddfe7a8b8194bd8fc46a
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  environment:
+    TZ: "{{ timezone }}"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
+    Sportarr__Database__Provider: "postgres"
+    Sportarr__Database__Host: "{{ hostvars['rocky'].local_ip }}"
+    Sportarr__Database__Port: "5432"
+    Sportarr__Database__Name: "sportarr"
+    FILE__Sportarr__Database__Username: /run/secrets/postgres_user_secret
+    FILE__Sportarr__Database__Password: /run/secrets/postgres_pass_secret
+  infisical:
+    secrets_map:
+      - var: postgres_user
+        path: "/Postgres"
+        name: USER
+        secret:
+          name: postgres_user_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+      - var: postgres_pass
+        path: "/Postgres"
+        name: PASS
+        secret:
+          name: postgres_pass_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+  ################################
+  # CONNECTIVITY
+  ################################
+  named_networks:
+    sportarr:
+      driver: bridge
+  ports:
+    web_backend:
+      exposure: private
+      callers: [traefik]
+      published: 22616
+      target: 1867
+  paths:
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sportarr"
+      state: directory
+      mode: "0755"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sportarr/config"
+      state: directory
+      mode: "0755"
+  volumes:
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/sportarr/config"
+      target: /config
+      read_only: false
+    media:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_data_root }}"
+      target: /data
+      read_only: false
+  ################################
+  # INTEGRATIONS
+  ################################
+      selinux: preserve
+  traefik:
+    enable: true
+    exposure: private
+    port: 22616
+    backend_mode: host
+    backend_host_inventory: "rocky"
+  postgres:
+    enable: true
+    host_inventory: rocky
+    databases:
+      - sportarr
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+
+  deploy:
+    type: container
+    mode: replicated
+    replicas: 1
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-sportarr
+      host_id: 24116
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

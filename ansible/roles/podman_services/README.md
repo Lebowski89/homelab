@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/12 |
+| Readme update        | 2026/12/18 |
 
 
 
@@ -30,27 +30,28 @@
 | [podman_services_system_quadlet_dir](defaults/main.yml#L3)   | str | `/etc/containers/systemd` |    
 | [podman_services_quadlet_dir](defaults/main.yml#L4)   | str | `{{ podman_services_system_quadlet_dir }}` |    
 | [podman_services_rootless_home_root](defaults/main.yml#L5)   | str | `/var/lib` |    
-| [podman_services_rootless_pasta_subnet](defaults/main.yml#L6)   | str | `10.0.2.0/24` |    
-| [podman_services_rootless_pasta_gateway](defaults/main.yml#L7)   | str | `10.0.2.2` |    
-| [podman_services_rootless_pasta_dns_forward](defaults/main.yml#L8)   | str | `10.0.2.3` |    
-| [podman_services_rootless_pasta_ipv6_address](defaults/main.yml#L9)   | str | `fd00:2::2/64` |    
-| [podman_services_rootless_pasta_ipv6_gateway](defaults/main.yml#L10)   | str | `fd00:2::1` |    
-| [podman_services_execution_state_dir](defaults/main.yml#L11)   | str | `/var/lib/podman-services` |    
-| [podman_services_nologin_shell](defaults/main.yml#L12)   | str | `/usr/sbin/nologin` |    
-| [podman_services_action_remove](defaults/main.yml#L13)   | str | `{{ 'remove' in (ansible_run_tags ¦ default([])) }}` |    
-| [podman_services_action_recreate](defaults/main.yml#L14)   | str | `{{ 'recreate' in (ansible_run_tags ¦ default([])) }}` |    
-| [podman_services_action_update](defaults/main.yml#L15)   | str | `{{ 'update' in (ansible_run_tags ¦ default([])) }}` |    
-| [podman_services_action_drift](defaults/main.yml#L16)   | str | `{{ 'drift' in (ansible_run_tags ¦ default([])) }}` |    
-| [podman_services_action_bootstrap](defaults/main.yml#L17)   | str | `{{ 'bootstrap' in (ansible_run_tags ¦ default([])) }}` |    
-| [podman_services_common_action](defaults/main.yml#L18)   | str | `<multiline value: folded_strip>` |    
-| [podman_services_state](defaults/main.yml#L26)   | str | `<multiline value: folded_strip>` |    
-| [podman_services_pull_images](defaults/main.yml#L35)   | bool | `True` |    
-| [podman_services_prepare_execution_only](defaults/main.yml#L36)   | bool | `False` |    
-| [podman_services_managed_namespace_dependents](defaults/main.yml#L37)   | list | `[]` |    
-| [podman_services_traefik_delegate](defaults/main.yml#L38)   | str | `{{ podman_services_controller_host }}` |    
-| [podman_services_traefik_dynamic_dir](defaults/main.yml#L39)   | str | `/opt/traefik/dynamic` |    
-| [podman_services_traefik_dynamic_owner](defaults/main.yml#L40)   | str | `1000` |    
-| [podman_services_traefik_dynamic_group](defaults/main.yml#L41)   | str | `1000` |    
+| [podman_services_host_zfs_paths](defaults/main.yml#L6)   | list | `[]` |    
+| [podman_services_rootless_pasta_subnet](defaults/main.yml#L7)   | str | `10.0.2.0/24` |    
+| [podman_services_rootless_pasta_gateway](defaults/main.yml#L8)   | str | `10.0.2.2` |    
+| [podman_services_rootless_pasta_dns_forward](defaults/main.yml#L9)   | str | `10.0.2.3` |    
+| [podman_services_rootless_pasta_ipv6_address](defaults/main.yml#L10)   | str | `fd00:2::2/64` |    
+| [podman_services_rootless_pasta_ipv6_gateway](defaults/main.yml#L11)   | str | `fd00:2::1` |    
+| [podman_services_execution_state_dir](defaults/main.yml#L12)   | str | `/var/lib/podman-services` |    
+| [podman_services_nologin_shell](defaults/main.yml#L13)   | str | `/usr/sbin/nologin` |    
+| [podman_services_action_remove](defaults/main.yml#L14)   | str | `{{ 'remove' in (ansible_run_tags ¦ default([])) }}` |    
+| [podman_services_action_recreate](defaults/main.yml#L15)   | str | `{{ 'recreate' in (ansible_run_tags ¦ default([])) }}` |    
+| [podman_services_action_update](defaults/main.yml#L16)   | str | `{{ 'update' in (ansible_run_tags ¦ default([])) }}` |    
+| [podman_services_action_drift](defaults/main.yml#L17)   | str | `{{ 'drift' in (ansible_run_tags ¦ default([])) }}` |    
+| [podman_services_action_bootstrap](defaults/main.yml#L18)   | str | `{{ 'bootstrap' in (ansible_run_tags ¦ default([])) }}` |    
+| [podman_services_common_action](defaults/main.yml#L19)   | str | `<multiline value: folded_strip>` |    
+| [podman_services_state](defaults/main.yml#L27)   | str | `<multiline value: folded_strip>` |    
+| [podman_services_pull_images](defaults/main.yml#L36)   | bool | `True` |    
+| [podman_services_prepare_execution_only](defaults/main.yml#L37)   | bool | `False` |    
+| [podman_services_managed_namespace_dependents](defaults/main.yml#L38)   | list | `[]` |    
+| [podman_services_traefik_delegate](defaults/main.yml#L39)   | str | `{{ podman_services_controller_host }}` |    
+| [podman_services_traefik_dynamic_dir](defaults/main.yml#L40)   | str | `/opt/traefik/dynamic` |    
+| [podman_services_traefik_dynamic_owner](defaults/main.yml#L41)   | str | `1000` |    
+| [podman_services_traefik_dynamic_group](defaults/main.yml#L42)   | str | `1000` |    
 
 
 
@@ -303,22 +304,24 @@ batch. A changed desired account must not hide the old writer's manager. |
 
 #### File: tasks/sub_tasks/init.yml
 
-| Name | Module | Has Conditions | Tags |
-| ---- | ------ | -------------- | -----|
-| Init ¦ Validate selected service configuration | ansible.builtin.assert | False |  |
-| Init ¦ Build Podman service settings | ansible.builtin.set_fact | False |  |
-| Init ¦ Set systemd service name | ansible.builtin.set_fact | False |  |
-| Podman services ¦ Require the firewall plan to belong to this service | ansible.builtin.assert | True |  |
-| Init ¦ Enforce effective operational requirements | ansible.builtin.include_role | False |  |
-| Init ¦ Validate shared-network dependent services | ansible.builtin.assert | False |  |
-| Podman services ¦ Require the host listener plan to match this service | ansible.builtin.assert | True |  |
-| Init ¦ Reset temporary service state | ansible.builtin.set_fact | False |  |
-| Init ¦ Validate shared service context | ansible.builtin.assert | False |  |
-| Init ¦ Store shared service context | ansible.builtin.set_fact | False |  |
-| Init ¦ Add environment and secret settings | ansible.builtin.set_fact | False |  |
-| Init ¦ Store container host defaults | ansible.builtin.set_fact | False |  |
-| Init ¦ Verify service is running on selected host | ansible.builtin.assert | False |  |
-| Init ¦ Set initial execution settings | ansible.builtin.set_fact | False |  |
+| Name | Module | Has Conditions | Tags | Comments |
+| ---- | ------ | -------------- | -----| -------- |
+| Init ¦ Validate selected service configuration | ansible.builtin.assert | False |  |  |
+| Init ¦ Build Podman service settings | ansible.builtin.set_fact | False |  |  |
+| Init ¦ Set systemd service name | ansible.builtin.set_fact | False |  |  |
+| Podman services ¦ Require the firewall plan to belong to this service | ansible.builtin.assert | True |  |  |
+| Init ¦ Enforce effective operational requirements | ansible.builtin.include_role | False |  |  |
+| Init ¦ Validate shared-network dependent services | ansible.builtin.assert | False |  |  |
+| Podman services ¦ Require the host listener plan to match this service | ansible.builtin.assert | True |  |  |
+| Init ¦ Reset temporary service state | ansible.builtin.set_fact | False |  |  |
+| Init ¦ Validate shared service context | ansible.builtin.assert | False |  |  |
+| Init ¦ Store shared service context | ansible.builtin.set_fact | False |  |  |
+| Init ¦ Add environment and secret settings | ansible.builtin.set_fact | False |  |  |
+| Init ¦ Store container host defaults | ansible.builtin.set_fact | False |  |  |
+| Init ¦ Verify service is running on selected host | ansible.builtin.assert | False |  |  |
+| Init ¦ Validate host-owned ZFS startup requirements | ansible.builtin.set_fact | True |  | Drift can rewrite Quadlets even when it does not prepare application storage. |
+| Init ¦ Check the exact host datasets before preparing Podman state | ansible.builtin.command | True |  |  |
+| Init ¦ Set initial execution settings | ansible.builtin.set_fact | False |  |  |
 
 #### File: tasks/sub_tasks/network_changes.yml
 

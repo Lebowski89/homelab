@@ -347,8 +347,8 @@
 - name: Prep - NZBHydra2 | Ensure config file permissions are restricted
   ansible.builtin.file:
     path: "{{ service_prepare_nzbhydra2_config_path }}"
-    owner: "{{ service_prepare_nzbhydra2_puid }}"
-    group: "{{ service_prepare_nzbhydra2_pgid }}"
+    owner: "{{ (service_prepare_context.execution | default({})).host_user | default(service_prepare_nzbhydra2_puid) }}"
+    group: "{{ (service_prepare_context.execution | default({})).host_user | default(service_prepare_nzbhydra2_pgid) }}"
     mode: "0640"
     state: file
   delegate_to: "{{ service_prepare_nzbhydra2_fs_host }}"

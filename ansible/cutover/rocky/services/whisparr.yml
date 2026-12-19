@@ -1,0 +1,127 @@
+---
+
+whisparr:
+################################
+# IDENTITY
+################################
+  # Cutover candidate. Enable only after storage, provider and writer gates.
+  enabled: false
+  runtime: podman
+  tags: [arrs, pgsql, whisparr]
+  name: whisparr
+  image: ghcr.io/hotio/whisparr:v3-3.6.5-release.1886@sha256:c21ee73285865bb89ccea37aa01bc403744bb2697898689aed03f24e85ff58cf
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  environment:
+    TZ: "{{ timezone }}"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
+    WHISPARR__APP__INSTANCENAME: "Whisparr"
+    WHISPARR__SERVER__PORT: "6969"
+    WHISPARR__AUTH__METHOD: "External"
+    FILE__WHISPARR__AUTH__APIKEY: /run/secrets/whisparr_api_secret
+    WHISPARR__POSTGRES__HOST: "{{ hostvars['rocky'].local_ip }}"
+    WHISPARR__POSTGRES__PORT: "5432"
+    FILE__WHISPARR__POSTGRES__USER: /run/secrets/postgres_user_secret
+    FILE__WHISPARR__POSTGRES__PASSWORD: /run/secrets/postgres_pass_secret
+    WHISPARR__POSTGRES__MAINDB: "whisparr-main-v3"
+    WHISPARR__POSTGRES__LOGDB: "whisparr-log-v3"
+  infisical:
+    secrets_map:
+      - var: whisparr_api
+        path: "/Whisparr"
+        name: API
+        secret:
+          name: whisparr_api_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+      - var: postgres_user
+        path: "/Postgres"
+        name: USER
+        secret:
+          name: postgres_user_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+      - var: postgres_pass
+        path: "/Postgres"
+        name: PASS
+        secret:
+          name: postgres_pass_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
+  ################################
+  # CONNECTIVITY
+  ################################
+  named_networks:
+    whisparr:
+      driver: bridge
+  ports:
+    web_backend:
+      exposure: private
+      callers: [traefik]
+      published: 22621
+      target: 6969
+  paths:
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/whisparr"
+      state: directory
+      mode: "0755"
+  volumes:
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/whisparr"
+      target: /config
+      read_only: false
+    media:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_data_root }}"
+      target: /data
+      read_only: false
+  ################################
+  # HEALTH
+  ################################
+      selinux: preserve
+  healthcheck:
+    test:
+      - "CMD-SHELL"
+      - "touch /data/media/adult/.healthcheck && rm -f /data/media/adult/.healthcheck || exit 1"
+  ################################
+  # INTEGRATIONS
+  ################################
+  traefik:
+    enable: true
+    exposure: private
+    port: 22621
+    backend_mode: host
+    backend_host_inventory: "rocky"
+    themepark:
+      app: whisparr
+      theme: hotline
+  postgres:
+    enable: true
+    host_inventory: rocky
+    databases:
+      - whisparr-main-v3
+      - whisparr-log-v3
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+
+  deploy:
+    type: container
+    mode: replicated
+    replicas: 1
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-whisparr
+      host_id: 24117
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

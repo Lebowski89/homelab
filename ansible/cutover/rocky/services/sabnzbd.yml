@@ -1,0 +1,116 @@
+---
+
+sabnzbd:
+  ################################
+  # IDENTITY
+  ################################
+  # Cutover candidate. Enable only after storage, provider and writer gates.
+  enabled: false
+  runtime: podman
+  tags: [usenet, sabnzbd]
+  name: sabnzbd
+  image: ghcr.io/hotio/sabnzbd:release-v5.1.3@sha256:470101a02fdbf5cee23fc83d535fb1e0a98c0def43ae246d26615a10834d70d4
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  environment:
+    TZ: "{{ timezone }}"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
+    WEBUI_PORTS: "8080/tcp,8080/udp"
+  infisical:
+    secrets_map:
+      - var: sabnzbd_user
+        path: "/SABnzbd"
+        name: USER
+      - var: sabnzbd_pass
+        path: "/SABnzbd"
+        name: PASS
+      - var: sabnzbd_api
+        path: "/SABnzbd"
+        name: API
+      - var: sabnzbd_nzb
+        path: "/SABnzbd"
+        name: NZB
+      - var: frugal_user
+        path: "/SABnzbd"
+        name: FRUGAL_USER
+      - var: frugal_pass
+        path: "/SABnzbd"
+        name: FRUGAL_PASS
+      - var: eweka_user
+        path: "/SABnzbd"
+        name: EWEKA_USER
+      - var: eweka_pass
+        path: "/SABnzbd"
+        name: EWEKA_PASS
+      - var: easynews_user
+        path: "/SABnzbd"
+        name: EASYNEWS_USER
+      - var: easynews_pass
+        path: "/SABnzbd"
+        name: EASYNEWS_PASS
+  ################################
+  # CONNECTIVITY
+  ################################
+  named_networks:
+    sabnzbd:
+      driver: bridge
+  ports:
+    web_backend:
+      published: 22613
+      target: 8080
+      exposure: private
+      callers: [traefik]
+  paths:
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd"
+      state: directory
+      mode: "0700"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd/sabnzbd.ini.bak"
+      state: absent
+  templates:
+    - src: configs/sabnzbd.ini.j2
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd/sabnzbd.ini"
+      mode: "0600"
+      force: false
+      no_log: true
+  volumes:
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd"
+      target: /config
+      read_only: false
+    downloads:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_data_root }}/usenet"
+      target: /data/usenet
+      read_only: false
+  ################################
+  # INTEGRATIONS
+  ################################
+      selinux: preserve
+  traefik:
+    enable: true
+    exposure: private
+    port: 22613
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+    backend_mode: host
+    backend_host_inventory: "rocky"
+
+  deploy:
+    type: container
+    mode: replicated
+    replicas: 1
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-sabnzbd
+      host_id: 24134
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

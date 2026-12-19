@@ -1,0 +1,82 @@
+---
+
+recyclarr:
+  ################################
+  # IDENTITY
+  ################################
+  # Cutover candidate. Enable only after storage, provider and writer gates.
+  enabled: false
+  runtime: podman
+  tags: [arrs, recyclarr]
+  name: recyclarr
+  image: ghcr.io/recyclarr/recyclarr:8.8.0@sha256:b1fbb929ba718fdbdac2c1fc25b32b0ae916d7a5a0892c2068c9bfae6f1a9209
+  user: >-
+    1000:1000
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  environment:
+    TZ: "{{ timezone }}"
+  infisical:
+    secrets_map:
+      - var: radarr_api
+        path: "/Radarr"
+        name: API
+      - var: radarr_4k_api
+        path: "/Radarr-4K"
+        name: API
+      - var: sonarr_api
+        path: "/Sonarr"
+        name: API
+      - var: sonarr_4k_api
+        path: "/Sonarr-4K"
+        name: API
+  ################################
+  # CONNECTIVITY
+  ################################
+  named_networks:
+    recyclarr:
+      driver: bridge
+  paths:
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/recyclarr"
+      state: directory
+      mode: "0755"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/recyclarr/configs"
+      state: directory
+      mode: "0755"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/recyclarr/includes"
+      state: directory
+      mode: "0755"
+  templates:
+    - src: configs/recyclarr/secrets.yml.j2
+      no_log: true
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/recyclarr/secrets.yml"
+      mode: "0600"
+      force: true
+    - src: configs/recyclarr/config_radarr.yml.j2
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/recyclarr/configs/radarr.yml"
+      mode: "0664"
+      force: true
+    - src: configs/recyclarr/config_sonarr.yml.j2
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/recyclarr/configs/sonarr.yml"
+      mode: "0664"
+      force: true
+  volumes:
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/recyclarr"
+      target: /config
+      read_only: false
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+  deploy:
+    type: container
+    mode: replicated
+    replicas: 1
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-recyclarr
+      host_id: 24119
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
