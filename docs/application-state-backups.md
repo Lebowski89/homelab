@@ -317,8 +317,10 @@ app_state_backup_zfs_datasets:
 ```
 
 Selections are canonical directories relative to the exact mountpoint.
-Use `.` only when the entire dataset is intentionally in the backup scope.
-Select child datasets separately. Declare only reviewed application-state
+A pool-root dataset requires explicit subdirectory selections. A child
+dataset may use `.` when its entire filesystem is in scope. Define
+separate selections for nested datasets so a mount cannot be mistaken
+for a directory in its parent. Declare only reviewed application-state
 paths. For the combined migration exclude Matrix media, skynetz1, container images and reviewed runtime caches.
 
 The source verifies the mounted filesystem and snapshots only the declared

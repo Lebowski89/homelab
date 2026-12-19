@@ -231,14 +231,21 @@ podman_services_host_zfs_paths:
   - {dataset: firecuda, mountpoint: /mnt/firecuda, path: /mnt/firecuda/appdata/podman/users}
 ```
 
-Use the Podman role from [PR #776](https://github.com/Lebowski89/homelab/pull/776)
-and verify a missing-mount refusal before any Rocky production workload
-starts.
+Use the base Quadlet guards and the pool-root support from
+[PR #777](https://github.com/Lebowski89/homelab/pull/777). Verify that
+the same inventory root is guarded during preparation and runtime.
+Check a missing or incorrect mount before starting any Rocky production
+workload. Check for symlinks or nested mounts at application bind and
+managed file paths before preparing them.
 
-Set the rootful Podman graphroot to the reviewed FireCuda path. Preserve
-existing account homes where already provisioned by moving and binding
-their exact directories if necessary. Never relabel unrelated FireCuda
-or personal storage. The Podman role checks the declared paths before
+Set the rootful Podman graphroot to the reviewed FireCuda path. After
+the exact dataset is mounted and the updated guard is present, check each
+store path with `skynet-require-zfs firecuda /mnt/firecuda PATH --prepare`
+before creating it. Prepare only the reviewed rootful graphroot and shared
+parent of the dedicated rootless homes. The startup guard requires those
+directories to exist on FireCuda. Preserve existing account homes where
+already provisioned by moving and binding their exact directories if
+necessary. Never relabel unrelated FireCuda or personal storage. The Podman role checks the declared paths before
 preparing files, accounts or container state, and the generated system
 and user units repeat the check before startup, including before Quadlet
 network and volume creation can open Podman storage. The Matrix and OpenCloud
@@ -256,8 +263,14 @@ retained volume state is recovered. Introduce no new worker placements.
 Bazarr, NZBHydra2 and RomM use the existing application preparation
 handlers in the selected rootless account. Test the first managed update
 against restored appdata before enabling their production integrations.
-For RomM restore the original anonymous `/romm` data into the private bind
-and preserve its nested mounts. Verify the retained
+For RomM retain the anonymous `/romm` metadata and preserve its nested
+mounts. When no container record identifies the original, use the private
+recovery receipt. Read-only inspection found nine matching detached
+volumes. They contain the same four empty mount directories with identical
+numeric metadata. Both independent repositories preserve all nine.
+Reconfirm the directory-only layout while the source is frozen. Use the
+verified layout for the private bind and restore appdata and nested mounts
+separately. Preserve the original volumes for rollback. Verify the retained
 `/mnt/matrix/data/games/romm/igir-romm.sh` against the managed
 `files/romm/igir-romm.sh` source. Deliver it separately through the
 storage owner if necessary, outside the rootless configuration scope.
@@ -546,8 +559,9 @@ rollback checkpoint.
    files and symlinks. Include the stopped qBittorrent configuration,
    `BT_backup` fast-resume state, WireGuard state and volume contents,
    and a consistent Vaultwarden
-   database plus its separate attachments and configuration. Resolve RomM's
-   anonymous `/romm` volume and all nested mounts from the actual container.
+   database plus its separate attachments and configuration. Check RomM's
+   anonymous `/romm` layout against the verified volume receipt. Confirm all
+   separate nested mounts and refresh the recovery copies after the freeze.
    Record Alloy's volume and component checkpoint paths. Include OpenCloud's
    two datasets and paired metadata, and the Unraid boot USB
    configuration. Freeze and back up mgt database and appdata pairs and
@@ -612,8 +626,10 @@ rollback checkpoint.
    ZFS identities, health and mounted mode before continuing.
 5. **Verify the residual and establish permissions.** Use the offline promotion
    procedure above. Leave FireCuda originals outside active application
-   paths. Reconcile the OpenCloud datasets and application metadata
-   separately, with explicit mounts for both sources. Apply the
+   paths. Verify both OpenCloud sources against the fresh backup receipt.
+   Use Matrix as OpenCloud's backing dataset after copying the reviewed
+   FireCuda-only entries and verifying the combined view. Keep the
+   original FireCuda dataset and its metadata. Apply the
    inode-aware ownership and ACL plan one reviewed subtree at a time.
    Compare each batch to the numeric manifest. Confirm the actual
    application identities, ACL masks, labels and ability to access the

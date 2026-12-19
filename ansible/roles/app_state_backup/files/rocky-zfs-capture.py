@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 OWNER = "org.skynet:restic-capture"
-DATASET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)+")
+DATASET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*")
 LABEL = re.compile(r"[a-z][a-z0-9_-]*")
 SNAPSHOT = re.compile(r"skynet-restic-[0-9a-f]{32}")
 
@@ -45,12 +45,13 @@ def check_namespace():
         raise RuntimeError("ZFS capture requires the managed service's private mount namespace")
 
 
-def mounted(target):
-    output = command("findmnt", "--json", "--mountpoint", str(target), "--output", "TARGET,SOURCE,FSTYPE,OPTIONS", allow_absent=True)
+def mounted(target, *, exact=True):
+    lookup = "--mountpoint" if exact else "--target"
+    output = command("findmnt", "--json", lookup, str(target), "--output", "TARGET,SOURCE,FSTYPE,OPTIONS", allow_absent=True)
     if not output:
         return None
     rows = json.loads(output)["filesystems"]
-    if len(rows) != 1 or rows[0]["target"] != str(target):
+    if len(rows) != 1 or (exact and rows[0]["target"] != str(target)):
         raise RuntimeError("Ambiguous mount at a backup path")
     return rows[0]
 
@@ -68,7 +69,9 @@ def dataset_entries(raw):
         if not isinstance(item["paths"], list):
             raise ValueError("Backup path selections must be a list")
         paths = sorted({path(v) for v in item["paths"]})
-        if not paths or any(a in b.parents for a in paths for b in paths if a != b):
+        if "/" not in item["dataset"] and Path(".") in paths:
+            raise ValueError("Select explicit application paths within a ZFS pool root")
+        if not paths or any(".zfs" in selected.parts for selected in paths) or any(a in b.parents for a in paths for b in paths if a != b):
             raise ValueError("Select nonoverlapping paths for each dataset")
         result.append({"name": item["name"], "dataset": item["dataset"], "mountpoint": str(mountpoint), "paths": [str(p) for p in paths]})
     if not result or any(len({entry[key] for entry in result}) != len(result) for key in ("name", "dataset", "mountpoint")):
@@ -141,7 +144,8 @@ def prepare(workspace, config, record_path):
         for relative in entry["paths"]:
             selected = mountpoint / relative
             exact_directory(selected)
-            if selected.stat().st_dev != mountpoint.stat().st_dev:
+            covering = mounted(selected, exact=False)
+            if covering is None or any(covering[key] != mount[key] for key in ("target", "source", "fstype")):
                 raise RuntimeError("Capture path crosses a dataset boundary")
     exports = {}
     export_command = config.get("export_command")

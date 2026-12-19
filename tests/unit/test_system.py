@@ -1052,7 +1052,8 @@ def test_block_error_handling_preserves_failure_and_stops_later_changes(system_r
 
 
 @pytest.mark.parametrize("scenario", ["exact", "missing", "other", "symlink", "nested"])
-def test_zfs_mount_guard_requires_the_exact_dataset(tmp_path, monkeypatch, scenario):
+@pytest.mark.parametrize("prepare", [False, True])
+def test_zfs_mount_guard_requires_the_exact_dataset(tmp_path, monkeypatch, scenario, prepare):
     mount = tmp_path / "mount"
     mount.mkdir()
     child = mount / "data"
@@ -1061,16 +1062,18 @@ def test_zfs_mount_guard_requires_the_exact_dataset(tmp_path, monkeypatch, scena
     if scenario == "symlink":
         path = mount / "alias"
         path.symlink_to(child, target_is_directory=True)
+    if prepare:
+        path = path / "new" / "config"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     tool = bin_dir / "findmnt"
     tool.write_text(
         "#!/bin/sh\n"
         'case "$*" in\n'
-        '  *--mountpoint*) test "$1" = -rn || { printf "a/b    zfs\\n"; exit; } ;;\n'
+        '  *--mountpoint*) test "$1" = -rn || { printf "firecuda    zfs\\n"; exit; } ;;\n'
         "esac\n"
         'case "$*" in\n'
-        '  *--mountpoint*) case "$SCENARIO" in missing) exit 1;; other) echo "c/d zfs";; *) echo "a/b zfs";; esac;;\n'
+        '  *--mountpoint*) case "$SCENARIO" in missing) exit 1;; other) echo "c/d zfs";; *) echo "firecuda zfs";; esac;;\n'
         '  *--target*) if test "$SCENARIO" = nested; then printf "%s\\n" "$MOUNT/data"; else printf "%s\\n" "$MOUNT"; fi;;\n'
         "esac\n"
     )
@@ -1079,7 +1082,14 @@ def test_zfs_mount_guard_requires_the_exact_dataset(tmp_path, monkeypatch, scena
     monkeypatch.setenv("MOUNT", str(mount))
     monkeypatch.setenv("SCENARIO", scenario)
     result = subprocess.run(
-        ["/bin/sh", str(REPO / "ansible/roles/system/files/skynet-require-zfs"), "a/b", str(mount), str(path)],
+        [
+            "/bin/sh",
+            str(REPO / "ansible/roles/system/files/skynet-require-zfs"),
+            "firecuda",
+            str(mount),
+            str(path),
+            *(["--prepare"] if prepare else []),
+        ],
         capture_output=True,
         text=True,
         check=False,
