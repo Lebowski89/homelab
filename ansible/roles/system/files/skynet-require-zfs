@@ -1,25 +1,35 @@
 #!/bin/sh
 set -eu
 
-[ "$#" -eq 3 ] || { [ "$#" -eq 4 ] && [ "$4" = --prepare ]; } || exit 2
+[ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 2
 dataset=$1
 mountpoint=$2
 path=$3
 target=$path
 
-if [ "${4:-}" = --prepare ]; then
+case ${4:-} in
+--prepare|--prepare-file)
     # An unborn path may be prepared only under an existing verified ancestor.
     while [ ! -e "$target" ] && [ ! -L "$target" ] && [ "$target" != / ]; do
         target="$(dirname -- "$target")"
     done
-    canonical="$(realpath -m -- "$path")"
-elif [ -d "$path" ]; then
-    canonical="$(realpath -e -- "$path")"
-else
-    canonical=
-fi
+    if [ "$target" != "$path" ] || [ -f "$path" ] || { [ "$4" = --prepare ] && [ -d "$path" ]; }; then
+        canonical="$(realpath -m -- "$path")"
+    else
+        canonical=
+    fi
+    ;;
+''|--bind)
+    if [ -d "$path" ] || { [ "${4:-}" = --bind ] && [ -f "$path" ]; }; then
+        canonical="$(realpath -e -- "$path")"
+    else
+        canonical=
+    fi
+    ;;
+*) exit 2 ;;
+esac
 
-if [ "$canonical" = "$path" ] &&
+if [ -n "$canonical" ] && [ "$canonical" = "$path" ] &&
    { [ "$target" = "$path" ] || [ -d "$target" ]; } &&
    [ "$(realpath -e -- "$target")" = "$target" ] &&
    [ "$(findmnt -rn -o SOURCE,FSTYPE --mountpoint "$mountpoint")" = "$dataset zfs" ] &&

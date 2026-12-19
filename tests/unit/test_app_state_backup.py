@@ -667,6 +667,43 @@ def test_rocky_capture_fails_before_snapshot_when_pool_root_is_missing_or_differ
     assert not (tmp_path / "record.json").exists()
 
 
+def test_rocky_capture_requires_explicit_entries_for_mounts_below_selected_paths(tmp_path, monkeypatch):
+    adapter = load_backup_script(BACKUP.with_name("rocky-zfs-capture.py"))
+    root = "/mnt/firecuda"
+    child = root + "/appdata/example/database"
+    mount_rows = {
+        target: {"target": target, "source": dataset, "fstype": "zfs"}
+        for target, dataset in ((root, "firecuda"), (child, "firecuda/database"), (root + "/data", "firecuda/data"))
+    }
+    config = {"datasets": [{"name": "apps", "dataset": "firecuda", "mountpoint": root, "paths": ["appdata/example"]}]}
+    monkeypatch.setattr(adapter, "exact_directory", lambda _path: None)
+    monkeypatch.setattr(adapter, "mounted", lambda path, **_kwargs: mount_rows.get(str(path), mount_rows[root]))
+
+    def mount_inventory(*args):
+        assert args[:4] == ("findmnt", "--json", "--list", "--submounts")
+        return json.dumps({"filesystems": list(mount_rows.values()) if args[5] == root else [mount_rows[child]]})
+
+    monkeypatch.setattr(adapter, "command", mount_inventory)
+    record = tmp_path / "record.json"
+    with pytest.raises(RuntimeError, match="requires an explicit ZFS entry"):
+        adapter.prepare(tmp_path, config, record)
+    assert not record.exists()
+
+    config["datasets"].append({"name": "database", "dataset": "firecuda/database", "mountpoint": child, "paths": ["main"]})
+    monkeypatch.setattr(adapter, "mounted", lambda path, **_kwargs: mount_rows[child if str(path).startswith(child) else root])
+
+    class PreflightPassed(Exception):
+        pass
+
+    def verified_record(_record, content):
+        assert content["datasets"] == config["datasets"]
+        raise PreflightPassed
+
+    monkeypatch.setattr(adapter, "install_record", verified_record)
+    with pytest.raises(PreflightPassed):
+        adapter.prepare(tmp_path, config, record)
+
+
 def test_rocky_capture_cleanup_uses_persisted_ownership_after_workspace_is_removed(tmp_path, monkeypatch):
     adapter = load_backup_script(BACKUP.with_name("rocky-zfs-capture.py"))
     snapshot = "skynet-restic-" + "a" * 32

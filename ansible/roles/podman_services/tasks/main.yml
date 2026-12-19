@@ -317,6 +317,7 @@
           - "{{ podman_services_execution.storage_mount.dataset }}"
           - "{{ podman_services_execution.storage_mount.mountpoint }}"
           - "{{ podman_services_shared_bind.source }}"
+          - --bind
       changed_when: false
       loop: "{{ podman_services_service.container.mounts | default([]) }}"
       loop_control:

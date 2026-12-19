@@ -314,14 +314,28 @@ app_state_backup_zfs_datasets:
     dataset: firecuda
     mountpoint: /mnt/firecuda
     paths: [appdata/example]
+  - name: opencloud-matrix
+    dataset: matrix/opencloud
+    mountpoint: /mnt/matrix/opencloud
+    paths: [data]
+  - name: opencloud-firecuda
+    dataset: firecuda/opencloud
+    mountpoint: /mnt/firecuda/opencloud
+    paths: [data]
 ```
 
 Selections are canonical directories relative to the exact mountpoint.
 A pool-root dataset requires explicit subdirectory selections. A child
 dataset may use `.` when its entire filesystem is in scope. Define
-separate selections for nested datasets so a mount cannot be mistaken
-for a directory in its parent. Declare only reviewed application-state
+separate selections for datasets mounted below a selected directory. The
+preflight rejects an unlisted child mount instead of silently capturing the
+parent's underlying directory. Narrow the selection if a mounted subtree is
+outside the backup scope. Declare only reviewed application-state
 paths. For the combined migration exclude Matrix media, skynetz1, container images and reviewed runtime caches.
+The 20 December mount inventory showed no separate mount under FireCuda
+appdata. FireCuda's `opencloud` and `data` are sibling datasets. Capture
+both OpenCloud datasets explicitly while both are recovery sources and leave
+`firecuda/data` outside the application-state stream.
 
 The source verifies the mounted filesystem and snapshots only the declared
 datasets. The role runs in a private mount namespace. Restic reads the

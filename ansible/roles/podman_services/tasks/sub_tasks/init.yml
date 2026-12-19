@@ -231,12 +231,38 @@
       - "{{ podman_services_appdata_path.dataset }}"
       - "{{ podman_services_appdata_path.mountpoint }}"
       - "{{ podman_services_appdata_path.path }}"
-      - --prepare
+      - "{{ podman_services_appdata_path.mode }}"
   changed_when: false
   loop: "{{ podman_services_service.appdata_zfs_preparation | default([]) }}"
   loop_control:
     loop_var: podman_services_appdata_path
   tags: [deploy, update, recreate, drift, bootstrap]
+
+- name: Init | Inspect guarded copy sources on the controller
+  when: podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+  ansible.builtin.stat:
+    path: "{{ role_path }}/../service_common/{{ podman_services_guarded_copy_source }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop: "{{ podman_services_service.appdata_zfs_copy_sources | default([]) }}"
+  loop_control:
+    loop_var: podman_services_guarded_copy_source
+  delegate_to: localhost
+  become: false
+  register: podman_services_appdata_copy_stats
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Init | Require single regular files for guarded copies
+  when: podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+  ansible.builtin.assert:
+    that: podman_services_guarded_copy_stat.stat.isreg | default(false)
+    fail_msg: A guarded appdata copy must use one regular source file and an exact file destination.
+  loop: "{{ podman_services_appdata_copy_stats.results | default([]) }}"
+  loop_control:
+    loop_var: podman_services_guarded_copy_stat
+    label: "{{ podman_services_guarded_copy_stat.podman_services_guarded_copy_source }}"
+  tags: [deploy, update, recreate, bootstrap]
 
 - name: Init | Set initial execution settings
   ansible.builtin.set_fact:

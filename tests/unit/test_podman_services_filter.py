@@ -1978,7 +1978,12 @@ def test_pool_root_guard_only_allows_managed_firecuda_appdata(mode):
     normalized = podman_services.podman_service_normalize(cfg, "thelounge", appdata, [guard])
     assert normalized["host_paths"] == cfg["paths"]
     assert normalized["appdata_zfs_binds"] == [{**guard, "path": config}]
-    assert [item["path"] for item in normalized["appdata_zfs_preparation"]] == [config, config + "/copy", config + "/template"]
+    assert [(item["path"], item["mode"]) for item in normalized["appdata_zfs_preparation"]] == [
+        (config, "--prepare"),
+        (config + "/copy", "--prepare-file"),
+        (config + "/template", "--prepare-file"),
+    ]
+    assert normalized["appdata_zfs_copy_sources"] == ["fixture"]
     with pytest.raises(AnsibleFilterError, match="one exact host ZFS guard"):
         podman_services.podman_service_normalize(cfg, "thelounge", appdata, [{**guard, "path": "/mnt/firecuda"}])
 
@@ -1990,3 +1995,22 @@ def test_pool_root_guard_only_allows_managed_firecuda_appdata(mode):
     cfg["volumes"]["config"]["source"] = "/mnt/firecuda/appdata-other/thelounge"
     with pytest.raises(AnsibleFilterError, match="outside the declared ZFS mount"):
         podman_services.podman_service_normalize(cfg, "thelounge", appdata, [guard])
+
+
+def test_guarded_appdata_preparation_cannot_redirect_a_copy_through_a_new_link_or_directory():
+    appdata = "/mnt/firecuda/appdata"
+    destination = appdata + "/example/config"
+    guards = [{"dataset": "firecuda", "mountpoint": "/mnt/firecuda", "path": appdata}]
+    cfg = valid_cfg()
+    cfg["copies"] = [{"src": "fixture", "dest": destination}]
+    for state in ("link", "hard"):
+        cfg["paths"] = [{"path": destination, "state": state, "src": "/opt/outside"}]
+        with pytest.raises(AnsibleFilterError, match="cannot create links below guarded appdata"):
+            podman_services.podman_service_normalize(cfg, "example", appdata, guards)
+    cfg["paths"] = [{"path": destination + "/child", "state": "directory"}]
+    with pytest.raises(AnsibleFilterError, match="as a directory or parent path"):
+        podman_services.podman_service_normalize(cfg, "example", appdata, guards)
+
+    cfg["paths"] = [{"path": destination + ".bak", "state": "absent"}]
+    normalized = podman_services.podman_service_normalize(cfg, "example", appdata, guards)
+    assert all(item["mode"] == "--prepare-file" for item in normalized["appdata_zfs_preparation"])

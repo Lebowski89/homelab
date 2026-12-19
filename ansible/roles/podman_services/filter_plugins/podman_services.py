@@ -1506,12 +1506,16 @@ def podman_service_normalize(
     appdata_guard = _appdata_guard(appdata_root, host_zfs_paths)
     guarded_appdata = appdata_guard.get("path", "")
     appdata_paths = set()
+    appdata_files = set()
+    appdata_directories = set()
+    appdata_copy_sources = []
     if storage or appdata_guard:
         mountpoint = storage["mountpoint"] if storage else ""
         for field, key in (("paths", "path"), ("copies", "dest"), ("templates", "dest")):
             for index, item in enumerate(_as_items(cfg.get(field, []), name=f"{name}.{field}")):
                 entry_name = f"{name}.{field}[{index}]"
-                destination = _as_mapping(item, name=entry_name).get(key)
+                declaration = _as_mapping(item, name=entry_name)
+                destination = declaration.get(key)
                 if not _canonical_absolute_path(destination):
                     raise AnsibleFilterError(f"{entry_name}.{key} must be a canonical absolute path for guarded storage")
                 if destination == mountpoint or _below(destination, mountpoint):
@@ -1519,7 +1523,21 @@ def podman_service_normalize(
                 if appdata_guard and (destination == "/mnt" or _below(destination, "/mnt")):
                     if not _below(destination, guarded_appdata):
                         raise AnsibleFilterError(f"{entry_name}.{key} must be below the guarded appdata root")
+                    state = (declaration.get("state") or "directory") if field == "paths" else "file"
+                    if state in {"hard", "link"}:
+                        raise AnsibleFilterError(f"{entry_name} cannot create links below guarded appdata")
+                    if state == "directory":
+                        appdata_directories.add(destination)
+                    else:
+                        appdata_files.add(destination)
+                    if field == "copies":
+                        appdata_copy_sources.append(_nonempty_string(declaration.get("src"), name=f"{entry_name}.src"))
                     appdata_paths.add(destination)
+        if any(
+            destination in appdata_directories or any(_below(other, destination) for other in appdata_paths)
+            for destination in appdata_files
+        ):
+            raise AnsibleFilterError(f"{name} must not prepare a guarded file as a directory or parent path")
     host_paths = _paths(cfg["paths"], name=f"{name}.paths", guarded_appdata=guarded_appdata) if "paths" in cfg else []
 
     volumes: list[dict[str, Any]] = []
@@ -1611,7 +1629,11 @@ def podman_service_normalize(
         "secrets": [],
         "secret_attachments": secret_attachments,
         "host_paths": host_paths,
-        "appdata_zfs_preparation": [{**appdata_guard, "path": path} for path in sorted(appdata_paths)],
+        "appdata_zfs_preparation": [
+            {**appdata_guard, "path": path, "mode": "--prepare-file" if path in appdata_files else "--prepare"}
+            for path in sorted(appdata_paths)
+        ],
+        "appdata_zfs_copy_sources": appdata_copy_sources,
         "appdata_zfs_binds": [{**appdata_guard, "path": path} for path in sorted(set(appdata_binds))],
         "network": network,
         "volumes": volumes,

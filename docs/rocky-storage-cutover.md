@@ -284,8 +284,8 @@ configuration's data-root mapping using saved deployment metadata.
 Capture both dataset trees with their paired app configuration and
 verify in an isolated restore which underlying source or combination
 reproduces the former view. Verify representative file opens through the
-restored application. Stop if paths overlap or if one dataset fails to
-account for the old view. Preserve both original datasets. Set the
+restored application. Stop if paths overlap or the verified combined view
+fails to account for the old view. Preserve both original datasets. Set the
 inactive declaration's `rocky_opencloud_dataset` and
 `rocky_opencloud_mountpoint` only after proving the selected dataset
 mapping. Keep OpenCloud disabled until the restored application can open files.
@@ -449,7 +449,7 @@ and exact mount identities before copying any residual paths.
 | Scope | Current evidence and required cutover backup |
 | --- | --- |
 | `matrix/data` and `firecuda/data` | Independent media coverage is incomplete and comprehensive backup is deferred. Verify the FireCuda residual and Matrix hardlink topology before switching the consumers. |
-| `matrix/opencloud`, `firecuda/opencloud` | Roughly 5.2 GiB and 1.4 MiB referenced respectively. Verify which instance consumes each, and capture both with their paired app metadata in an independent, verified archive. Never merge them as share layers. |
+| `matrix/opencloud`, `firecuda/opencloud` | Roughly 5.2 GiB and 1.4 MiB referenced respectively. Capture both with the application configuration in an independent, verified archive. Use the approved one-time promotion to Matrix to recover the combined former view. |
 | FireCuda application datasets and Docker volumes | Stop writers and capture complete appdata using numeric IDs, modes, ACLs, xattrs and symlinks. Include qBittorrent resume data, RomM's anonymous data and nested mounts, and the name-to-volume mapping and Alloy state. Verify sample restores off the source pool. |
 | `skynet/skynetz1` and existing archives | Keep the data and its metadata intact. Permit only pool ownership transfer and restoring existing access. Exclude the dataset from file-level inventory, backup seeding, ownership changes, relabelling and cleanup. Comprehensive independent personal-data coverage is deferred. |
 | PostgreSQL | Preserve the local timers. The managed remote uploader is commissioned against Fedora's separate repository, with scheduled validation and maintenance on pg95. The isolated managed validator restored all 42 databases from a fresh pg95 snapshot. An independently encrypted Blacktop copy and standalone Vaultwarden restore provide additional recovery evidence. Refresh and verify the final logical backup after freezing the source writers. |
