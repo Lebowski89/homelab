@@ -562,6 +562,65 @@ def test_secret_reconciliation_check_mode_plans_without_mutating_files(tmp_path:
     assert manifest.read_text() == f"{old_key}\n"
 
 
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_managed_secret_manifest_repairs_exact_legacy_content_and_converges(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    paths = [config_dir / "backend-key", config_dir / "known-hosts"]
+    for path in paths:
+        path.touch()
+    manifest = config_dir / ".managed-secret-files"
+    manifest.write_text("".join(f"{path}\\n" for path in paths))
+    tasks = yaml.safe_load(REMOTE_SECRET_RECONCILE_TASKS_PATH.read_text())
+    # Keep the real reconciliation on a non-root test runner.
+    publish = task_named(tasks, "Remote logical backup secret reconciliation | Publish managed-file manifest atomically")
+    publish["ansible.builtin.copy"].pop("owner")
+    publish["ansible.builtin.copy"].pop("group")
+    playbook = tmp_path / "reconcile.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repository"),
+                        "postgres_backup_remote_password_file": str(config_dir / "password"),
+                        "postgres_backup_remote_environment_file": str(config_dir / "backend.env"),
+                        "postgres_backup_remote_managed_secret_files_manifest": str(manifest),
+                        "postgres_backup_remote_desired_secret_file_paths": [str(path) for path in paths],
+                    },
+                    "tasks": tasks,
+                }
+            ]
+        )
+    )
+
+    def run_reconciliation():
+        return subprocess.run(
+            [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    repaired = run_reconciliation()
+    assert repaired.returncode == 0, repaired.stdout + repaired.stderr
+    assert manifest.read_text() == "".join(f"{path}\n" for path in paths)
+    assert all(path.exists() for path in paths)
+    repeated = run_reconciliation()
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert "changed=0" in repeated.stdout
+
+    manifest.write_text(f"{config_dir / 'unexpected'}\\n")
+    rejected = run_reconciliation()
+    assert rejected.returncode != 0
+    assert all(path.exists() for path in paths)
+
+
 def test_backend_schema_is_shell_safe_and_secret_files_stay_under_config_dir():
     source = REMOTE_SETUP_TASKS_PATH.read_text()
     environment_template = REMOTE_ENV_TEMPLATE_PATH.read_text()

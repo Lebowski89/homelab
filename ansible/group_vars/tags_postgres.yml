@@ -40,3 +40,27 @@ postgres_patroni_pg_hba_extra: []
 # The role default remains opt-in; PostgreSQL inventory hosts explicitly schedule
 # the leader-gated logical backup job.
 postgres_backup_manage_timer: true
+
+# Fedora's dedicated PostgreSQL repository is separate from both application
+# backup streams. Keep the SSH key, repository password and verified pins in
+# the protected Infisical references.
+postgres_backup_remote_manage: true
+postgres_backup_remote_enabled: true
+postgres_backup_remote_repository: "sftp:pg-recovery-repository:/repo"
+postgres_backup_remote_options:
+  - --option
+  - sftp.args=-F /etc/restic/postgres-logical-backup/ssh_config
+postgres_backup_remote_secret_files:
+  - path: /etc/restic/postgres-logical-backup/fleet_ssh
+    infisical: {path: /Restic/Postgres, name: FLEET_SSH_KEY}
+    mode: "0600"
+  - path: /etc/restic/postgres-logical-backup/known_hosts
+    infisical: {path: /Restic/Postgres, name: KNOWN_HOSTS}
+    mode: "0600"
+  - path: /etc/restic/postgres-logical-backup/ssh_config
+    infisical: {path: /Restic/Postgres, name: SSH_CONFIG}
+    mode: "0600"
+postgres_backup_restore_validation_manage: true
+postgres_backup_restore_validation_enabled: true
+postgres_backup_restore_validation_work_root: /var/lib/pg-restic-verify
+postgres_backup_restore_validation_max_snapshot_age_hours: 36

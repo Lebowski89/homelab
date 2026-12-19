@@ -506,8 +506,11 @@ protected by destination credentials outside that write scope.
 
 On the commissioning inventory, select the dedicated repository, set
 `postgres_backup_remote_manage: true`,
-`postgres_backup_restore_validation_manage: true` and
-`postgres_backup_restore_validation_max_snapshot_age_hours: 36`. Run
+`postgres_backup_restore_validation_manage: true`,
+`postgres_backup_restore_validation_max_snapshot_age_hours: 36` and
+`postgres_backup_restore_validation_work_root: /var/lib/pg-restic-verify`.
+The validator places its Unix socket under a unique run directory. A short
+workspace path keeps the full socket name within Linux's path limit. Run
 `skynet check postgres backup-remote-setup` and
 `skynet check postgres backup-restore-validation-run` before applying setup.
 Initialize only the confirmed empty new repository through the explicit
