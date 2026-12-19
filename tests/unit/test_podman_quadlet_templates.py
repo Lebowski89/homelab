@@ -618,7 +618,7 @@ def test_rootful_vpn_quadlet_guards_storage_and_applies_only_namespaced_sysctls(
     assert "HostName=qbittorrent.internal" in quadlet
     assert "Sysctl=net.ipv4.conf.all.src_valid_mark=1" in quadlet
     assert "Sysctl=net.ipv6.conf.all.disable_ipv6=1" in quadlet
-    assert "ExecStartPre=/usr/local/bin/skynet-require-zfs matrix/data /mnt/matrix/data /mnt/matrix/data/torrents" in quadlet
+    assert "ExecStartPre=/usr/local/bin/skynet-require-zfs matrix/data /mnt/matrix/data /mnt/matrix/data/torrents --bind" in quadlet
     assert "Volume=/mnt/matrix/data/torrents:/data/torrents\n" in quadlet
 
     implicit_bridge = dict(cfg, named_networks={"qbit": {"enable_ipv6": False}})
@@ -740,6 +740,16 @@ def test_host_zfs_paths_guard_appdata_and_container_store_for_both_executions():
             in rendered
         )
         assert ("RequiresMountsFor=/opt" in rendered) == (mode == "rootful")
+    source = "/mnt/firecuda/appdata/demo/config.yaml"
+    definition = {
+        "runtime": "podman",
+        "image": "registry.example.invalid/demo:1",
+        "volumes": {"config": {"type": "bind", "source": source, "target": "/config/config.yaml"}},
+    }
+    appdata_guard = {"dataset": "firecuda", "mountpoint": "/mnt/firecuda", "path": "/mnt/firecuda/appdata"}
+    value = podman_services_filters.podman_service_normalize(definition, "demo", appdata_guard["path"], [appdata_guard])
+    quadlet = render("container.container.j2", value)
+    assert f"ExecStartPre=/usr/local/bin/skynet-require-zfs firecuda /mnt/firecuda {source} --bind\n" in quadlet
     with pytest.raises(AnsibleFilterError, match="literal canonical"):
         podman_services_filters.podman_host_zfs_paths([{**paths[0], "path": "/opt/../var/lib"}])
     with pytest.raises(AnsibleFilterError, match="within its declared mountpoint"):

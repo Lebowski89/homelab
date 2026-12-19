@@ -113,6 +113,9 @@ HealthStartPeriod={{ podman_service.container.healthcheck.start_period | default
 
 [Service]
 {% include 'host-zfs-service.j2' %}
+{% for bind in podman_service.appdata_zfs_binds | default([]) %}
+ExecStartPre=/usr/local/bin/skynet-require-zfs {{ bind.dataset }} {{ bind.mountpoint }} {{ bind.path }} --bind
+{% endfor %}
 {% if podman_service.container.host_listeners | default(false) %}
 ExecStartPre=/usr/local/libexec/skynet-host-listeners start {{ podman_service.unit_name }}
 ExecStartPost=/usr/local/libexec/skynet-host-listeners finish {{ podman_service.unit_name }}
@@ -121,7 +124,7 @@ ExecStartPost=/usr/local/libexec/skynet-host-listeners finish {{ podman_service.
 ExecStartPre=/usr/local/bin/skynet-require-nfs {{ storage.nfs_export }} {{ storage.mountpoint }}
 {% elif storage %}
 {% for mount in podman_service.container.mounts | default([]) if mount.source == storage.mountpoint or mount.source.startswith(storage.mountpoint ~ '/') %}
-ExecStartPre=/usr/local/bin/skynet-require-zfs {{ storage.dataset }} {{ storage.mountpoint }} {{ mount.source }}
+ExecStartPre=/usr/local/bin/skynet-require-zfs {{ storage.dataset }} {{ storage.mountpoint }} {{ mount.source }} --bind
 {% endfor %}
 {% endif %}
 Restart={{ container_systemd.restart | default('on-failure') }}

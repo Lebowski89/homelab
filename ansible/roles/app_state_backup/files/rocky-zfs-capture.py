@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 OWNER = "org.skynet:restic-capture"
-DATASET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)+")
+DATASET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*")
 LABEL = re.compile(r"[a-z][a-z0-9_-]*")
 SNAPSHOT = re.compile(r"skynet-restic-[0-9a-f]{32}")
 
@@ -45,14 +45,31 @@ def check_namespace():
         raise RuntimeError("ZFS capture requires the managed service's private mount namespace")
 
 
-def mounted(target):
-    output = command("findmnt", "--json", "--mountpoint", str(target), "--output", "TARGET,SOURCE,FSTYPE,OPTIONS", allow_absent=True)
+def mounted(target, *, exact=True):
+    lookup = "--mountpoint" if exact else "--target"
+    output = command("findmnt", "--json", lookup, str(target), "--output", "TARGET,SOURCE,FSTYPE,OPTIONS", allow_absent=True)
     if not output:
         return None
     rows = json.loads(output)["filesystems"]
-    if len(rows) != 1 or rows[0]["target"] != str(target):
+    if len(rows) != 1 or (exact and rows[0]["target"] != str(target)):
         raise RuntimeError("Ambiguous mount at a backup path")
     return rows[0]
+
+
+def verify_selected_submounts(mountpoint, selected_paths, configured_mounts):
+    # A dataset snapshot never includes files from a separately mounted child.
+    output = command("findmnt", "--json", "--list", "--submounts", "--mountpoint", str(mountpoint), "--output", "TARGET,SOURCE,FSTYPE")
+    rows = json.loads(output)["filesystems"]
+    if not any(row["target"] == str(mountpoint) for row in rows):
+        raise RuntimeError("The configured ZFS mount disappeared during capture preflight")
+    for row in rows:
+        child = Path(row["target"])
+        if (
+            child != mountpoint
+            and any(child.is_relative_to(selected) for selected in selected_paths)
+            and (row["fstype"] != "zfs" or configured_mounts.get(child) != row["source"])
+        ):
+            raise RuntimeError(f"Separately mounted capture path requires an explicit ZFS entry: {child}")
 
 
 def dataset_entries(raw):
@@ -68,7 +85,9 @@ def dataset_entries(raw):
         if not isinstance(item["paths"], list):
             raise ValueError("Backup path selections must be a list")
         paths = sorted({path(v) for v in item["paths"]})
-        if not paths or any(a in b.parents for a in paths for b in paths if a != b):
+        if "/" not in item["dataset"] and Path(".") in paths:
+            raise ValueError("Select explicit application paths within a ZFS pool root")
+        if not paths or any(".zfs" in selected.parts for selected in paths) or any(a in b.parents for a in paths for b in paths if a != b):
             raise ValueError("Select nonoverlapping paths for each dataset")
         result.append({"name": item["name"], "dataset": item["dataset"], "mountpoint": str(mountpoint), "paths": [str(p) for p in paths]})
     if not result or any(len({entry[key] for entry in result}) != len(result) for key in ("name", "dataset", "mountpoint")):
@@ -132,17 +151,20 @@ def file_hash(file):
 
 def prepare(workspace, config, record_path):
     entries = dataset_entries(config["datasets"])
+    configured_mounts = {Path(entry["mountpoint"]): entry["dataset"] for entry in entries}
     for entry in entries:
         mountpoint = Path(entry["mountpoint"])
         exact_directory(mountpoint)
         mount = mounted(mountpoint)
         if mount is None or mount["source"] != entry["dataset"] or mount["fstype"] != "zfs":
             raise RuntimeError("Capture requires the exact configured ZFS dataset")
-        for relative in entry["paths"]:
-            selected = mountpoint / relative
+        selected_paths = [mountpoint / relative for relative in entry["paths"]]
+        for selected in selected_paths:
             exact_directory(selected)
-            if selected.stat().st_dev != mountpoint.stat().st_dev:
+            covering = mounted(selected, exact=False)
+            if covering is None or any(covering[key] != mount[key] for key in ("target", "source", "fstype")):
                 raise RuntimeError("Capture path crosses a dataset boundary")
+        verify_selected_submounts(mountpoint, selected_paths, configured_mounts)
     exports = {}
     export_command = config.get("export_command")
     required_exports = [path(v) for v in config.get("required_exports", [])]

@@ -1051,26 +1051,51 @@ def test_block_error_handling_preserves_failure_and_stops_later_changes(system_r
     assert not any(call["module"] in {"template", "systemd_service"} for call in calls)
 
 
-@pytest.mark.parametrize("scenario", ["exact", "missing", "other", "symlink", "nested"])
-def test_zfs_mount_guard_requires_the_exact_dataset(tmp_path, monkeypatch, scenario):
+@pytest.mark.parametrize(
+    ("mode", "kind", "scenario", "allowed"),
+    [
+        *[
+            (mode, "directory", scenario, scenario == "exact")
+            for mode in (None, "--prepare")
+            for scenario in ("exact", "missing", "other", "symlink", "nested")
+        ],
+        (None, "file", "exact", False),
+        ("--bind", "file", "exact", True),
+        ("--bind", "absent", "exact", False),
+        ("--bind", "file", "other", False),
+        ("--bind", "file", "symlink", False),
+        ("--bind", "file", "nested", False),
+        ("--prepare-file", "file", "exact", True),
+        ("--prepare-file", "absent", "exact", True),
+        ("--prepare-file", "directory", "exact", False),
+    ],
+)
+def test_zfs_mount_guard_requires_the_exact_dataset(tmp_path, monkeypatch, mode, kind, scenario, allowed):
     mount = tmp_path / "mount"
     mount.mkdir()
     child = mount / "data"
     child.mkdir()
     path = child
+    if kind in {"file", "absent"}:
+        path = child / "config.yaml"
+        if kind == "file":
+            path.touch()
     if scenario == "symlink":
-        path = mount / "alias"
-        path.symlink_to(child, target_is_directory=True)
+        link = mount / "alias"
+        link.symlink_to(path, target_is_directory=kind == "directory")
+        path = link
+    if mode == "--prepare":
+        path = path / "new" / "config"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     tool = bin_dir / "findmnt"
     tool.write_text(
         "#!/bin/sh\n"
         'case "$*" in\n'
-        '  *--mountpoint*) test "$1" = -rn || { printf "a/b    zfs\\n"; exit; } ;;\n'
+        '  *--mountpoint*) test "$1" = -rn || { printf "firecuda    zfs\\n"; exit; } ;;\n'
         "esac\n"
         'case "$*" in\n'
-        '  *--mountpoint*) case "$SCENARIO" in missing) exit 1;; other) echo "c/d zfs";; *) echo "a/b zfs";; esac;;\n'
+        '  *--mountpoint*) case "$SCENARIO" in missing) exit 1;; other) echo "c/d zfs";; *) echo "firecuda zfs";; esac;;\n'
         '  *--target*) if test "$SCENARIO" = nested; then printf "%s\\n" "$MOUNT/data"; else printf "%s\\n" "$MOUNT"; fi;;\n'
         "esac\n"
     )
@@ -1079,12 +1104,19 @@ def test_zfs_mount_guard_requires_the_exact_dataset(tmp_path, monkeypatch, scena
     monkeypatch.setenv("MOUNT", str(mount))
     monkeypatch.setenv("SCENARIO", scenario)
     result = subprocess.run(
-        ["/bin/sh", str(REPO / "ansible/roles/system/files/skynet-require-zfs"), "a/b", str(mount), str(path)],
+        [
+            "/bin/sh",
+            str(REPO / "ansible/roles/system/files/skynet-require-zfs"),
+            "firecuda",
+            str(mount),
+            str(path),
+            *([mode] if mode else []),
+        ],
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == (0 if scenario == "exact" else 1), result.stderr
+    assert result.returncode == (0 if allowed else 1), result.stderr
 
 
 def test_invalid_storage_input_stops_before_baseline_packages(system_run):

@@ -468,7 +468,7 @@ def _ports(value: Any, *, name: str) -> list[dict[str, Any]]:
     return normalized
 
 
-def _paths(value: Any, *, name: str) -> list[dict[str, Any]]:
+def _paths(value: Any, *, name: str, guarded_appdata: str) -> list[dict[str, Any]]:
     if isinstance(value, (str, Mapping)) or not isinstance(value, Iterable):
         raise AnsibleFilterError(f"{name} must be a list of path mappings")
     normalized: list[dict[str, Any]] = []
@@ -479,7 +479,9 @@ def _paths(value: Any, *, name: str) -> list[dict[str, Any]]:
         result = deepcopy(dict(path))
         raw_path = _nonempty_string(result.get("path"), name=f"{item_name}.path")
         host_path = posixpath.normpath(raw_path)
-        if host_path != "/opt" and not host_path.startswith(("/opt/", "/var/log/")):
+        if guarded_appdata and _below(raw_path, guarded_appdata):
+            host_path = raw_path
+        elif host_path != "/opt" and not host_path.startswith(("/opt/", "/var/log/")):
             raise AnsibleFilterError(f"{item_name}.path must normalize to an absolute path within /opt or /var/log; got {raw_path!r}")
         result["path"] = host_path
         normalized.append(result)
@@ -743,8 +745,12 @@ def podman_host_zfs_paths(value: Any) -> list[dict[str, str]]:
         if set(record) != {"dataset", "mountpoint", "path"}:
             raise AnsibleFilterError(f"{name} requires dataset, mountpoint and path")
         dataset, mountpoint, path = (record[key] for key in ("dataset", "mountpoint", "path"))
-        if not isinstance(dataset, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+", dataset):
-            raise AnsibleFilterError(f"{name}.dataset must be a ZFS child dataset")
+        if (
+            not isinstance(dataset, str)
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*", dataset)
+            or {".", ".."}.intersection(dataset.split("/"))
+        ):
+            raise AnsibleFilterError(f"{name}.dataset must be a ZFS filesystem name")
         for key, target in (("mountpoint", mountpoint), ("path", path)):
             if not _canonical_absolute_path(target) or not re.fullmatch(r"(/[A-Za-z0-9_.-]+)+", target):
                 raise AnsibleFilterError(f"{name}.{key} must be a literal canonical absolute path")
@@ -1057,6 +1063,22 @@ def _canonical_absolute_path(value: Any) -> bool:
     )
 
 
+def _below(value: str, root: str) -> bool:
+    return bool(root) and value.startswith(root + "/")
+
+
+def _appdata_guard(appdata_root: str, host_zfs_paths: list[dict[str, str]] | None) -> dict[str, str]:
+    if not isinstance(appdata_root, str):
+        raise AnsibleFilterError("The Podman appdata root must be a string")
+    if appdata_root != "/mnt" and not _below(appdata_root, "/mnt"):
+        return {}
+    if _canonical_absolute_path(appdata_root) and appdata_root != "/mnt":
+        matches = [guard for guard in podman_host_zfs_paths(host_zfs_paths or []) if guard["path"] == appdata_root]
+        if len(matches) == 1:
+            return matches[0]
+    raise AnsibleFilterError("A Podman appdata root under /mnt requires one exact host ZFS guard")
+
+
 def _proper_descendant(value: Any, roots: Iterable[str], *, name: str, root_description: str) -> str:
     if not _canonical_absolute_path(value):
         raise AnsibleFilterError(f"{name} must be a normalized absolute proper descendant of {root_description}; got {value!r}")
@@ -1105,7 +1127,7 @@ def _validate_rootless_managed_files(cfg: Mapping[str, Any], *, name: str, bind_
                 raise AnsibleFilterError(f"{item_name} must omit owner and group; the dedicated execution account owns generated files")
 
 
-def _guarded_storage_binds(storage: Mapping[str, str] | None, mounts: list[dict[str, Any]], *, name: str) -> set[str]:
+def _guarded_storage_binds(storage: Mapping[str, str] | None, mounts: list[dict[str, Any]], *, name: str, guarded_appdata: str) -> set[str]:
     if storage is None:
         return set()
     prefix = storage["mountpoint"]
@@ -1114,7 +1136,7 @@ def _guarded_storage_binds(storage: Mapping[str, str] | None, mounts: list[dict[
         source = mount["source"]
         if not _canonical_absolute_path(source):
             raise AnsibleFilterError(f"{name}.volumes bind sources must be canonical absolute paths for guarded storage")
-        if "nfs_export" in storage and source.startswith("/mnt/"):
+        if "nfs_export" in storage and source.startswith("/mnt/") and not _below(source, guarded_appdata):
             if source != prefix or mount.get("selinux", "preserve") != "preserve":
                 raise AnsibleFilterError(f"{name}.volumes must bind the exact native NFS mountpoint without relabelling")
             sources.add(source)
@@ -1122,7 +1144,7 @@ def _guarded_storage_binds(storage: Mapping[str, str] | None, mounts: list[dict[
             if not re.fullmatch(r"/mnt(/[A-Za-z0-9_-]+)+", source) or mount.get("selinux", "preserve") != "preserve":
                 raise AnsibleFilterError(f"{name}.volumes must use a literal pre-labelled ZFS bind source")
             sources.add(source)
-        elif source.startswith("/mnt/"):
+        elif source.startswith("/mnt/") and not _below(source, guarded_appdata):
             raise AnsibleFilterError(f"{name}.volumes contains a /mnt bind outside the declared ZFS mount")
     if not sources:
         raise AnsibleFilterError(f"{name}.deploy.execution.storage_mount must protect at least one bind")
@@ -1152,6 +1174,7 @@ def _validate_rootless_subset(
     volumes: list[dict[str, Any]],
     host_paths: list[dict[str, Any]],
     storage_binds: set[str],
+    guarded_appdata: str,
 ) -> None:
     if deploy["execution"]["mode"] != "rootless":
         return
@@ -1177,6 +1200,11 @@ def _validate_rootless_subset(
     if volumes:
         raise AnsibleFilterError(f"{name}.volumes supports only bind mounts for rootless Podman in this phase")
     bind_sources: list[str] = []
+    private_roots = ["/opt"]
+    if cfg.get("name") == "traefik":
+        private_roots.append("/var/log/skynet")
+    if guarded_appdata:
+        private_roots.append(guarded_appdata)
     if host_paths or mounts or cfg.get("copies") or cfg.get("templates"):
         if "userns" not in deploy["execution"]:
             raise AnsibleFilterError(f"{name}.deploy.execution.userns keep-id mapping is required for rootless bind mounts")
@@ -1187,9 +1215,9 @@ def _validate_rootless_subset(
             bind_sources.append(
                 _proper_descendant(
                     mount["source"],
-                    ("/opt", "/var/log/skynet") if cfg.get("name") == "traefik" else ("/opt",),
+                    private_roots,
                     name=f"{name}.volumes[{index}].source",
-                    root_description="/opt for rootless Podman",
+                    root_description="/opt or an explicitly guarded appdata root for rootless Podman",
                 )
             )
 
@@ -1202,9 +1230,9 @@ def _validate_rootless_subset(
                 continue
             candidate = _proper_descendant(
                 raw_paths[index].get("path") if isinstance(raw_paths[index], Mapping) else None,
-                ("/opt", "/var/log/skynet") if cfg.get("name") == "traefik" else ("/opt",),
+                private_roots,
                 name=f"{name}.paths[{index}].path",
-                root_description="/opt for rootless Podman",
+                root_description="/opt or an explicitly guarded appdata root for rootless Podman",
             )
             if candidate in bind_path_counts:
                 bind_path_counts[candidate] += 1
@@ -1360,7 +1388,9 @@ def _named_networks(value: Any, *, name: str) -> dict[str, Any] | None:
     return result
 
 
-def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any]:
+def podman_service_normalize(
+    cfg: Mapping[str, Any], name: str, appdata_root: str = "", host_zfs_paths: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
     """Normalize one effective service into the Podman Quadlet model.
 
     Portable top-level fields are translated to the role's internal container,
@@ -1376,6 +1406,8 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
             ``podman``.
         name: Catalog or base-target role prefix used when ``cfg.name`` is
             omitted.
+        appdata_root: Managed inventory appdata root on the destination host.
+        host_zfs_paths: Host-owned exact mount guards for that destination.
 
     Returns:
         A newly allocated mapping consumed by Podman preparation and Quadlet
@@ -1471,17 +1503,42 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
         container["shm_size"] = _shm_size(cfg["shm_size"], name=f"{name}.shm_size")
 
     storage = deploy["execution"].get("storage_mount")
-    if storage:
-        mountpoint = storage["mountpoint"]
+    appdata_guard = _appdata_guard(appdata_root, host_zfs_paths)
+    guarded_appdata = appdata_guard.get("path", "")
+    appdata_paths = set()
+    appdata_files = set()
+    appdata_directories = set()
+    appdata_copy_sources = []
+    if storage or appdata_guard:
+        mountpoint = storage["mountpoint"] if storage else ""
         for field, key in (("paths", "path"), ("copies", "dest"), ("templates", "dest")):
             for index, item in enumerate(_as_items(cfg.get(field, []), name=f"{name}.{field}")):
                 entry_name = f"{name}.{field}[{index}]"
-                destination = _as_mapping(item, name=entry_name).get(key)
+                declaration = _as_mapping(item, name=entry_name)
+                destination = declaration.get(key)
                 if not _canonical_absolute_path(destination):
                     raise AnsibleFilterError(f"{entry_name}.{key} must be a canonical absolute path for guarded storage")
-                if destination == mountpoint or destination.startswith(mountpoint + "/"):
+                if destination == mountpoint or _below(destination, mountpoint):
                     raise AnsibleFilterError(f"{name} must leave guarded storage outside managed filesystem preparation")
-    host_paths = _paths(cfg["paths"], name=f"{name}.paths") if "paths" in cfg else []
+                if appdata_guard and (destination == "/mnt" or _below(destination, "/mnt")):
+                    if not _below(destination, guarded_appdata):
+                        raise AnsibleFilterError(f"{entry_name}.{key} must be below the guarded appdata root")
+                    state = (declaration.get("state") or "directory") if field == "paths" else "file"
+                    if state in {"hard", "link"}:
+                        raise AnsibleFilterError(f"{entry_name} cannot create links below guarded appdata")
+                    if state == "directory":
+                        appdata_directories.add(destination)
+                    else:
+                        appdata_files.add(destination)
+                    if field == "copies":
+                        appdata_copy_sources.append(_nonempty_string(declaration.get("src"), name=f"{entry_name}.src"))
+                    appdata_paths.add(destination)
+        if any(
+            destination in appdata_directories or any(_below(other, destination) for other in appdata_paths)
+            for destination in appdata_files
+        ):
+            raise AnsibleFilterError(f"{name} must not prepare a guarded file as a directory or parent path")
+    host_paths = _paths(cfg["paths"], name=f"{name}.paths", guarded_appdata=guarded_appdata) if "paths" in cfg else []
 
     volumes: list[dict[str, Any]] = []
     if "volumes" in cfg:
@@ -1529,7 +1586,21 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
         raise AnsibleFilterError(f"{name}.named_networks cannot be combined with {name}.network_mode")
     if "sysctls" in cfg:
         container["sysctls"] = _wireguard_sysctls(cfg["sysctls"], name=name, execution=deploy["execution"], network=network)
-    storage_binds = _guarded_storage_binds(storage, container.get("mounts", []), name=name)
+    storage_binds = _guarded_storage_binds(storage, container.get("mounts", []), name=name, guarded_appdata=guarded_appdata)
+    appdata_binds = []
+    if appdata_guard:
+        for mount in container.get("mounts", []):
+            source = mount["source"]
+            if not _canonical_absolute_path(source):
+                raise AnsibleFilterError(f"{name}.volumes bind sources must be canonical absolute paths for guarded appdata")
+            if _below(source, guarded_appdata):
+                if not re.fullmatch(r"(/[A-Za-z0-9_.-]+)+", source):
+                    raise AnsibleFilterError(f"{name}.volumes must use literal bind paths under the guarded appdata root")
+                appdata_binds.append(source)
+            elif (source == "/mnt" or _below(source, "/mnt")) and source not in storage_binds:
+                raise AnsibleFilterError(f"{name}.volumes contains a /mnt bind outside guarded storage")
+        appdata_paths.update(appdata_binds)
+        appdata_paths.update(path for path in env_files if _below(path, guarded_appdata))
     postgres = _as_mapping(cfg["postgres"], name=f"{name}.postgres") if "postgres" in cfg else {}
     traefik = _as_mapping(cfg["traefik"], name=f"{name}.traefik") if "traefik" in cfg else {}
 
@@ -1543,6 +1614,7 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
         volumes=volumes,
         host_paths=host_paths,
         storage_binds=storage_binds,
+        guarded_appdata=guarded_appdata,
     )
 
     return {
@@ -1557,6 +1629,12 @@ def podman_service_normalize(cfg: Mapping[str, Any], name: str) -> dict[str, Any
         "secrets": [],
         "secret_attachments": secret_attachments,
         "host_paths": host_paths,
+        "appdata_zfs_preparation": [
+            {**appdata_guard, "path": path, "mode": "--prepare-file" if path in appdata_files else "--prepare"}
+            for path in sorted(appdata_paths)
+        ],
+        "appdata_zfs_copy_sources": appdata_copy_sources,
+        "appdata_zfs_binds": [{**appdata_guard, "path": path} for path in sorted(set(appdata_binds))],
         "network": network,
         "volumes": volumes,
         "postgres": postgres,
