@@ -338,7 +338,10 @@ def test_remote_capability_defaults_are_provider_neutral_and_disabled():
     assert defaults["postgres_backup_remote_keep_daily"] == 14
     assert defaults["postgres_backup_remote_keep_weekly"] == 8
     assert defaults["postgres_backup_remote_keep_monthly"] == 12
-    assert not any(key.startswith("postgres_backup_remote_") for key in group_vars)
+    assert group_vars["postgres_backup_remote_manage"] is True
+    assert group_vars["postgres_backup_remote_enabled"] is True
+    assert group_vars["postgres_backup_remote_repository"]
+    assert all("infisical" in credential for credential in group_vars["postgres_backup_remote_secret_files"])
 
 
 @pytest.mark.integration

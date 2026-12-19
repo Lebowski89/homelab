@@ -440,7 +440,10 @@ def test_restore_validation_defaults_are_disabled_and_reuse_remote_contract():
     assert defaults["postgres_backup_restore_validation_min_free_bytes"] == 5368709120
     assert defaults["postgres_backup_restore_validation_encoding"] == "UTF8"
     assert defaults["postgres_backup_restore_validation_locale"] == "C.UTF-8"
-    assert not any(key.startswith("postgres_backup_restore_validation_") for key in group_vars)
+    assert group_vars["postgres_backup_restore_validation_manage"] is True
+    assert group_vars["postgres_backup_restore_validation_enabled"] is True
+    assert group_vars["postgres_backup_remote_manage"] is True
+    assert group_vars["postgres_backup_remote_enabled"] is True
 
 
 def test_validation_host_and_remote_capability_are_required_before_mutation():
