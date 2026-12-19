@@ -342,6 +342,8 @@
 | Remote logical backup secret reconciliation ¦ Inspect managed-file manifest | ansible.builtin.stat | False |
 | Remote logical backup secret reconciliation ¦ Validate managed-file manifest type | ansible.builtin.assert | False |
 | Remote logical backup secret reconciliation ¦ Read managed-file manifest | ansible.builtin.slurp | True |
+| Remote logical backup secret reconciliation ¦ Validate and decode previous paths | block | False |
+| Remote logical backup secret reconciliation ¦ Validate raw manifest line endings | ansible.builtin.assert | False |
 | Remote logical backup secret reconciliation ¦ Decode previously managed paths | ansible.builtin.set_fact | False |
 | Remote logical backup secret reconciliation ¦ Validate previous managed paths | ansible.builtin.assert | False |
 | Remote logical backup secret reconciliation ¦ Validate unique previous managed paths | ansible.builtin.assert | False |
