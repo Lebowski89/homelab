@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/19 |
+| Readme update        | 2026/12/20 |
 
 
 
@@ -322,6 +322,8 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Init ¦ Verify service is running on selected host | ansible.builtin.assert | False |  |  |
 | Init ¦ Check the exact host datasets before preparing Podman state | ansible.builtin.command | True |  |  |
 | Init ¦ Check guarded application paths before filesystem preparation | ansible.builtin.command | True |  |  |
+| Init ¦ Inspect guarded copy sources on the controller | ansible.builtin.stat | True |  |  |
+| Init ¦ Require single regular files for guarded copies | ansible.builtin.assert | True |  |  |
 | Init ¦ Set initial execution settings | ansible.builtin.set_fact | False |  |  |
 
 #### File: tasks/sub_tasks/network_changes.yml
