@@ -709,7 +709,7 @@ def test_normal_provider_environment_names_remain_allowed(tmp_path: Path):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("unsafe_name", [".", "..", "sub/../escaped", "sub//escaped"])
+@pytest.mark.parametrize("unsafe_name", [".", "..", "sub/../escaped", "sub//escaped", "key\n"])
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
 def test_unsafe_secret_file_paths_are_rejected(tmp_path: Path, unsafe_name: str):
     config_dir = tmp_path / "config"
@@ -804,6 +804,7 @@ def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():
             maintenance_job["enabled"],
             postgres_backup_remote_manage=True,
             postgres_backup_remote_enabled=True,
+            postgres_backup_remote_maintenance_enabled=True,
             inventory_hostname=host,
             postgres_backup_remote_maintenance_host="pg95",
         )
@@ -814,6 +815,7 @@ def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():
             maintenance_job["enabled"],
             postgres_backup_remote_manage=True,
             postgres_backup_remote_enabled=True,
+            postgres_backup_remote_maintenance_enabled=True,
             inventory_hostname=host,
             postgres_backup_remote_maintenance_host="pg96",
         )
@@ -821,6 +823,17 @@ def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():
     }
     assert first_designation == {"pg95": True, "pg96": False}
     assert migrated_designation == {"pg95": False, "pg96": True}
+    assert (
+        render_value(
+            maintenance_job["enabled"],
+            postgres_backup_remote_manage=True,
+            postgres_backup_remote_enabled=True,
+            postgres_backup_remote_maintenance_enabled=False,
+            inventory_hostname="pg95",
+            postgres_backup_remote_maintenance_host="pg95",
+        )
+        is False
+    )
     assert (
         render_value(
             maintenance_job["enabled"],
@@ -1198,7 +1211,7 @@ def test_maintenance_is_scoped_and_uses_configured_retention_without_upload(tmp_
     assert result.returncode == 0, result.stdout + result.stderr
     assert "--prune" in forget
     assert "--host\tpg-cluster" in forget
-    assert "--tag\tpostgres-logical-backup" in forget
+    assert "--tag\tpostgres-logical-backup,cluster=pg-cluster" in forget
     assert "--group-by\thost" in forget
     assert "--keep-daily\t14" in forget
     assert "--keep-weekly\t8" in forget
