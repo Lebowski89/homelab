@@ -13,7 +13,7 @@ qbittorrent:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/hotio/qbittorrent:release-v5.2.4@sha256:2d8325e9905ca7f642b814037193b2f67ac7b609f5b9fb2972057d5527913f33
+  image: ghcr.io/hotio/qbittorrent:release-v5.3.1@sha256:60b281020e56b4692bec7e2f99b5fb15b2b72e2a5820ab115a229432a89436d9
   hostname: qbittorrent.internal
 
   ################################

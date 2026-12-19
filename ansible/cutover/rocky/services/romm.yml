@@ -9,7 +9,7 @@ romm:
   runtime: podman
   tags: [gaming, romm]
   name: romm
-  image: ghcr.io/rommapp/romm:5.3.1@sha256:0d66b4ea152a237c7f24b95e87459f46d3c596a7c0b35a82f26bc971487278b3
+  image: ghcr.io/rommapp/romm:5.5.2@sha256:2a25d29b01e74189b6d64565a9a71ca4c5bd578a2acf45abdc13477599da7076
   ################################
   # ENVIRONMENT/SECRETS
   ################################
