@@ -47,10 +47,11 @@ Verify the remaining cross-host paths on their own merits:
 Identify the actual endpoints and effective callers from the private
 inventory and live service configuration before declaring these paths
 accepted. Keep required Swarm workers and the remaining physical Plex host
-operational. The current Swarm census showed mgt as the sole manager,
-Plex and Unraid as ready workers, and the old `swarm` node down. Replace
-Plex's five running Swarm tasks before stopping VM104. Move or cleanly
-withdraw Unraid's remaining workloads during the combined cutover.
+operational. The 16 December census showed mgt as the sole manager and
+Unraid as the active worker. The retired Plex node was down and drained,
+and the old `swarm` node was down. Plex runs on Fedora through its native
+read-only NFS mount. Move or cleanly withdraw Unraid's remaining workloads
+during the combined cutover.
 Use the existing VM104 manager through acceptance when the management-only
 option in the handoff checklist passes its gates. Otherwise complete all
 Swarm operations before VM104 shuts down. Preserve the repository's Docker,
@@ -70,7 +71,7 @@ The existing qBittorrent contract requires `/dev/net/tun`, `NET_ADMIN`,
 `net.ipv4.conf.all.src_valid_mark=1`, and deliberate IPv6 handling. Prepare
 one rootful Quadlet for this service with an isolated network namespace and
 the minimum capabilities and device access. Keep the application running as
-UID 24103 with no privileged mode. The rootful adapter accepts the two reviewed network sysctls only on a managed rootful bridge and uses the same exact-dataset storage guard. The existing rootless capability restrictions stay in force.
+UID 24133 with no privileged mode. The rootful adapter accepts the two reviewed network sysctls only on a managed rootful bridge and uses the same exact-dataset storage guard. The existing rootless capability restrictions stay in force.
 An isolated rootful probe with SELinux enforcing had access to TUN and could
 create a WireGuard interface with `NET_ADMIN` and the two namespace sysctls.
 
@@ -86,6 +87,22 @@ Keep all production torrents stopped and integrations quiesced through the
 Rocky startup and tunnel-loss checks. Only controlled traffic is used for
 acceptance. Restore the recorded selections after the VPN gate passes.
 
+### Authenticated route acceptance
+
+After each provider starts on Rocky, establish health and current backend
+ownership before admitting its declared callers. Record the effective
+placements and use managed access checks from the actual workload
+identities. For PostgreSQL, prove a TLS connection via Rocky HAProxy
+using each service's existing credential reference and expected database,
+and run a read-only identity query. For Traefik, require the correct TLS
+name, intended authentication and expected backend from an authenticated
+client. Verify anonymous access and an unrelated service remain denied
+where required. Include both IP families for policies that publish both.
+Use the accepted provider and firewall mechanisms, keeping origins,
+schema and assets in place. Supply credentials by the existing managed
+secret files or authenticated clients. Keep connection strings, response
+bodies carrying sensitive data, and token values out of the receipt.
+
 ## Declaration preparation
 
 Retain one canonical catalogue entry per service, including one entry per
@@ -97,6 +114,36 @@ final freeze and resolve these differences before rendering Rocky. Preserve
 existing Infisical declarations, database names, DNS names, Traefik paths
 and published port numbers. Replace Docker overlay aliases with explicit
 managed Rocky endpoints only after proving their protected routes.
+Keep the reviewed candidate declarations in
+`ansible/cutover/rocky/services/` until the approved handoff. The normal
+inventory does not load these files. The handoff commit replaces the
+corresponding canonical files under `ansible/group_vars/all/services/`
+after deployable candidate review and source writer withdrawal. Retain the
+original Git revision for rollback. From the repository root, use the
+workstation Ansible environment to load the candidate file directly with
+the same catalogue filter as the playbook. This preview reads candidate
+metadata locally and performs no dispatch. The candidate stays disabled.
+
+```bash
+python - ansible/cutover/rocky/services/qui.yml <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+import yaml
+
+sys.path.insert(0, str(Path("ansible/filter_plugins").resolve()))
+from service_catalog import service_catalog_effective
+
+candidate = yaml.safe_load(Path(sys.argv[1]).read_text())
+for entry in service_catalog_effective(candidate, "rocky", {"all": ["rocky"]}):
+    assert entry["enabled"] is False
+    assert entry["runtime"] == "podman"
+    assert entry["resolved_hosts"] == ["rocky"]
+    print(json.dumps({key: entry.get(key) for key in ("name", "target", "enabled", "runtime", "resolved_hosts")}))
+PYTHON
+```
+
 Keep NetBox as the source for target identity and addresses. Do not change
 the shared `services_storage_host` while Unraid still owns the catalogue
 deployments.
@@ -114,19 +161,110 @@ Keep configuration and `/config` paths private per application.
 
 | Targets | Proposed host IDs | Preparation |
 | --- | --- | --- |
-| Radarr, Sonarr | 24101, 24102 | Rootless. Preserve respective Arr DBs, writable download and library subtrees, and protected web endpoints. |
-| qBittorrent | 24103 | Scoped rootful. Keep `/data/torrents`, resume and torrent files, Web UI integration, and VPN controls. |
-| SABnzbd, Qui, Unpackerr | 24104, 24105, 24106 | Rootless. Keep existing usenet, torrent and link paths and preserve exact write rights needed by post-processing. |
+| Radarr, Sonarr | 24131, 24132 | Rootless. Preserve respective Arr DBs, writable download and library subtrees, and protected web endpoints. |
+| qBittorrent | 24133 | Scoped rootful. Keep `/data/torrents`, resume and torrent files, Web UI integration, and VPN controls. |
+| SABnzbd, Qui, Unpackerr | 24134, 24135, 24136 | Rootless. Keep existing usenet, torrent and link paths and preserve exact write rights needed by post-processing. |
 | Radarr 4K, Sonarr 4K | 24111, 24112 | Rootless. Separate config, database and library paths from the standard instances. |
 | Bazarr, Lidarr, Prowlarr, Sportarr, Whisparr | 24113–24117 | Rootless. Reconcile real read/write consumers for subtitles, media and downloads rather than applying full media access to all five. |
 | NZBHydra2, Recyclarr, Upbrr | 24118–24120 | Rootless. Keep config private and grant only required Arr, indexer and download integrations. |
 | OpenCloud, RomM, Stash | 24121–24123 | Rootless candidates. Reconcile OpenCloud datasets separately, export RomM's anonymous `/romm` Docker volume, preserve its named submounts, and confirm Stash's private storage and existing routes. |
 | HAProxy worker, Blackbox Exporter, Alloy worker | Separate review | Verify dependent clients before replacing the worker HAProxy or probe target. Prefer native Alloy for journals, preserve explicit application sources, and export the existing Docker Alloy named state volume with the corresponding component IDs and paths. Reuse existing node monitoring. |
 
-This is a target inventory for review. Canonical deployment declarations
-remain on their current placements. In the latest read-only census, all
-named Unraid application rows above were present. Standalone cross-seed
-remained absent. Keep its retained data available for recovery.
+The 18 December NSS check found the scratch accounts still occupying
+24101–24106 and the scratch HAProxy account occupying 1001. The production
+download and Arr declarations now use the free 24131–24136 UID/GID block.
+Keep the scratch accounts isolated. For the first Adminer restore record
+the assigned managed account IDs and restrict any resulting ownership
+change to its reviewed private path. The existing media group remains
+GID 24000. The sampled Rocky subordinate UID and GID ranges were paired,
+nonoverlapping 65,536-ID allocations through 1,179,647. Have the normal
+Podman account allocator issue and verify future ranges. Recheck NSS
+and subordinate ranges before provisioning and apply production ACLs
+from the final ID receipt, keeping the rehearsal receipts historical.
+
+This is a target inventory for review. The live catalogue remains on the
+current placements. Arrs, Qui and OpenCloud were removed ahead of the
+completed Mover pass. The 17 December scoped retries cleared the retained
+Qui and OpenCloud firewall ownership without changing their appdata.
+Keep these workloads offline through preparation. The Unraid qBittorrent
+task remains running with torrents stopped until its cutover checkpoint.
+The 17 December follow-up `docker ps` additionally listed only Blackbox
+Exporter, worker HAProxy and worker Alloy. Keep other withdrawn
+applications offline. Obtain the approved activation list and compare it
+with the freeze receipt before bringing their Rocky replacements online.
+Standalone cross-seed remains absent. Keep its retained data available
+for recovery.
+
+The isolated candidate directory holds the disabled Rocky declarations.
+Further application candidates are reviewed separately. The live catalogue
+keeps the production placements through the handoff. Reuse the mgt catalogue definitions on Rocky by
+changing the controller inventory placement only during the approved
+handoff. Preserve target names, service accounts, native service state and
+the existing endpoints. Confirm each digest against the freeze receipt
+before activation.
+
+Set Rocky's NetBox `container_host_data_root` to `/mnt/matrix/data` at
+cutover. The media Quadlets require that exact dataset. Keep downloads,
+cross-seeds and the library on that filesystem. Restore per-service
+private appdata under the existing `/opt/<service>` paths backed by
+FireCuda. Preserve the existing FireCuda appdata mount and use a verified
+bind or mount at `/opt` for the application view. Configure the private
+Rocky cutover inventory to require the exact dataset at that view and at
+each Podman store. Example values follow. Use the verified production
+mountpoints and configured graphroots from the cutover receipt. The
+host-path checks require the Podman role from [PR #776](https://github.com/Lebowski89/homelab/pull/776).
+Install that implementation and verify a missing-mount refusal before
+any Rocky production workload starts.
+
+```yaml
+podman_services_rootless_home_root: /mnt/firecuda/appdata/podman/users
+podman_services_host_zfs_paths:
+  - {dataset: firecuda/appdata, mountpoint: /opt, path: /opt}
+  - {dataset: firecuda/appdata, mountpoint: /mnt/firecuda/appdata, path: /mnt/firecuda/appdata/podman/rootful}
+  - {dataset: firecuda/appdata, mountpoint: /mnt/firecuda/appdata, path: /mnt/firecuda/appdata/podman/users}
+```
+
+Set the rootful Podman graphroot to the reviewed FireCuda path. Preserve
+existing account homes where already provisioned by moving and binding
+their exact directories if necessary. Never relabel unrelated FireCuda
+or personal storage. The Podman role checks the declared paths before
+preparing files, accounts or container state, and the generated system
+and user units repeat the check before startup. The Matrix and OpenCloud
+guards still check their service-specific mounts. Confirm actual Podman
+graphroots for both stores and verify a missing-mount refusal before
+activating workloads.
+
+Blackbox Exporter preserves the ICMP probe capability using a rootful
+Quadlet with an unprivileged container user and a protected Prometheus
+publication. Qualify the actual ICMP and HTTP/DNS probes during cutover.
+Retire the worker HAProxy and Alloy services only after their consumers
+use the accepted replacement endpoint and collector, and identified
+retained volume state is recovered. Introduce no new worker placements.
+
+Bazarr, NZBHydra2 and RomM use the existing application preparation
+handlers in the selected rootless account. Test the first managed update
+against restored appdata before enabling their production integrations.
+For RomM restore the original anonymous `/romm` data into the private bind
+and preserve its nested mounts. Verify the retained
+`/mnt/matrix/data/games/romm/igir-romm.sh` against the managed
+`files/romm/igir-romm.sh` source. Deliver it separately through the
+storage owner if necessary, outside the rootless configuration scope.
+
+OpenCloud uses its pinned image's server command and retains its existing
+authentication, secret references and config and app paths. The former
+Unraid source was the share path `/mnt/user/opencloud/data`. The
+`matrix/opencloud` and `firecuda/opencloud` datasets both have a populated
+`data` directory. Record the original mount mapping and the recovered
+configuration's data-root mapping using saved deployment metadata.
+Capture both dataset trees with their paired app configuration and
+verify in an isolated restore which underlying source or combination
+reproduces the former view. Verify representative file opens through the
+restored application. Stop if paths overlap or if one dataset fails to
+account for the old view. Preserve both original datasets. Set the
+inactive declaration's `rocky_opencloud_dataset` and
+`rocky_opencloud_mountpoint` only after proving the selected dataset
+mapping. Keep OpenCloud disabled if the restore has not established it.
+[OpenCloud 7.5.0 Dockerfile](https://github.com/opencloud-eu/opencloud/blob/v7.5.0/Dockerfile)
 
 ### mgt census and data handoff
 
@@ -152,6 +290,14 @@ retired definitions. Do not migrate inactive services merely because a
 lingering account or a Swarm definition exists.
 
 ### Combined capacity and layout
+
+VM9100's operating system, EFI and cloud-init disks already reside on
+`local-lvm` on the ext4-backed Samsung 860 EVO installation. The Phase 2
+input matches that storage. The 17 December refresh-only and normal
+OpenTofu plans reported the saved stopped state versus the running guest.
+The normal plan proposed no infrastructure changes. The read-only plans
+used a private copy of the authoritative state and the verified Proxmox
+CA. Keep the 8 GiB rehearsal disk attached through preparation.
 
 The 24-hour Proxmox samples yielded p95 CPU of 1.15 cores for Unraid and
 0.78 for mgt, with individual sampled peaks of 3.71 and 2.34 cores. The
@@ -195,11 +341,16 @@ reviewed shared container context on the required subtrees, and preserve
 new writes. Named ACLs on required file owners and writers remain essential
 when an application drops supplementary groups or rewrites its file modes.
 
-1. Before changing permissions, quiesce workers and take verified backups and
-   a dataset snapshot. Record exact mounts and build a private manifest keyed
-   by dataset and `(st_dev, st_ino)`. Record every pathname in each hardlink
-   class, link count, UID, GID, mode, numeric ACL and xattrs. Walk each dataset
-   without following symlinks and flag unseen link members before any change.
+1. Quiesce workers and verify independent recovery for the scoped application
+   state. For the approved Matrix permission changes, take and retain a
+   named local snapshot of `matrix/data` and a private numeric metadata
+   manifest of the reviewed media paths. Comprehensive media backup is
+   deferred. Record the exact mount and key the manifest by dataset and
+   `(st_dev, st_ino)`. Record every pathname in each affected hardlink class,
+   link count, UID, GID, mode, numeric ACL and xattrs. Keep a verified copy
+   of the manifest off the pool. Traverse only reviewed paths without
+   following symlinks, and stop on unseen link members. Exclude skynetz1
+   from snapshots, metadata collection and permission changes.
 2. Work through bounded subtrees. Establish setgid directory and default ACL
    policy for the writer paths. Change shared files from 99:100 to their
    actual service owner and media group once per inode. Apply only necessary
@@ -222,16 +373,21 @@ when an application drops supplementary groups or rewrites its file modes.
    Unraid after new production writes requires data reconciliation as well
    as restoration of its effective access.
 
-## FireCuda offline promotion
+## FireCuda residual verification
 
-Initial comparison found 57.1 GiB, 26 hardlink groups, 69 overlapping paths,
-and 48 metadata differences. The latest allocation sample showed 63.7 GiB
-referenced on `firecuda/data`, so remeasure after quiescence. Matrix had
-about 7.28 TiB of headroom at the later sample. Both production datasets
-reported `acltype=posix` and `xattr=sa`. Verify both before copying. A
-scratch destination with ACLs disabled rejected `rsync -A`. With POSIX ACLs
-enabled, the copy preserved the full hardlink class, bytes, numeric IDs,
-mode, ACL, xattr and symlink across two scratch datasets.
+After Mover completed on 17 December, FireCuda showed 17.58 GB of dataset
+usage. The `firecuda/data` dataset referenced 4.47 MB, down from 604.8 GiB
+before the move. `matrix/data` referenced 29.45 TiB with 6.74 TiB
+available. All sampled torrent, usenet and media roots on Matrix shared
+one filesystem. Six torrent-to-library pairs in movies, TV and music
+matched device and inode, with link counts of two or four. This is a
+representative sample. It leaves full namespace, collision and link-class
+verification for the final freeze.
+
+Both production datasets report `acltype=posix` and `xattr=sa`. The
+accepted scratch copy with POSIX ACLs preserved full hardlink classes,
+bytes, numeric IDs, modes, ACLs, xattrs and symlinks. Recheck properties
+and exact mount identities before copying any residual paths.
 
 1. Stop write-producing services, mover and schedules. Recheck mount identities
    and repeat the collision and complete-link-class inventory from the real
@@ -239,9 +395,11 @@ mode, ACL, xattr and symlink across two scratch datasets.
    bytes, type, ownership, ACL or xattr conflicts, and account for links
    outside the intended scope. Keep OpenCloud outside this operation.
 2. Stop serving the merged Unraid user shares before making the staging copy
-   visible. Stage approved groups on `matrix/data` in one pass using
+   visible. If the final manifests identify residual paths requiring
+   promotion, stage approved groups on `matrix/data` in one pass using
    `rsync -aHAX --numeric-ids` without deletion. Verify content, allocated
    capacity, types, numeric metadata and complete hardlink equivalence.
+   Skip the copy when the reviewed manifests show no remaining data to promote.
 3. For a class with an identical matrix file, select one canonical existing
    inode and add the missing names as links to it. If identical names already
    refer to several separate matrix inodes, resolve the desired topology
@@ -257,37 +415,61 @@ mode, ACL, xattr and symlink across two scratch datasets.
 
 | Scope | Current evidence and required cutover backup |
 | --- | --- |
-| `matrix/data` and `firecuda/data` | No complete independent copy was verified. The full unverified inventory is about 28.9 TiB on Matrix plus up to 63.7 GiB on FireCuda before deduplication. Determine any verified replicas and subtract covered data. If the remaining gap cannot fit on available independent storage, obtain explicit acceptance for the quantified loss exposure. Same-pool snapshots protect against operating mistakes only. |
+| `matrix/data` and `firecuda/data` | Independent media coverage is incomplete and comprehensive backup is deferred. Verify the FireCuda residual and Matrix hardlink topology before switching the consumers. |
 | `matrix/opencloud`, `firecuda/opencloud` | Roughly 5.2 GiB and 1.4 MiB referenced respectively. Verify which instance consumes each, and capture both with their paired app metadata in an independent, verified archive. Never merge them as share layers. |
 | FireCuda application datasets and Docker volumes | Stop writers and capture complete appdata using numeric IDs, modes, ACLs, xattrs and symlinks. Include qBittorrent resume data, RomM's anonymous data and nested mounts, and the name-to-volume mapping and Alloy state. Verify sample restores off the source pool. |
-| `skynet/skynetz1` personal files, backups and migration material | About 3.13 TiB referenced. Existing pve1 and SeedPool archives are on this pool and do not back up the pool itself. Verify independent personal-file coverage and recovery access before handoff. Retain every existing migration archive. |
+| `skynet/skynetz1` and existing archives | Keep the data and its metadata intact. Permit only pool ownership transfer and restoring existing access. Exclude the dataset from file-level inventory, backup seeding, ownership changes, relabelling and cleanup. Comprehensive independent personal-data coverage is deferred. |
 | PostgreSQL | The local timer is enabled on all three nodes. No remote repository is configured, so upload and restore-validation timers are absent as designed. The leader-gated pg95 run produced seed `20261209T211351Z` on Blacktop. The encrypted archive was reread and all 42 dump checksums verified. A PostgreSQL 18 container with no network restored the Vaultwarden dump using `pg_restore --exit-on-error` and verified a representative table; the container and its storage were removed. Keep recurring Restic uploads, isolated validation and the final quiesced backup as separate gates. |
 | VM104 and VM100 recovery | Both VM configurations and the Unraid boot USB configuration have encrypted copies on Blacktop. The USB seed was decrypted and all 536 regular members were checked, including disk and array metadata. Retain the private recovery receipt, repeat configuration capture at cutover, and verify independent trusted access, mgt appdata, native service configuration and certificate state. Test recovery while bypassing hosted DNS, inventory, authentication and reverse proxy. |
 | mgt data and volumes | Pair application-consistent HA database backups with local appdata, Vaultwarden attachments, Forgejo repos, Infisical key/config inputs, NetBox PostgreSQL and Seerr's anonymous `/config`. Preserve coherent monitoring data and both Alloy instances' configuration and relevant state. Verify sample restores on independent storage. |
 
-The latest inventory found zero ZFS snapshots. Before cutover measure
-headroom, record topology and pool GUIDs, and create a named snapshot on each
-affected writable dataset after quiescence. Retain these and the independent
-backups through acceptance. Seed independent backups earlier where safe so
-only the final verified delta runs during the outage.
+### Independent application recovery capacity
 
-Reserve a provisional **4–8 hour** combined outage after independently
-seeding backups, resolving collisions and validating deployable declarations.
-Plan foundational services first to reduce the DNS and authentication
-interruption. At 50–100 MiB/s, the 63.7 GiB FireCuda copy alone takes
-roughly 11–22 minutes before checksum verification, permission work, and
-application startup. This estimate excludes initial independent seeding,
-bulk-media backup and any unresolved metadata conflicts. Schedule against
-measured final delta, appdata transfer, DNS handoff and restore times.
+The observed application and OpenCloud planning baseline is about 38.1 GiB
+before separately enumerated native configuration, actual named and
+anonymous volumes, growth and repository overhead. Exclude reproducible
+images, the Docker image store and explicitly reviewed runtime caches.
+The existing PostgreSQL complete dump set measured 332 MB. Allow about
+11.3 GB across 34 slots before deduplication, overhead and growth.
 
-Require fresh independent database, application state, personal data and
-host recovery receipts. Only a quantified bulk-media gap can proceed with
-explicit acceptance. Verify the independent PostgreSQL repository identity,
-encrypted access, retention and capacity. Follow the
-[managed PostgreSQL backup procedure](postgresql-logical-backups.md) for
-the remote setup, manual upload and isolated restore-validation operation.
-Proceed only with a recent successful upload and independent sampled
-restore, then refresh the backup with writers quiesced. Keep the original
+Assess Fedora's unused VG extents for an initial 100 GiB Rocky primary
+repository and a separate roughly 48 GiB full-restore workspace. These are
+planning figures, subject to the measured seed, retained change rate,
+filesystem space and required headroom for Fedora's own capture snapshots.
+Reserve at least 20 GiB for PostgreSQL if its independent repository shares
+the same host, with distinct storage accounting and credentials. Assess
+Blacktop for the protected Rocky copy independently of its current Fedora
+primary repository and normal operating reserve. Measure growth before
+setting retention capacity. Keep the existing 14 daily, 8 weekly and 12
+monthly retention and 36-hour freshness target. Review both reservations
+before creating storage. [Restic commissioning and endpoint handover](application-state-backups.md)
+
+Require remote PostgreSQL upload and isolated restore validation, and
+independent restores of representative application and native state.
+Refresh those recovery points after freezing application writers. Keep
+all existing archives. Take named cutover snapshots of reviewed
+affected application datasets and `matrix/data` for reviewed media
+permission changes. Record pool GUIDs and topology for all
+pools and use only dataset-level metadata for the protected personal
+storage.
+
+Retain a provisional **4–8 hour** combined outage after independently
+seeding backups and validating deployable declarations. The 4.47 MB measured
+in `firecuda/data` takes under one second of payload transfer at 50–100 MiB/s.
+Allow for inventory, metadata checks and any residual promotion. The remaining
+window covers final backup verification, controller handover, inode-aware
+permissions, DNS and appdata restoration, application acceptance and rollback
+reserve. It excludes initial independent seeding and bulk-media backup.
+Schedule against measured final deltas and restore times.
+
+Require fresh independent database, application state and host recovery
+receipts. Comprehensive Matrix media and skynetz1 personal-data backups
+are deferred under the operator's accepted scope. Verify PostgreSQL
+repository identity, encrypted access, retention and capacity. Follow
+the [managed PostgreSQL backup procedure](postgresql-logical-backups.md)
+for remote upload and isolated restore validation. Verify a recent
+successful independent restore, then refresh the backup with writers
+quiesced. Keep the original
 Proxmox kernel pin, 840 EVO and both VM configurations and disks, and the
 Unraid boot USB. No pool feature upgrade is part of this procedure.
 
@@ -310,23 +492,26 @@ rollback checkpoint.
    and absence of every Plex Swarm dependency before stopping mgt. Confirm final deployable catalogue placements, pinned
    images, service identities and validated renderings. Resolve the DNS
    synchronisation discrepancy by comparing authoritative zones, serials
-   and current VIP owners. The current read-only sample found mgt owning
-   192.168.80.53 and both VIPs answering TCP and UDP from mgt and dns03.
-   dns03 held neither VIP at that check. Identify the current .54 owner,
-   confirm the expected independent DNS hosts and reconcile the secondary
-   Swarm definition (0/1 at observation) with the actual active resolver.
-   Confirm which retained resolver can serve the LAN during handover. Verify independent SSH with pinned keys, static
-   addresses, private offline inventory and encrypted bootstrap inputs
-   without relying on Infisical, NetBox or Traefik.
+   and current VIP owners. On 16 December, mgt owned 192.168.80.53 and
+   Fedora owned 192.168.80.54. Rocky received TCP and UDP answers from
+   both and from dns03. Verify live ownership and fallback again.
+   Patroni identified pg95 as primary and both other nodes as replicas.
+   Prove Rocky HAProxy routing, TLS and an authenticated application path
+   before admitting dependent workloads. Verify independent SSH with pinned
+   keys, static addresses, private offline inventory and encrypted bootstrap
+   inputs without relying on Infisical, NetBox or Traefik.
    Reserve and verify an independent encrypted backup destination for the
-   application state, personal data and the approved portion of the bulk
-   library. Verify restores before relying on those receipts. Account for
-   any gap explicitly before setting the outage time.
+   scoped application, database and host state. Verify restores before
+   relying on those receipts. Keep Matrix media and protected skynetz1
+   out of the independent backup scope for this outage.
 2. **Freeze and take final backups.** Drain Forgejo and infrastructure
-   jobs. Quiesce the download integrations, record the running and stopped
-   torrent selections on Unraid, and stop every qBittorrent torrent, including
-   seeds. Verify that all torrents are stopped and that upload and download
-   transfers have ceased before stopping qBittorrent. Stop the remaining mgt
+   jobs. Confirm Arrs, Qui and OpenCloud are still stopped. Quiesce the
+   remaining download integrations and preserve the pre-freeze running and
+   stopped torrent selection receipt. If the earlier selection was not
+   recorded, keep all torrents stopped and agree the intended resume list
+   before activating transfers. Confirm every qBittorrent torrent, including
+   seeds, remains stopped and both transfer directions have ceased.
+   Stop the qBittorrent task only at this checkpoint. Stop the remaining mgt
    and Unraid writers, mover, schedules and clients with write access.
    Record runtime state and confirm no remaining app, SMB or
    NFS writer has the affected datasets open. Start the existing
@@ -341,16 +526,18 @@ rollback checkpoint.
    database plus its separate attachments and configuration. Resolve RomM's
    anonymous `/romm` volume and all nested mounts from the actual container.
    Record Alloy's volume and component checkpoint paths. Include OpenCloud's
-   two datasets and paired metadata, personal files and the Unraid boot USB
+   two datasets and paired metadata, and the Unraid boot USB
    configuration. Freeze and back up mgt database and appdata pairs and
    record checkpoints for monitoring stores. Verify the fresh copies and
    representative restores outside the source. Keep writers quiesced after
    this checkpoint.
 3. **Snapshot and inventory.** Use `zfs list -o name,mountpoint,used,available`
    and `zpool status -gLP` to compare the mounted datasets and vdevs with the
-   receipt. Create a named pre-cutover snapshot of every reviewed writable
-   dataset. Record the snapshot GUIDs and the final FireCuda source and
-   Matrix destination inventories. Include all links, types, hashes at
+   receipt. Create named pre-cutover snapshots of the reviewed application
+   datasets and `matrix/data` if Matrix permission changes are planned.
+   Verify the scoped Matrix numeric metadata manifest alongside its
+   snapshot. Leave skynetz1 unchanged. Record the snapshot GUIDs and the
+   final FireCuda source and Matrix destination inventories. Include all links, types, hashes at
    collisions, numeric IDs, modes, ACLs and xattrs. Inventory again if the
    freeze fails. Resolve content or topology conflicts before promotion.
 4. **Handoff.** Verify that independent DNS and trusted management work
