@@ -147,8 +147,12 @@ the workstation. Keep both hosts on the same calendar timezone.
 | Blacktop | `app_state_backup_schedules.mirror` | `*-*-* 06:15:00 Australia/Melbourne` |
 
 The 06:15 timer wakes Blacktop ahead of Fedora's 06:30 upload. It has no
-jitter. The backup unit gives logind up to one minute to finish resuming
-before acquiring the sleep inhibitor. A failed resume gate records a failed
+jitter. The destination acquires its bounded sleep inhibitor as soon as
+logind is available, before waiting for resume readiness. The resume gate
+then gives logind up to one minute to complete the preceding suspend.
+Waiting outside the inhibitor allowed Blacktop to return to sleep three
+seconds after its RTC wake on 18 December. Repository operations remain
+behind the resume gate. A failed gate records a failed
 attempt for the destination operation and retains its previous successful
 recovery evidence. The mirror waits for a verified primary point from the
 current local day. Fedora retries the pinned SFTP

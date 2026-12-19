@@ -409,7 +409,7 @@ def wait_for_resume():
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError("Logind did not finish resuming before the sleep inhibitor deadline")
+            raise RuntimeError("Logind did not finish resuming before the resume gate deadline")
         state = execute(
             "/usr/bin/busctl",
             "--system",

@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -121,7 +122,7 @@ def test_publish_waits_for_repository_before_staging(workflow, monkeypatch, read
 
 
 @pytest.mark.parametrize("resumes", [True, False])
-def test_wake_job_waits_for_logind_before_acquiring_inhibitor(workflow, monkeypatch, resumes):
+def test_wake_job_waits_for_logind_before_repository_work(workflow, monkeypatch, resumes):
     clock = 0
     probes = []
 
@@ -709,3 +710,43 @@ def test_rocky_restored_snapshot_requires_selected_paths_and_verified_exports(tm
     export.write_bytes(b"different dump")
     with pytest.raises(RuntimeError, match="checksum differs"):
         adapter.validate_restore(tmp_path, full=True)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("resume_status,isolate", [(0, False), (7, True)])
+def test_wake_unit_holds_sleep_inhibitor_across_resume_gate_and_work(tmp_path, resume_status, isolate):
+    templates = BACKUP.parents[1] / "templates"
+    environment = Environment(loader=FileSystemLoader(templates), trim_blocks=True, lstrip_blocks=True, undefined=StrictUndefined)
+    unit = environment.get_template("app-state-backup.service.j2").render(
+        ansible_managed="test",
+        app_state_backup_operation="mirror",
+        app_state_backup_mirror_wait_seconds=900,
+        app_state_backup_wake_system=True,
+        app_state_backup_stream="rocky-apps",
+        app_state_backup_isolate_stream=isolate,
+    )
+    assert "ExecStartPre=" not in unit
+    assert "After=systemd-logind.service" in unit
+    assert "After=network-online.target" not in unit
+    arguments = shlex.split(next(line.removeprefix("ExecStart=:") for line in unit.splitlines() if line.startswith("ExecStart=:")))
+    assert arguments[0] == "/usr/bin/systemd-inhibit"
+    assert "--what=idle:sleep:handle-lid-switch" in arguments
+    assert "--mode=block" in arguments
+
+    inhibitor = tmp_path / "inhibit"
+    inhibitor.write_text('#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\nHOLD=active "$@"\n')
+    app = tmp_path / "backup"
+    app.write_text(f'#!/bin/sh\n[ "$HOLD" = active ] || exit 90\nprintf "%s\n" "$*"\n[ "$1" != wait-for-resume ] || exit {resume_status}\n')
+    sleep = tmp_path / "sleep"
+    sleep.write_text('#!/bin/sh\n[ "$HOLD" = active ] || exit 91\nprintf "scrape window\n"\n')
+    for item in (inhibitor, app, sleep):
+        item.chmod(0o700)
+    arguments[0] = str(inhibitor)
+    arguments[arguments.index("-c") + 1] = arguments[arguments.index("-c") + 1].replace("/usr/local/sbin/app-state-backup", str(app))
+    result = subprocess.run(arguments, capture_output=True, text=True, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    stream = " --stream rocky-apps" if isolate else ""
+    expected = [f"wait-for-resume mirror{stream}"]
+    if resume_status == 0:
+        expected.append(f"mirror{stream}")
+    assert result.returncode == resume_status
+    assert result.stdout.splitlines() == [*expected, "scrape window"]
