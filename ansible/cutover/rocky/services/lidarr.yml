@@ -9,7 +9,7 @@ lidarr:
   runtime: podman
   tags: [arrs, pgsql, lidarr]
   name: lidarr
-  image: ghcr.io/hotio/lidarr:release-3.1.6.5079@sha256:6f70e4ca6b5c273e5d8884aae2288ff47bb2e20df67ab22db59f237f03aee3bf
+  image: ghcr.io/hotio/lidarr:release-3.1.6.5079@sha256:5f12fef932262338f92ee5fe0bf403b33a43af2bee3f13edd40bf6f2acce4afb
   ################################
   # ENVIRONMENT/SECRETS
   ################################

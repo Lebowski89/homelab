@@ -7,7 +7,7 @@ imagemaid:
     - plex
     - imagemaid
   name: imagemaid
-  image: docker.io/kometateam/imagemaid:v1.2.2@sha256:2a425468a2527860141edb5e1d1ac7c97ccc509bd7f3287212d95dbb18428ac3
+  image: docker.io/kometateam/imagemaid:v1.3.0@sha256:82d5928bbc6c3e6b0c7e3ba2aa69b930f09b7c91ed4c89ff6d073ed2a1c49077
   environment:
     TZ: '{{ timezone }}'
     PUID: '{{ hostvars[services_plex_host].container_host_puid }}'

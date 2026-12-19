@@ -9,7 +9,7 @@ stash:
   runtime: podman
   tags: [media, pgsql, stash]
   name: stash
-  image: ghcr.io/hotio/stash:release-v0.31.1@sha256:ea8cc23cdd9384c9de8015607343a0cf16c21aa502a57c4310f6b2754c041c5f
+  image: ghcr.io/hotio/stash:release-v0.32.1@sha256:da3f290fa7b7cca899bcb0b0ec17b34302297bd81f2788572be20ffe4a6f0dc0
   ################################
   # ENVIRONMENT/SECRETS
   ################################
