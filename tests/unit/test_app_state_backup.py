@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -121,7 +122,7 @@ def test_publish_waits_for_repository_before_staging(workflow, monkeypatch, read
 
 
 @pytest.mark.parametrize("resumes", [True, False])
-def test_wake_job_waits_for_logind_before_acquiring_inhibitor(workflow, monkeypatch, resumes):
+def test_wake_job_waits_for_logind_before_repository_work(workflow, monkeypatch, resumes):
     clock = 0
     probes = []
 
@@ -140,6 +141,7 @@ def test_wake_job_waits_for_logind_before_acquiring_inhibitor(workflow, monkeypa
     monkeypatch.setattr(workflow.time, "sleep", sleep)
     monkeypatch.setattr(workflow, "execute", read_logind)
     if resumes:
+        monkeypatch.setattr(workflow, "restic", lambda *args, **kwargs: b"{}")
         workflow.resume_gate("mirror")
         assert probes == [0, 1]
         assert list(workflow.STATE.iterdir()) == []
@@ -192,6 +194,70 @@ def test_failed_resume_records_attempt_without_changing_recovery_evidence(workfl
     labels = f'stream="sample",operation="{operation}"'
     metric_path = tmp_path / f"app_state_backup_sample_{operation}.prom"
     assert set(metric_path.read_text().splitlines()) == {f"app_state_backup_{key}{{{labels}}} {value}" for key, value in expected.items()}
+
+
+@pytest.mark.parametrize("outcome", ["delayed", "unreachable", "timeout", "invalid-repository"])
+def test_wake_gate_requires_pinned_secondary_readiness(workflow, monkeypatch, outcome):
+    (workflow.CONFIG / "config.json").write_text(json.dumps({"metrics_dir": str(workflow.STATE), "stream": "sample"}))
+    clock = 0
+    probes = []
+    previous = dict.fromkeys(workflow.METRICS, 0) | {"last_success": 7, "last_run_success": 1, "recovery_point": 5}
+    state = workflow.STATE / "mirror.json"
+    state.write_text(json.dumps(previous))
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def execute(*args, timeout):
+        if args[0] == "/usr/bin/busctl":
+            return b"b false\n"
+        assert args[0] == "/usr/bin/restic"
+        assert args[args.index("--repository-file") + 1] == str(workflow.CONFIG / "secondary")
+        assert "-oStrictHostKeyChecking=yes" in args[args.index("-o") + 1]
+        assert f"-oUserKnownHostsFile={workflow.CONFIG}/known_hosts" in args[args.index("-o") + 1]
+        assert args[-2:] == ("cat", "config") and 0 < timeout <= 4
+        probes.append(clock)
+        if outcome == "delayed" and len(probes) == 2:
+            return b"{}"
+        if outcome == "timeout":
+            sleep(timeout)
+            raise subprocess.TimeoutExpired("restic", timeout)
+        raise workflow.CommandFailure("restic", 10 if outcome == "invalid-repository" else 1)
+
+    monkeypatch.setattr(workflow.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(workflow.time, "time", lambda: 100 + clock)
+    monkeypatch.setattr(workflow.time, "sleep", sleep)
+    monkeypatch.setattr(workflow, "execute", execute)
+    monkeypatch.setattr(workflow, "SECONDARY_READY_WAIT_SECONDS", 4)
+    monkeypatch.setattr(workflow, "PRIMARY_RETRY_SECONDS", 2)
+
+    if outcome == "delayed":
+        workflow.resume_gate("mirror")
+        assert probes == [0, 2]
+        assert json.loads(state.read_text()) == previous
+    else:
+        match = "status 10" if outcome == "invalid-repository" else "not ready before the destination deadline"
+        with pytest.raises(RuntimeError, match=match):
+            workflow.resume_gate("mirror")
+        assert clock == (0 if outcome == "invalid-repository" else 4)
+        assert len(probes) == (2 if outcome == "unreachable" else 1)
+        assert json.loads(state.read_text()) == previous | {"last_run_success": 0, "last_attempt": 100}
+
+
+def test_unit_start_failure_preserves_recovery_evidence(workflow, monkeypatch):
+    (workflow.CONFIG / "config.json").write_text(json.dumps({"metrics_dir": str(workflow.STATE), "stream": "sample"}))
+    state = workflow.STATE / "mirror.json"
+    previous = dict.fromkeys(workflow.METRICS, 0) | {"last_success": 10, "last_run_success": 1, "recovery_point": 8}
+    state.write_text(json.dumps(previous))
+    monkeypatch.setenv("SERVICE_RESULT", "exit-code")
+    monkeypatch.setattr(workflow.time, "time", lambda: 20)
+    workflow.record_unit_failure("mirror")
+    expected = previous | {"last_run_success": 0, "last_attempt": 20}
+    assert json.loads(state.read_text()) == expected
+    monkeypatch.setattr(workflow.time, "time", lambda: 30)
+    workflow.record_unit_failure("mirror")
+    assert json.loads(state.read_text()) == expected
 
 
 @pytest.mark.parametrize("crosses_midnight", [False, True])
@@ -759,3 +825,50 @@ def test_rocky_restored_snapshot_requires_selected_paths_and_verified_exports(tm
     export.write_bytes(b"different dump")
     with pytest.raises(RuntimeError, match="checksum differs"):
         adapter.validate_restore(tmp_path, full=True)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("resume_status,isolate", [(0, False), (7, True)])
+def test_wake_unit_holds_sleep_inhibitor_across_resume_gate_and_work(tmp_path, resume_status, isolate):
+    templates = BACKUP.parents[1] / "templates"
+    environment = Environment(loader=FileSystemLoader(templates), trim_blocks=True, lstrip_blocks=True, undefined=StrictUndefined)
+    unit = environment.get_template("app-state-backup.service.j2").render(
+        ansible_managed="test",
+        app_state_backup_operation="mirror",
+        app_state_backup_mirror_wait_seconds=900,
+        app_state_backup_wake_system=True,
+        app_state_backup_stream="rocky-apps",
+        app_state_backup_isolate_stream=isolate,
+    )
+    assert "ExecStartPre=" not in unit
+    assert "After=systemd-logind.service" in unit
+    assert "After=network-online.target" not in unit
+    assert "ExecStopPost=/usr/local/sbin/app-state-backup record-unit-failure mirror" in unit
+    arguments = shlex.split(next(line.removeprefix("ExecStart=:") for line in unit.splitlines() if line.startswith("ExecStart=:")))
+    assert arguments[0] == "/usr/bin/systemd-inhibit"
+    assert "--what=idle:sleep:handle-lid-switch" in arguments
+    assert "--mode=block" in arguments
+
+    inhibitor = tmp_path / "inhibit"
+    inhibitor.write_text(
+        '#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\ntouch "$HOLD_FILE"\ntrap \'rm -- "$HOLD_FILE"\' EXIT\nHOLD=active "$@"\n'
+    )
+    app = tmp_path / "backup"
+    app.write_text(f'#!/bin/sh\n[ "$HOLD" = active ] || exit 90\nprintf "%s\n" "$*"\n[ "$1" != wait-for-resume ] || exit {resume_status}\n')
+    sleep = tmp_path / "sleep"
+    sleep.write_text('#!/bin/sh\n[ "$HOLD" = active ] || exit 91\nprintf "scrape window\n"\n')
+    for item in (inhibitor, app, sleep):
+        item.chmod(0o700)
+    arguments[0] = str(inhibitor)
+    arguments[arguments.index("-c") + 1] = arguments[arguments.index("-c") + 1].replace("/usr/local/sbin/app-state-backup", str(app))
+    held = tmp_path / "held"
+    result = subprocess.run(
+        arguments, capture_output=True, text=True, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "HOLD_FILE": str(held)}
+    )
+    stream = " --stream rocky-apps" if isolate else ""
+    expected = [f"wait-for-resume mirror{stream}"]
+    if resume_status == 0:
+        expected.append(f"mirror{stream}")
+    assert result.returncode == resume_status
+    assert result.stdout.splitlines() == [*expected, "scrape window"]
+    assert not held.exists()
