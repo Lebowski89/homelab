@@ -341,6 +341,10 @@ all:
       vars:
         podman_services_execution_state_dir: /var/lib/podman-services
         podman_services_rootless_home_root: /var/lib
+        podman_services_host_zfs_paths:
+          - dataset: fixture
+            mountpoint: /mnt/user
+            path: /mnt/user/appdata
         podman_services_system_quadlet_dir: /etc/containers/systemd
         podman_services_service_cfg:
           enabled: true

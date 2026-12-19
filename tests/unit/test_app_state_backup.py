@@ -640,16 +640,29 @@ def test_isolated_backup_stream_cannot_reuse_fedora_state_or_credentials(workflo
     assert json.loads((legacy_state / "mirror.json").read_text())["recovery_point"] == 123
 
 
-def test_rocky_capture_fails_before_snapshot_when_mount_is_missing_or_different(tmp_path, monkeypatch):
+def test_rocky_capture_fails_before_snapshot_when_pool_root_is_missing_or_different(tmp_path, monkeypatch):
     adapter = load_backup_script(BACKUP.with_name("rocky-zfs-capture.py"))
-    config = {"datasets": [{"name": "apps", "dataset": "firecuda/appdata", "mountpoint": "/mnt/firecuda/appdata", "paths": ["example"]}]}
+    config = {"datasets": [{"name": "apps", "dataset": "firecuda", "mountpoint": "/mnt/firecuda", "paths": ["appdata/example"]}]}
+    expected = {"source": "firecuda", "fstype": "zfs", "target": "/mnt/firecuda"}
+    entries = adapter.dataset_entries(config["datasets"])
+    assert entries == config["datasets"]
+    assert [target.relative_to(tmp_path).as_posix() for _, target in adapter.selection(tmp_path, entries[0])] == [
+        "zfs/apps/appdata/example"
+    ]
+    for invalid in (".", "appdata/../example", ".zfs/snapshot/other"):
+        with pytest.raises(ValueError):
+            adapter.dataset_entries([{**config["datasets"][0], "paths": [invalid]}])
+
     monkeypatch.setattr(adapter, "exact_directory", lambda _path: None)
     calls = []
     monkeypatch.setattr(adapter, "command", lambda *args, **_kw: calls.append(args))
-    for mount in (None, {"source": "different/appdata", "fstype": "zfs"}, {"source": "firecuda/appdata", "fstype": "xfs"}):
+    for mount in (None, {**expected, "source": "different"}, {**expected, "fstype": "xfs"}):
         monkeypatch.setattr(adapter, "mounted", lambda _path, current=mount: current)
         with pytest.raises(RuntimeError, match="exact configured ZFS dataset"):
             adapter.prepare(tmp_path, config, tmp_path / "record.json")
+    monkeypatch.setattr(adapter, "mounted", lambda _path, *, exact=True: expected if exact else {**expected, "target": str(_path)})
+    with pytest.raises(RuntimeError, match="crosses a dataset boundary"):
+        adapter.prepare(tmp_path, config, tmp_path / "record.json")
     assert calls == []
     assert not (tmp_path / "record.json").exists()
 

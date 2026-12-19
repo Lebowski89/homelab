@@ -311,14 +311,16 @@ app_state_backup_profile: rocky-zfs
 app_state_backup_schedule_enabled: false
 app_state_backup_zfs_datasets:
   - name: apps
-    dataset: firecuda/appdata
-    mountpoint: /mnt/firecuda/appdata
-    paths: [example]
+    dataset: firecuda
+    mountpoint: /mnt/firecuda
+    paths: [appdata/example]
 ```
 
 Selections are canonical directories relative to the exact mountpoint.
-Use `.` only when the entire dataset is intentionally in the backup scope.
-Select child datasets separately. Declare only reviewed application-state
+A pool-root dataset requires explicit subdirectory selections. A child
+dataset may use `.` when its entire filesystem is in scope. Define
+separate selections for nested datasets so a mount cannot be mistaken
+for a directory in its parent. Declare only reviewed application-state
 paths. For the combined migration exclude Matrix media, skynetz1, container images and reviewed runtime caches.
 
 The source verifies the mounted filesystem and snapshots only the declared
@@ -358,7 +360,7 @@ is enabled. Keep the 36-hour recovery threshold and 14 daily, 8 weekly,
 12 monthly retention through commissioning.
 
 
-### Proposed Rocky destinations
+### Rocky recovery destinations
 
 Use a dedicated filesystem on Fedora for the Rocky primary repository,
 with a scoped SFTP account and a capture identity that can write only
@@ -369,23 +371,20 @@ both paths distinct from the Fedora stream. Keep the Rocky private
 inventory explicit and timers disabled until both repositories and an
 isolated restore pass acceptance.
 
-The planning envelope is 100 GiB for the primary filesystem and about
-48 GiB for independent restore workspace, based on the initial 38.1 GiB
-application-state estimate before all named and anonymous volumes and
-native-service state are measured. Reserve additional repository space
-for sustained growth and pruning headroom. Size the protected repository
-for the same retention after measuring the seed and changes. On 18
-December Fedora had 43.4 GiB free in its 64 GiB root LV. The 474.4 GiB
-PV partition minus the one visible 64 GiB LV gives a planning estimate
-of 410.4 GiB unallocated. Confirm actual free extents with authorised
-read-only `vgs` before allocating space and reserve space for the existing
-Fedora LVM capture snapshot. Blacktop had 100.8 GiB available on the
-existing repository filesystem. A provisional 64 GiB Rocky ceiling
-would leave roughly 36.8 GiB for the existing Fedora repository's growth
-and filesystem reserve. Verify the complete encrypted seed and retained
-growth fit before choosing this destination. If PostgreSQL receives
-storage on Fedora, assess its separate 20 GiB repository allowance and
-restore workspace before enabling timers.
+The dedicated Fedora filesystems reserve 100 GiB for the Rocky primary
+repository, 64 GiB for restores and 20 GiB for PostgreSQL. Verify their
+mounts before each operation. The allocations left 226.35 GiB free in the
+VG for Fedora's existing capture snapshots and reserve. Keep the workspace
+on its own logical volume. The 38.1 GiB application-state estimate still
+needs to account for all retained named and anonymous volumes, native
+state and growth.
+
+The protected Rocky repository uses a 64 GiB capacity budget on Blacktop.
+The first scoped copies occupied 9.4 GiB and left about 90.4 GiB free on
+Blacktop's filesystem. Measure growth and confirm the complete recovery
+scope before enabling Rocky retention. The PostgreSQL repository keeps its
+own credentials and storage accounting.
+
 
 Prove Blacktop availability for the Rocky mirror and restore jobs.
 Start with the existing RTC wake window and stagger the Rocky copy to

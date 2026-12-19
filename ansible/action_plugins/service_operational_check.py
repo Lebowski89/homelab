@@ -26,6 +26,7 @@ def load(relative, name):
     return module
 
 
+CONTAINER_HOST = load("filter_plugins/container_host.py", "maintenance_container_host")
 CATALOG = load("filter_plugins/service_catalog.py", "maintenance_catalog")
 DOCKER = load("roles/docker_services/filter_plugins/docker_services_deploy.py", "maintenance_docker_deploy")
 MGT = load("action_plugins/mgt_firewall_plan.py", "maintenance_mgt_plan")
@@ -381,7 +382,12 @@ class ActionModule(ActionBase):
             )
             return {"managed": False} if body is None else docker_contract(metadata, json.loads(body), check_ports)
         require(metadata.get("runtime") == "podman", "unsupported managed runtime")
-        normalized = PODMAN.podman_service_normalize(metadata, metadata["name"])
+        host = metadata["deploy"]["hosts"][0]
+        host_vars = self.variables.get("hostvars", {}).get(host, {})
+        defaults = host_vars.get("container_host_defaults") or CONTAINER_HOST.container_host_defaults(host_vars)
+        normalized = PODMAN.podman_service_normalize(
+            metadata, metadata["name"], defaults.get("appdata_root", ""), host_vars.get("podman_services_host_zfs_paths", [])
+        )
         unit = normalized["unit_name"]
         state_root = self.variables.get("podman_services_execution_state_dir", "/var/lib/podman-services")
         body = self.read(f"{state_root}/{unit}.yml", optional=True)

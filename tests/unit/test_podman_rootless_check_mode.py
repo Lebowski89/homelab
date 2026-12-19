@@ -1550,6 +1550,14 @@ esac
 @pytest.mark.parametrize("mode", ["rootless", "rootful"])
 def test_drift_rewrites_quadlets_with_host_zfs_startup_guards(tmp_path, mode):
     role = REPO_ROOT / "ansible/roles/podman_services"
+    init = yaml.safe_load((role / "tasks/sub_tasks/init.yml").read_text())
+    for name in (
+        "Init | Check the exact host datasets before preparing Podman state",
+        "Init | Check guarded application paths before filesystem preparation",
+    ):
+        guard = next(task for task in init if task["name"] == name)
+        assert "drift" in guard["tags"] and any("'drift'" in condition for condition in guard["when"])
+
     role_tasks = yaml.safe_load((role / "tasks/main.yml").read_text())[1]["block"]
     task_names = {
         "sub_tasks/init.yml": "Init | Validate host-owned ZFS startup requirements",

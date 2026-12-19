@@ -208,31 +208,44 @@ handoff. Preserve target names, service accounts, native service state and
 the existing endpoints. Confirm each digest against the freeze receipt
 before activation.
 
-Set Rocky's NetBox `container_host_data_root` to `/mnt/matrix/data` at
-cutover. The media Quadlets require that exact dataset. Keep downloads,
-cross-seeds and the library on that filesystem. Restore per-service
-private appdata under the existing `/opt/<service>` paths backed by
-FireCuda. Preserve the existing FireCuda appdata mount and use a verified
-bind or mount at `/opt` for the application view. Configure the private
-Rocky cutover inventory to require the exact dataset at that view and at
-each Podman store. Example values follow. Use the verified production
-mountpoints and configured graphroots from the cutover receipt. The
-host-path checks require the Podman role from [PR #776](https://github.com/Lebowski89/homelab/pull/776).
-Install that implementation and verify a missing-mount refusal before
-any Rocky production workload starts.
+At cutover, set Rocky's NetBox `container_host_data_root` to
+`/mnt/matrix/data` and `container_host_appdata_root` to
+`/mnt/firecuda/appdata`. Keep downloads, cross-seeds and the library on
+`matrix/data`. The December 19 inventory found `appdata` directly under
+the `firecuda` dataset mounted at `/mnt/firecuda`. Keep this layout and
+restore each application's private appdata there. The catalogue derives
+host-side paths from inventory, so container-side mount destinations stay
+the same. Review any remaining literal host paths before activation.
+
+After import, confirm `findmnt -rn -T /mnt/firecuda/appdata -o TARGET,SOURCE,FSTYPE`
+returns `/mnt/firecuda firecuda zfs`. Reconcile a different result before
+preparing any application directories. Configure the private Rocky
+cutover inventory with the verified backing mount for the application
+directory and both Podman stores.
 
 ```yaml
 podman_services_rootless_home_root: /mnt/firecuda/appdata/podman/users
 podman_services_host_zfs_paths:
-  - {dataset: firecuda/appdata, mountpoint: /opt, path: /opt}
-  - {dataset: firecuda/appdata, mountpoint: /mnt/firecuda/appdata, path: /mnt/firecuda/appdata/podman/rootful}
-  - {dataset: firecuda/appdata, mountpoint: /mnt/firecuda/appdata, path: /mnt/firecuda/appdata/podman/users}
+  - {dataset: firecuda, mountpoint: /mnt/firecuda, path: /mnt/firecuda/appdata}
+  - {dataset: firecuda, mountpoint: /mnt/firecuda, path: /mnt/firecuda/appdata/podman/rootful}
+  - {dataset: firecuda, mountpoint: /mnt/firecuda, path: /mnt/firecuda/appdata/podman/users}
 ```
 
-Set the rootful Podman graphroot to the reviewed FireCuda path. Preserve
-existing account homes where already provisioned by moving and binding
-their exact directories if necessary. Never relabel unrelated FireCuda
-or personal storage. The Podman role checks the declared paths before
+Use the base Quadlet guards and the pool-root support from
+[PR #777](https://github.com/Lebowski89/homelab/pull/777). Verify that
+the same inventory root is guarded during preparation and runtime.
+Check a missing or incorrect mount before starting any Rocky production
+workload. Check for symlinks or nested mounts at application bind and
+managed file paths before preparing them.
+
+Set the rootful Podman graphroot to the reviewed FireCuda path. After
+the exact dataset is mounted and the updated guard is present, check each
+store path with `skynet-require-zfs firecuda /mnt/firecuda PATH --prepare`
+before creating it. Prepare only the reviewed rootful graphroot and shared
+parent of the dedicated rootless homes. The startup guard requires those
+directories to exist on FireCuda. Preserve existing account homes where
+already provisioned by moving and binding their exact directories if
+necessary. Never relabel unrelated FireCuda or personal storage. The Podman role checks the declared paths before
 preparing files, accounts or container state, and the generated system
 and user units repeat the check before startup, including before Quadlet
 network and volume creation can open Podman storage. The Matrix and OpenCloud
@@ -250,8 +263,14 @@ retained volume state is recovered. Introduce no new worker placements.
 Bazarr, NZBHydra2 and RomM use the existing application preparation
 handlers in the selected rootless account. Test the first managed update
 against restored appdata before enabling their production integrations.
-For RomM restore the original anonymous `/romm` data into the private bind
-and preserve its nested mounts. Verify the retained
+For RomM retain the anonymous `/romm` metadata and preserve its nested
+mounts. When no container record identifies the original, use the private
+recovery receipt. Read-only inspection found nine matching detached
+volumes. They contain the same four empty mount directories with identical
+numeric metadata. Both independent repositories preserve all nine.
+Reconfirm the directory-only layout while the source is frozen. Use the
+verified layout for the private bind and restore appdata and nested mounts
+separately. Preserve the original volumes for rollback. Verify the retained
 `/mnt/matrix/data/games/romm/igir-romm.sh` against the managed
 `files/romm/igir-romm.sh` source. Deliver it separately through the
 storage owner if necessary, outside the rootless configuration scope.
@@ -269,7 +288,14 @@ restored application. Stop if paths overlap or if one dataset fails to
 account for the old view. Preserve both original datasets. Set the
 inactive declaration's `rocky_opencloud_dataset` and
 `rocky_opencloud_mountpoint` only after proving the selected dataset
-mapping. Keep OpenCloud disabled if the restore has not established it.
+mapping. Keep OpenCloud disabled until the restored application can open files.
+The isolated December 19 restore found files unique to each dataset and
+no overlapping file paths. It reproduced the combined view under the
+dedicated Fedora restore workspace. Use Matrix as the candidate backing
+dataset, with a reviewed one-time copy of the FireCuda-only entries
+after the final stopped-state comparison. Retain the original FireCuda
+dataset and record every promoted path for rollback. Check application
+identity and data access in isolation before finalising the placement.
 [OpenCloud 7.5.0 Dockerfile](https://github.com/opencloud-eu/opencloud/blob/v7.5.0/Dockerfile)
 
 ### mgt census and data handoff
@@ -426,7 +452,7 @@ and exact mount identities before copying any residual paths.
 | `matrix/opencloud`, `firecuda/opencloud` | Roughly 5.2 GiB and 1.4 MiB referenced respectively. Verify which instance consumes each, and capture both with their paired app metadata in an independent, verified archive. Never merge them as share layers. |
 | FireCuda application datasets and Docker volumes | Stop writers and capture complete appdata using numeric IDs, modes, ACLs, xattrs and symlinks. Include qBittorrent resume data, RomM's anonymous data and nested mounts, and the name-to-volume mapping and Alloy state. Verify sample restores off the source pool. |
 | `skynet/skynetz1` and existing archives | Keep the data and its metadata intact. Permit only pool ownership transfer and restoring existing access. Exclude the dataset from file-level inventory, backup seeding, ownership changes, relabelling and cleanup. Comprehensive independent personal-data coverage is deferred. |
-| PostgreSQL | The local timer is enabled on all three nodes. No remote repository is configured, so upload and restore-validation timers are absent as designed. The leader-gated pg95 run produced seed `20261209T211351Z` on Blacktop. The encrypted archive was reread and all 42 dump checksums verified. A PostgreSQL 18 container with no network restored the Vaultwarden dump using `pg_restore --exit-on-error` and verified a representative table; the container and its storage were removed. Keep recurring Restic uploads, isolated validation and the final quiesced backup as separate gates. |
+| PostgreSQL | Preserve the local timers. The managed remote uploader is commissioned against Fedora's separate repository, with scheduled validation and maintenance on pg95. The isolated managed validator restored all 42 databases from a fresh pg95 snapshot. An independently encrypted Blacktop copy and standalone Vaultwarden restore provide additional recovery evidence. Refresh and verify the final logical backup after freezing the source writers. |
 | VM104 and VM100 recovery | Both VM configurations and the Unraid boot USB configuration have encrypted copies on Blacktop. The USB seed was decrypted and all 536 regular members were checked, including disk and array metadata. Retain the private recovery receipt, repeat configuration capture at cutover, and verify independent trusted access, mgt appdata, native service configuration and certificate state. Test recovery while bypassing hosted DNS, inventory, authentication and reverse proxy. |
 | mgt data and volumes | Pair application-consistent HA database backups with local appdata, Vaultwarden attachments, Forgejo repos, Infisical key/config inputs, NetBox PostgreSQL and Seerr's anonymous `/config`. Preserve coherent monitoring data and both Alloy instances' configuration and relevant state. Verify sample restores on independent storage. |
 
@@ -439,17 +465,20 @@ images, the Docker image store and explicitly reviewed runtime caches.
 The existing PostgreSQL complete dump set measured 332 MB. Allow about
 11.3 GB across 34 slots before deduplication, overhead and growth.
 
-Assess Fedora's unused VG extents for an initial 100 GiB Rocky primary
-repository and a separate roughly 48 GiB full-restore workspace. These are
-planning figures, subject to the measured seed, retained change rate,
-filesystem space and required headroom for Fedora's own capture snapshots.
-Reserve at least 20 GiB for PostgreSQL if its independent repository shares
-the same host, with distinct storage accounting and credentials. Assess
-Blacktop for the protected Rocky copy independently of its current Fedora
-primary repository and normal operating reserve. Measure growth before
-setting retention capacity. Keep the existing 14 daily, 8 weekly and 12
-monthly retention and 36-hour freshness target. Review both reservations
-before creating storage. [Restic commissioning and endpoint handover](application-state-backups.md)
+Fedora has a 100 GiB Rocky primary filesystem at
+`/srv/restic-rocky-primary`, a separate 64 GiB restore filesystem at
+`/var/lib/app-state-backup/rocky-apps`, and a 20 GiB PostgreSQL filesystem
+at `/srv/restic-postgres`. Each is backed by its own XFS logical volume.
+The allocations left 226.35 GiB free in the VG for Fedora's capture
+snapshots and reserve. Verify exact mount identities before writing to
+the repositories or opening a restore workspace.
+
+Budget 64 GiB for the protected Rocky repository on Blacktop. Check its
+available filesystem space alongside the existing Fedora backup stream
+and normal operating reserve. Measure the complete source seeds and
+retained change rate before enabling retention. Keep the existing
+14 daily, 8 weekly and 12 monthly retention and 36-hour freshness target.
+[Restic commissioning and endpoint handover](application-state-backups.md)
 
 Require remote PostgreSQL upload and isolated restore validation, and
 independent restores of representative application and native state.
@@ -530,8 +559,9 @@ rollback checkpoint.
    files and symlinks. Include the stopped qBittorrent configuration,
    `BT_backup` fast-resume state, WireGuard state and volume contents,
    and a consistent Vaultwarden
-   database plus its separate attachments and configuration. Resolve RomM's
-   anonymous `/romm` volume and all nested mounts from the actual container.
+   database plus its separate attachments and configuration. Check RomM's
+   anonymous `/romm` layout against the verified volume receipt. Confirm all
+   separate nested mounts and refresh the recovery copies after the freeze.
    Record Alloy's volume and component checkpoint paths. Include OpenCloud's
    two datasets and paired metadata, and the Unraid boot USB
    configuration. Freeze and back up mgt database and appdata pairs and
@@ -596,8 +626,10 @@ rollback checkpoint.
    ZFS identities, health and mounted mode before continuing.
 5. **Verify the residual and establish permissions.** Use the offline promotion
    procedure above. Leave FireCuda originals outside active application
-   paths. Reconcile the OpenCloud datasets and application metadata
-   separately, with explicit mounts for both sources. Apply the
+   paths. Verify both OpenCloud sources against the fresh backup receipt.
+   Use Matrix as OpenCloud's backing dataset after copying the reviewed
+   FireCuda-only entries and verifying the combined view. Keep the
+   original FireCuda dataset and its metadata. Apply the
    inode-aware ownership and ACL plan one reviewed subtree at a time.
    Compare each batch to the numeric manifest. Confirm the actual
    application identities, ACL masks, labels and ability to access the

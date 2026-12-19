@@ -1958,3 +1958,35 @@ def test_ipv6_cannot_mutate_external_network_or_guess_nonbridge_ipam(options):
     cfg["named_networks"] = {"managed": {**options, "enable_ipv6": True}}
     with pytest.raises(AnsibleFilterError, match="managed bridge"):
         podman_services.podman_service_normalize(cfg, "managedsvc")
+
+
+@pytest.mark.parametrize("mode", ["rootful", "rootless"])
+def test_pool_root_guard_only_allows_managed_firecuda_appdata(mode):
+    cfg = rootless_bind_cfg()
+    if mode == "rootful":
+        cfg["deploy"]["execution"] = {"mode": "rootful"}
+    appdata = "/mnt/firecuda/appdata"
+    config = appdata + "/thelounge"
+    guard = {"dataset": "firecuda", "mountpoint": "/mnt/firecuda", "path": appdata}
+    cfg["deploy"]["execution"]["storage_mount"] = {"dataset": "matrix/data", "mountpoint": "/mnt/matrix/data"}
+    cfg["paths"] = [{"path": config}]
+    cfg["copies"] = [{"src": "fixture", "dest": config + "/copy"}]
+    cfg["templates"] = [{"src": "fixture", "dest": config + "/template"}]
+    cfg["volumes"]["config"]["source"] = config
+    cfg["volumes"]["media"] = {"type": "bind", "source": "/mnt/matrix/data", "target": "/data"}
+
+    normalized = podman_services.podman_service_normalize(cfg, "thelounge", appdata, [guard])
+    assert normalized["host_paths"] == cfg["paths"]
+    assert normalized["appdata_zfs_binds"] == [{**guard, "path": config}]
+    assert [item["path"] for item in normalized["appdata_zfs_preparation"]] == [config, config + "/copy", config + "/template"]
+    with pytest.raises(AnsibleFilterError, match="one exact host ZFS guard"):
+        podman_services.podman_service_normalize(cfg, "thelounge", appdata, [{**guard, "path": "/mnt/firecuda"}])
+
+    for destination in ("/mnt/firecuda/appdata-other/file", "/mnt/matrix/data/file", appdata + "/thelounge/../config"):
+        cfg["templates"][0]["dest"] = destination
+        with pytest.raises(AnsibleFilterError, match="outside managed|below the guarded|canonical absolute"):
+            podman_services.podman_service_normalize(cfg, "thelounge", appdata, [guard])
+    cfg["templates"][0]["dest"] = config + "/template"
+    cfg["volumes"]["config"]["source"] = "/mnt/firecuda/appdata-other/thelounge"
+    with pytest.raises(AnsibleFilterError, match="outside the declared ZFS mount"):
+        podman_services.podman_service_normalize(cfg, "thelounge", appdata, [guard])
