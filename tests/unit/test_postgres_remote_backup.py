@@ -499,6 +499,48 @@ def test_protected_config_state_and_secret_files_have_restrictive_permissions():
         assert "/.transition/" in module["dest"]
 
 
+@pytest.mark.parametrize("repository", ["local:replacement", ""])
+def test_remote_configuration_plan_template_renders_valid_json_with_native_filter(repository: str):
+    plan = json.loads(
+        render_jinja(
+            REMOTE_CONFIGURATION_PLAN_TEMPLATE_PATH,
+            postgres_backup_remote_repository=repository,
+            postgres_backup_remote_repository_file="/etc/restic/postgres-logical-backup/repository",
+            postgres_backup_remote_password_file="/etc/restic/postgres-logical-backup/password",
+            postgres_backup_remote_environment_file="/etc/restic/postgres-logical-backup/backend.env",
+            postgres_backup_remote_resolved_secret_files=[
+                {
+                    "path": "/etc/restic/postgres-logical-backup/backend-key",
+                    "value": "not-rendered",
+                }
+            ],
+            postgres_backup_remote_managed_secret_files_manifest="/etc/restic/postgres-logical-backup/.managed-secret-files",
+            postgres_backup_remote_configuration_removals=[
+                "/etc/restic/postgres-logical-backup/obsolete-key",
+            ],
+        )
+    )
+
+    if repository:
+        assert plan == {
+            "writes": [
+                {"source": "repository", "dest": "/etc/restic/postgres-logical-backup/repository"},
+                {"source": "password", "dest": "/etc/restic/postgres-logical-backup/password"},
+                {"source": "environment", "dest": "/etc/restic/postgres-logical-backup/backend.env"},
+                {"source": "backend-key", "dest": "/etc/restic/postgres-logical-backup/backend-key"},
+                {"source": "manifest", "dest": "/etc/restic/postgres-logical-backup/.managed-secret-files"},
+            ],
+            "removals": ["/etc/restic/postgres-logical-backup/obsolete-key"],
+        }
+    else:
+        assert plan == {
+            "writes": [
+                {"source": "manifest", "dest": "/etc/restic/postgres-logical-backup/.managed-secret-files"},
+            ],
+            "removals": ["/etc/restic/postgres-logical-backup/obsolete-key"],
+        }
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("locked", [False, True])
 def test_remote_configuration_transition_serializes_with_runner_lock(tmp_path: Path, locked: bool):

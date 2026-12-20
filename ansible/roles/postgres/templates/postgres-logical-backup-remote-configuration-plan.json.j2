@@ -1,16 +1,16 @@
 {
   "writes": [
 {% if postgres_backup_remote_repository | trim | length > 0 %}
-    {"source": "repository", "dest": {{ postgres_backup_remote_repository_file | to_json }}},
-    {"source": "password", "dest": {{ postgres_backup_remote_password_file | to_json }}},
-    {"source": "environment", "dest": {{ postgres_backup_remote_environment_file | to_json }}},
+    {"source": "repository", "dest": {{ postgres_backup_remote_repository_file | tojson }}},
+    {"source": "password", "dest": {{ postgres_backup_remote_password_file | tojson }}},
+    {"source": "environment", "dest": {{ postgres_backup_remote_environment_file | tojson }}},
 {% for postgres_backup_remote_secret_file in postgres_backup_remote_resolved_secret_files %}
-    {"source": {{ (postgres_backup_remote_secret_file.path | basename) | to_json }}, "dest": {{ postgres_backup_remote_secret_file.path | to_json }}},
+    {"source": {{ postgres_backup_remote_secret_file.path.split('/')[-1] | tojson }}, "dest": {{ postgres_backup_remote_secret_file.path | tojson }}},
 {% endfor %}
-    {"source": "manifest", "dest": {{ postgres_backup_remote_managed_secret_files_manifest | to_json }}}
+    {"source": "manifest", "dest": {{ postgres_backup_remote_managed_secret_files_manifest | tojson }}}
 {% else %}
-    {"source": "manifest", "dest": {{ postgres_backup_remote_managed_secret_files_manifest | to_json }}}
+    {"source": "manifest", "dest": {{ postgres_backup_remote_managed_secret_files_manifest | tojson }}}
 {% endif %}
   ],
-  "removals": {{ postgres_backup_remote_configuration_removals | to_json }}
+  "removals": {{ postgres_backup_remote_configuration_removals | tojson }}
 }
