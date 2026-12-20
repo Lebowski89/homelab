@@ -212,29 +212,6 @@
       The validation timer must be stopped and any active or queued validation
       service must finish before changing the workspace owner group.
 
-- name: Backup restore validation | Inspect previous workspace ownership
-  when:
-    - postgres_backup_restore_validation_manage
-    - inventory_hostname == postgres_backup_restore_validation_host
-    - postgres_backup_restore_validation_work_root_stat.stat.exists
-    - postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
-  ansible.builtin.find:
-    paths: "{{ postgres_backup_restore_validation_work_root }}"
-    patterns: 'run-*'
-    file_type: any
-    hidden: true
-    recurse: false
-  register: postgres_backup_restore_validation_previous_runs
-
-- name: Backup restore validation | Reject abandoned previous-identity workspaces
-  when:
-    - postgres_backup_restore_validation_previous_runs is not skipped
-  ansible.builtin.assert:
-    that:
-      - postgres_backup_restore_validation_previous_runs.skipped_paths | length == 0
-      - postgres_backup_restore_validation_previous_runs.matched == 0
-    fail_msg: Finish or recover the previous validation runs before changing the workspace owner group.
-
 - name: Backup restore validation | Create a private restore group
   when:
     - postgres_backup_restore_validation_manage
@@ -258,6 +235,57 @@
     create_home: false
     shell: /usr/sbin/nologin
     password_lock: true
+
+- name: Backup restore validation | Create missing work root for locked transition
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode
+    - not postgres_backup_restore_validation_work_root_stat.stat.exists
+  ansible.builtin.file:
+    path: "{{ postgres_backup_restore_validation_work_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0710"
+
+- name: Backup restore validation | Stage host-local runner for locked transition
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode
+    - >-
+      not postgres_backup_restore_validation_work_root_stat.stat.exists
+      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+  ansible.builtin.template:
+    src: postgres-logical-backup-restore-validate.sh.j2
+    dest: "{{ postgres_backup_restore_validation_script_path }}.transition"
+    owner: root
+    group: root
+    mode: "0755"
+    setype: _default
+
+- name: Backup restore validation | Transition workspace under runner lock
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode
+    - >-
+      not postgres_backup_restore_validation_work_root_stat.stat.exists
+      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/transition_restore_validation_workspace.py
+      {{ postgres_backup_restore_validation_work_root }}
+      {{ postgres_backup_restore_validation_work_root }}/validation.lock
+      postgres-restore
+      {{ postgres_backup_restore_validation_script_path }}.transition
+      {{ postgres_backup_restore_validation_script_path }}
+    executable: /usr/bin/python3
+  register: postgres_backup_restore_validation_transition
+  changed_when: >-
+    'POSTGRES_BACKUP_RESTORE_VALIDATION_TRANSITION=COMPLETE'
+    in (postgres_backup_restore_validation_transition.stdout_lines | default([]))
 
 - name: Backup restore validation | Create protected work root
   when:

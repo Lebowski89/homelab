@@ -782,36 +782,66 @@ def test_backend_environment_template_quotes_values_as_literal_assignments(tmp_p
 
 @pytest.mark.integration
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
-@pytest.mark.parametrize("maintenance_state", ["active", "queued", "inactive"])
+@pytest.mark.parametrize(
+    "maintenance_state",
+    ["active", "queued", "probe-load", "probe-activity", "probe-jobs", "timer-fail", "inactive"],
+)
 def test_repository_configuration_waits_for_maintenance_to_finish(tmp_path: Path, maintenance_state: str):
     tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
-    pause = task_named(tasks, "Remote logical backup | Establish requested maintenance pause before changing credentials")
+    pause_names = [
+        "Remote logical backup | Identify the existing maintenance timer",
+        "Remote logical backup | Stop and disable the existing maintenance timer",
+        "Remote logical backup | Read the maintenance timer and service activity",
+        "Remote logical backup | Read pending maintenance unit jobs",
+        "Remote logical backup | Require maintenance to be idle before changing credentials",
+    ]
+    pause_tasks = [task_named(tasks, name) for name in pause_names]
     write = task_named(tasks, "Remote logical backup | Write repository location")
-    assert tasks.index(pause) < tasks.index(write)
-    timer_stop = task_named(pause["block"], "Remote logical backup | Stop and disable the existing maintenance timer")
-    assert timer_stop.pop("ansible.builtin.systemd_service") == {
+    write_password = task_named(tasks, "Remote logical backup | Write repository password")
+    assert max(tasks.index(task) for task in pause_tasks) < min(tasks.index(write), tasks.index(write_password))
+    assert all(task.get("any_errors_fatal") is True for task in pause_tasks)
+    base_when = ["postgres_backup_remote_manage", "not postgres_backup_remote_maintenance_enabled"]
+    assert pause_tasks[0]["when"] == base_when
+    assert pause_tasks[1]["when"] == [
+        *base_when,
+        "postgres_backup_remote_maintenance_timer_status.stdout | trim != 'not-found'",
+    ]
+    assert all(task["when"] == [*base_when, "not ansible_check_mode"] for task in pause_tasks[2:])
+    assert all("block" not in task for task in tasks)
+    timer_stop = pause_tasks[1]
+    assert timer_stop["ansible.builtin.systemd_service"] == {
         "name": "{{ postgres_backup_remote_maintenance_timer_name }}.timer",
         "enabled": False,
         "state": "stopped",
     }
     marker = tmp_path / "timer-stopped"
-    timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
-    timer_stop["changed_when"] = True
+    if maintenance_state == "timer-fail":
+        timer_stop.pop("ansible.builtin.systemd_service")
+        timer_stop["ansible.builtin.command"] = {"argv": ["/bin/false"]}
+        timer_stop["changed_when"] = False
+    else:
+        timer_stop.pop("ansible.builtin.systemd_service")
+        timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
+        timer_stop["changed_when"] = True
     systemctl = tmp_path / "systemctl"
     systemctl.write_text(
         f'#!/bin/sh\nstate={shlex.quote(maintenance_state)}\ncase "$1:$2" in\n'
-        " show:--property=LoadState) echo loaded ;;\n"
-        f" show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; "
+        f' show:--property=LoadState) test "$state" != probe-load || exit 1; echo loaded ;;\n'
+        f' show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; test "$state" != probe-activity || exit 1; '
         "if test \"$state\" = active; then printf 'inactive\\n\\nactive\\n'; else printf 'inactive\\n\\ninactive\\n'; fi ;;\n"
-        f" list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; "
+        f' list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; test "$state" != probe-jobs || exit 1; '
         "if test \"$state\" = queued; then printf '4242 test-maintenance.service start waiting\\n'; fi ;;\n"
         " *) exit 1 ;;\nesac\n"
     )
     systemctl.chmod(0o700)
     destination = tmp_path / "repository"
     destination.write_text("local:original\n")
+    password = tmp_path / "password"
+    password.write_text("original-password")
     write["ansible.builtin.copy"].pop("owner")
     write["ansible.builtin.copy"].pop("group")
+    write_password["ansible.builtin.copy"].pop("owner")
+    write_password["ansible.builtin.copy"].pop("group")
     playbook = tmp_path / "maintenance.yml"
     playbook.write_text(
         yaml.safe_dump(
@@ -826,26 +856,43 @@ def test_repository_configuration_waits_for_maintenance_to_finish(tmp_path: Path
                         "postgres_backup_remote_maintenance_enabled": False,
                         "postgres_backup_remote_maintenance_timer_name": "test-maintenance",
                         "postgres_backup_remote_repository_file": str(destination),
+                        "postgres_backup_remote_password_file": str(password),
                         "postgres_backup_remote_repository": "local:replacement",
+                        "postgres_backup_remote_resolved_password": "replacement-password",
                     },
-                    "tasks": [pause, write],
+                    "tasks": [*pause_tasks, write, write_password],
                 }
             ]
         )
     )
     result = subprocess.run([ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)], check=False, capture_output=True, text=True)
-    assert marker.exists(), result.stdout + result.stderr
-    if maintenance_state == "active":
-        assert result.returncode != 0
-        assert "any running maintenance service must finish" in result.stdout
-        assert destination.read_text() == "local:original\n"
-    elif maintenance_state == "queued":
-        assert result.returncode != 0
-        assert "no queued maintenance start may remain" in result.stdout
-        assert destination.read_text() == "local:original\n"
-    else:
+    if maintenance_state == "inactive":
         assert result.returncode == 0, result.stdout + result.stderr
+        assert marker.exists()
         assert destination.read_text() == "local:replacement\n"
+        assert password.read_text() == "replacement-password"
+    else:
+        assert result.returncode != 0, result.stdout
+        assert destination.read_text() == "local:original\n"
+        assert password.read_text() == "original-password"
+        if maintenance_state == "active":
+            assert marker.exists()
+            assert "any running maintenance service must finish" in result.stdout
+        elif maintenance_state == "queued":
+            assert marker.exists()
+            assert "no queued maintenance start may remain" in result.stdout
+        elif maintenance_state == "probe-load":
+            assert not marker.exists()
+            assert "Identify the existing maintenance timer" in result.stdout
+        elif maintenance_state == "probe-activity":
+            assert marker.exists()
+            assert "Read the maintenance timer and service activity" in result.stdout
+        elif maintenance_state == "probe-jobs":
+            assert marker.exists()
+            assert "Read pending maintenance unit jobs" in result.stdout
+        elif maintenance_state == "timer-fail":
+            assert not marker.exists()
+            assert "Stop and disable the existing maintenance timer" in result.stdout
 
 
 def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():

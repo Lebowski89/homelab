@@ -264,13 +264,18 @@ metrics.
 When changing the validation identity or work root, setup stops and disables
 the validation timer before changing workspace ownership. It refuses to
 continue while an active validation service or queued systemd start exists and
-never terminates an active validation; let it finish and retry. Inspect the
-previous work root for direct `run-*` children, and reconcile any interrupted
-run with its original validator before installing the new configuration. Verify
-the old work root has no live validation process or pending run before
-re-enabling the timer. An ownership change refuses an existing pending run.
-Keep production's local sockets on peer authentication and keep the validation
-identity out of production groups.
+never terminates an active validation; let it finish and retry. The workspace
+transition takes the runner's existing `validation.lock` without replacing its
+inode and holds that lock across the pending-run inspection, workspace
+ownership change and runner replacement. This serializes manual invocations as
+well as scheduled jobs: a concurrent validator skips as overlapping and no old
+runner can execute against a partially migrated workspace. Inspect the previous
+work root for direct `run-*` children, and reconcile any interrupted run with
+its original validator before installing the new configuration. Verify the old
+work root has no live validation process or pending run before re-enabling the
+timer. An ownership change refuses an existing pending run while holding the
+lock. Keep production's local sockets on peer authentication and keep the
+validation identity out of production groups.
 Real attempts atomically publish:
 
 - `postgres_backup_restore_validation_last_attempt_timestamp_seconds`
