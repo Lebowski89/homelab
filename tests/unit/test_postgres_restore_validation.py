@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import datetime
 import hashlib
 import json
@@ -7,6 +8,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -26,6 +28,10 @@ PLAYBOOK_PATH = REPO_ROOT / "ansible/playbook.yml"
 SKYNET_TEMPLATE_PATH = REPO_ROOT / "ansible/roles/workstation/templates/skynet.j2"
 SYSTEMD_SERVICE_TEMPLATE = REPO_ROOT / "ansible/roles/systemd_jobs/templates/systemd-job.service.j2"
 SYSTEMD_TIMER_TEMPLATE = REPO_ROOT / "ansible/roles/systemd_jobs/templates/systemd-job.timer.j2"
+ANSIBLE_PLAYBOOK = shutil.which(
+    "ansible-playbook",
+    path=os.pathsep.join((str(Path(sys.executable).parent), os.environ.get("PATH", ""))),
+)
 SNAPSHOT_ID_A = "a" * 64
 SNAPSHOT_ID_B = "b" * 64
 BACKUP_ID_A = "20260811T030412Z"
@@ -492,6 +498,111 @@ def test_validation_host_and_remote_capability_are_required_before_mutation():
         "root",
         "0700",
     )
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("scenario", ["active", "queued", "pending-run", "empty"])
+def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_path: Path, scenario: str):
+    tasks = yaml.safe_load(SETUP_TASKS_PATH.read_text())
+    task_order = [
+        "Backup restore validation | Identify the existing validation timer",
+        "Backup restore validation | Stop and disable the existing validation timer",
+        "Backup restore validation | Read the validation timer and service activity",
+        "Backup restore validation | Read pending validation unit jobs",
+        "Backup restore validation | Require validation service to be idle before changing workspace",
+        "Backup restore validation | Inspect previous workspace ownership",
+        "Backup restore validation | Reject abandoned previous-identity workspaces",
+        "Backup restore validation | Create a private restore group",
+    ]
+    assert [tasks.index(task_named(tasks, name)) for name in task_order] == sorted(
+        tasks.index(task_named(tasks, name)) for name in task_order
+    )
+    timer_stop = task_named(tasks, task_order[1])
+    assert timer_stop["ansible.builtin.systemd_service"] == {
+        "name": "{{ postgres_backup_restore_validation_timer_name }}.timer",
+        "enabled": False,
+        "state": "stopped",
+    }
+
+    selected = [copy.deepcopy(task_named(tasks, name)) for name in task_order]
+    marker = tmp_path / "timer-stopped"
+    selected_timer_stop = task_named(selected, task_order[1])
+    selected_timer_stop.pop("ansible.builtin.systemd_service")
+    selected_timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
+    selected_timer_stop["changed_when"] = True
+    mutation_marker = tmp_path / "workspace-mutated"
+    selected_group = task_named(selected, task_order[-1])
+    selected_group.pop("ansible.builtin.group")
+    selected_group["ansible.builtin.command"] = {"argv": ["touch", str(mutation_marker)]}
+    selected_group["changed_when"] = True
+
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(
+        f'#!/bin/sh\nstate={shlex.quote(scenario)}\ncase "$1:$2" in\n'
+        " show:--property=LoadState) echo loaded ;;\n"
+        f" show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; "
+        "printf 'inactive\\n\\n'; if test \"$state\" = active; then echo active; else echo inactive; fi ;;\n"
+        f" list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; "
+        "if test \"$state\" = queued; then printf '4242 test-validation.service start waiting\\n'; fi ;;\n"
+        " *) exit 1 ;;\nesac\n"
+    )
+    systemctl.chmod(0o700)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    pending_run = workspace / "run-20261220T000000Z-1234-AbCdEf"
+    if scenario == "pending-run":
+        pending_run.mkdir()
+
+    playbook = tmp_path / "workspace-transition.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "environment": {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                    "vars": {
+                        "postgres_backup_restore_validation_manage": True,
+                        "postgres_backup_restore_validation_host": "localhost",
+                        "postgres_backup_restore_validation_work_root": str(workspace),
+                        "postgres_backup_restore_validation_timer_name": "test-validation",
+                        "postgres_backup_restore_validation_work_root_stat": {
+                            "stat": {
+                                "exists": True,
+                                "isdir": True,
+                                "uid": 0,
+                                "gr_name": "postgres",
+                            }
+                        },
+                    },
+                    "tasks": selected,
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert marker.exists(), result.stdout + result.stderr
+    if scenario == "empty":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mutation_marker.exists()
+        assert not list(workspace.glob("run-*"))
+    elif scenario == "pending-run":
+        assert result.returncode != 0
+        assert "Finish or recover the previous validation runs" in result.stdout
+        assert not mutation_marker.exists()
+        assert pending_run.is_dir()
+    else:
+        assert result.returncode != 0
+        assert "any active or queued validation service must finish" in result.stdout
+        assert not mutation_marker.exists()
+        assert not list(workspace.glob("run-*"))
 
 
 def test_systemd_job_converges_validation_host_migration_and_uses_network_online():

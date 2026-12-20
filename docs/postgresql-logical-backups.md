@@ -189,8 +189,9 @@ credentials to Infisical, and provide any safe provider options. Then:
    `postgres_backup_remote_maintenance_enabled: false` on the full PostgreSQL
    inventory until the new recovery and protected copy are verified. Setup
    stops and disables a previous maintenance timer before changing credentials
-   and refuses to proceed while maintenance is still running. Keep existing
-   recovery points throughout.
+   and refuses to proceed while a maintenance start is active or queued in
+   systemd. Existing maintenance is not terminated; let it finish and retry.
+   Keep existing recovery points throughout.
 
 Normal role execution and setup never initialize, upload, forget, or prune.
 All remote actions first probe `restic cat config`. Explicit initialization
@@ -260,13 +261,16 @@ workspace, cleanup proves through `/proc` that the process belongs to
 PIDs fail closed. An overlap exits successfully without overwriting health
 metrics.
 
-When changing the validation identity or work root, stop the validation timer
-and let any active service finish. Inspect the previous work root for direct
-`run-*` children, and reconcile any interrupted run with its original validator
-before installing the new configuration. Verify the old work root has no live
-validation process or pending run before re-enabling the timer. An ownership
-change refuses an existing pending run. Keep production's local sockets on
-peer authentication and keep the validation identity out of production groups.
+When changing the validation identity or work root, setup stops and disables
+the validation timer before changing workspace ownership. It refuses to
+continue while an active validation service or queued systemd start exists and
+never terminates an active validation; let it finish and retry. Inspect the
+previous work root for direct `run-*` children, and reconcile any interrupted
+run with its original validator before installing the new configuration. Verify
+the old work root has no live validation process or pending run before
+re-enabling the timer. An ownership change refuses an existing pending run.
+Keep production's local sockets on peer authentication and keep the validation
+identity out of production groups.
 Real attempts atomically publish:
 
 - `postgres_backup_restore_validation_last_attempt_timestamp_seconds`

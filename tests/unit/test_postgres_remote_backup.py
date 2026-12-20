@@ -782,7 +782,7 @@ def test_backend_environment_template_quotes_values_as_literal_assignments(tmp_p
 
 @pytest.mark.integration
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
-@pytest.mark.parametrize("maintenance_state", ["active", "inactive"])
+@pytest.mark.parametrize("maintenance_state", ["active", "queued", "inactive"])
 def test_repository_configuration_waits_for_maintenance_to_finish(tmp_path: Path, maintenance_state: str):
     tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
     pause = task_named(tasks, "Remote logical backup | Establish requested maintenance pause before changing credentials")
@@ -799,9 +799,12 @@ def test_repository_configuration_waits_for_maintenance_to_finish(tmp_path: Path
     timer_stop["changed_when"] = True
     systemctl = tmp_path / "systemctl"
     systemctl.write_text(
-        f'#!/bin/sh\ncase "$2" in\n'
-        f" --property=LoadState) echo loaded ;;\n"
-        f" --property=ActiveState) test -f {shlex.quote(str(marker))} && printf 'inactive\\n\\n{maintenance_state}\\n' ;;\n"
+        f'#!/bin/sh\nstate={shlex.quote(maintenance_state)}\ncase "$1:$2" in\n'
+        " show:--property=LoadState) echo loaded ;;\n"
+        f" show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; "
+        "if test \"$state\" = active; then printf 'inactive\\n\\nactive\\n'; else printf 'inactive\\n\\ninactive\\n'; fi ;;\n"
+        f" list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; "
+        "if test \"$state\" = queued; then printf '4242 test-maintenance.service start waiting\\n'; fi ;;\n"
         " *) exit 1 ;;\nesac\n"
     )
     systemctl.chmod(0o700)
@@ -835,6 +838,10 @@ def test_repository_configuration_waits_for_maintenance_to_finish(tmp_path: Path
     if maintenance_state == "active":
         assert result.returncode != 0
         assert "any running maintenance service must finish" in result.stdout
+        assert destination.read_text() == "local:original\n"
+    elif maintenance_state == "queued":
+        assert result.returncode != 0
+        assert "no queued maintenance start may remain" in result.stdout
         assert destination.read_text() == "local:original\n"
     else:
         assert result.returncode == 0, result.stdout + result.stderr

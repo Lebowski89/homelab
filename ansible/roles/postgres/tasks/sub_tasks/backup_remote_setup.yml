@@ -628,13 +628,29 @@
       register: postgres_backup_remote_maintenance_activity
       changed_when: false
 
+    - name: Remote logical backup | Read pending maintenance unit jobs
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - list-jobs
+          - --no-legend
+          - --plain
+          - "{{ postgres_backup_remote_maintenance_timer_name }}.timer"
+          - "{{ postgres_backup_remote_maintenance_timer_name }}.service"
+      register: postgres_backup_remote_maintenance_jobs
+      changed_when: false
+
     - name: Remote logical backup | Require maintenance to be idle before changing credentials
       when: not ansible_check_mode
       ansible.builtin.assert:
         that:
           - postgres_backup_remote_maintenance_activity.stdout.split() | length == 2
           - postgres_backup_remote_maintenance_activity.stdout.split() | difference(['inactive', 'failed']) | length == 0
-        fail_msg: The maintenance timer must be stopped and any running maintenance service must finish before retrying.
+          - postgres_backup_remote_maintenance_jobs.stdout | trim | length == 0
+        fail_msg: >-
+          The maintenance timer must be stopped and any running maintenance
+          service must finish before retrying; no queued maintenance start may remain.
 
 - name: Remote logical backup | Write repository location
   when:
