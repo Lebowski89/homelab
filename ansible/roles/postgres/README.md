@@ -385,8 +385,7 @@
 | Remote logical backup ¦ Build deterministic check-mode backend secrets | ansible.builtin.set_fact | True |  |
 | Remote logical backup ¦ Build deterministic check-mode secret files | ansible.builtin.set_fact | True |  |
 | Remote logical backup ¦ Validate resolved credentials | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Establish requested maintenance pause before changing credentials | block | True |  |
-| Remote logical backup ¦ Identify the existing maintenance timer | ansible.builtin.command | False |  |
+| Remote logical backup ¦ Identify the existing maintenance timer | ansible.builtin.command | True |  |
 | Remote logical backup ¦ Stop and disable the existing maintenance timer | ansible.builtin.systemd_service | True |  |
 | Remote logical backup ¦ Read the maintenance timer and service activity | ansible.builtin.command | True |  |
 | Remote logical backup ¦ Read pending maintenance unit jobs | ansible.builtin.command | True |  |
@@ -422,10 +421,11 @@
 | Backup restore validation ¦ Read the validation timer and service activity | ansible.builtin.command | True |  |
 | Backup restore validation ¦ Read pending validation unit jobs | ansible.builtin.command | True |  |
 | Backup restore validation ¦ Require validation service to be idle before changing workspace | ansible.builtin.assert | True |  |
-| Backup restore validation ¦ Inspect previous workspace ownership | ansible.builtin.find | True |  |
-| Backup restore validation ¦ Reject abandoned previous-identity workspaces | ansible.builtin.assert | True |  |
 | Backup restore validation ¦ Create a private restore group | ansible.builtin.group | True |  |
 | Backup restore validation ¦ Create an isolated verification identity | ansible.builtin.user | True |  |
+| Backup restore validation ¦ Create missing work root for locked transition | ansible.builtin.file | True |  |
+| Backup restore validation ¦ Stage host-local runner for locked transition | ansible.builtin.template | True |  |
+| Backup restore validation ¦ Transition workspace under runner lock | ansible.builtin.script | True |  |
 | Backup restore validation ¦ Create protected work root | ansible.builtin.file | True |  |
 | Backup restore validation ¦ Ensure PostgreSQL metrics directory exists | ansible.builtin.file | True |  |
 | Backup restore validation ¦ Pre-create metrics file | ansible.builtin.file | True |  |
