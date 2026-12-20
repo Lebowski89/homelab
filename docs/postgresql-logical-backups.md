@@ -232,8 +232,16 @@ Remote configuration setup acquires a host-local atomic exclusion directory at
 `<postgres_backup_remote_state_dir>/configuration-setup.lock` before reading
 the managed-secret manifest and holds it through credential publication, runner
 installation, and systemd timer convergence. A concurrent configuration setup
-fails closed before manifest inspection. Normal failures release only the lock
-that this invocation acquired.
+fails closed before manifest inspection. Configuration paths that equal, sit
+beneath, or contain the setup exclusion directory are rejected during
+validation before mutation. Normal failures release only the lock that this
+invocation acquired using non-recursive `rmdir` semantics, so unexpected
+contents in the lock directory are never recursively removed.
+
+Before stopping, disabling, or retiring a recorded maintenance timer/service
+pair, setup verifies that the installed unit files are regular, root-owned
+files matching the recorded managed timer description and runner
+`ExecStart`. An unexpected replacement unit fails closed and is left untouched.
 
 Failures during staging or application remove this invocation's
 `.transition-*` staging directory and matching staged runner. After an abrupt
@@ -252,6 +260,63 @@ Remove only the listed abandoned `.transition-*` directory and matching staged
 runner after verifying ownership and that no setup is active. Never remove the
 live repository, password, backend environment, managed-secret manifest,
 `.managed-maintenance-unit`, or another active invocation's staging.
+
+### Rollout constraints and verified limitations
+
+For this rollout, retain the existing repository, state directory, credential
+paths, runner paths, and maintenance/upload timer names. Do not run PostgreSQL
+configuration setup concurrently with another configuration setup or with
+restore-validation reconciliation. The setup exclusion lock serializes remote
+backup configuration setup only; restore-validation setup and its failed-idle
+guard timer restoration assume exclusive operator reconciliation, so serialize
+these runs manually.
+
+Two verified limitations remain intentionally out of scope for this rollout:
+
+- Changing `postgres_backup_remote_state_dir` is not supported in this
+  rollout. The installed runner holds `remote.lock` in its rendered state
+  directory, while configuration setup locks only the configured state
+  directory. Retain the existing state directory. If a future migration is
+  authorised, first drain and disable all uploader, maintenance, and
+  restore-validation timers, verify no process holds the old `remote.lock`,
+  and only then apply a staged state-directory migration.
+- `.managed-maintenance-unit` is reserved for the managed maintenance identity
+  record. If an earlier installation used that filename for a managed provider
+  credential, changing declarations alone is not enough because setup rejects
+  the old path in the existing managed-secret manifest. Pause scheduled
+  operations, move that credential to a non-reserved destination, update its
+  backend reference and declaration, remove the old path from the on-disk
+  managed-secret manifest, and remove the old credential file only after
+  confirming no process uses it. Then run setup with unchanged maintenance
+  timer/runner identity to record `.managed-maintenance-unit` and reconcile the
+  moved credential.
+
+### Recovery from interrupted credential publication
+
+Credential publication rolls back handled failures, but an abrupt interruption
+such as `SIGKILL` or host loss can leave a mixed repository/password/backend or
+manifest/runner state and abandoned staging. Recover before allowing scheduled
+operations to run:
+
+1. Pause scheduled operations by stopping and disabling the uploader,
+   maintenance, and restore-validation timers on their designated hosts.
+   Record which timers were enabled so they can be restored deliberately.
+2. Confirm no Ansible setup, configuration helper, runner, or validation
+   process is active. Recover an empty stale setup exclusion directory with
+   `rmdir` and remove only verified abandoned `.transition-*` staging as
+   described above.
+3. Complete reconciliation by rerunning
+   `skynet run postgres backup-remote-setup` with the retained repository,
+   state directory, credential paths, runner path, and timer names. Keep
+   `postgres_backup_remote_maintenance_enabled: false` while recovering a
+   replacement or uncertain repository.
+4. Verify the reconciled configuration and protected data before re-enabling
+   maintenance: inspect the live repository, password, backend environment,
+   managed-secret manifest, maintenance identity record, and installed runner;
+   confirm repository access, upload a scoped backup if needed, and verify a
+   restore or restore-validation run on the designated host.
+5. Only after verification succeeds, rerun setup with maintenance enabled and
+   restore the intended restore-validation timer state.
 
 Normal role execution and setup never initialize, upload, forget, or prune.
 All remote actions first probe `restic cat config`. Explicit initialization
@@ -329,9 +394,12 @@ pre-mutation idle guard fails, setup restores a persistently enabled validation
 timer with persistent enablement and a runtime-only `enabled-runtime` timer
 with `systemctl enable --runtime --now`, but only if no transition marker
 exists and the installed runner and workspace are still a consistent pair;
-otherwise it leaves the timer stopped and fails the run. A failed recovery
-preserves any inherited transition marker, and the rescue handler always
-re-fails the play after restoring timer state. The workspace
+otherwise it leaves the timer stopped and fails the run. Because that rescue
+uses observations taken earlier in the play, do not run concurrent
+restore-validation reconciliation or another configuration setup; it is not
+serialized by the workspace transition lock. A failed recovery preserves any
+inherited transition marker, and the rescue handler always re-fails the play
+after restoring timer state. The workspace
 transition takes the runner's existing `validation.lock` without replacing its
 inode and holds that lock across the pending-run inspection, runner replacement
 and workspace ownership change. It also refuses when any process already has

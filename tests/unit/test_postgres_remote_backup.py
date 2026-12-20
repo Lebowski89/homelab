@@ -236,6 +236,7 @@ def run_setup_check(
     backend_secrets: list[dict[str, str]] | None = None,
     secret_files: list[dict] | None = None,
     config_dir: Path | None = None,
+    extra_vars: dict | None = None,
 ) -> subprocess.CompletedProcess[str]:
     inventory = tmp_path / "inventory.yml"
     playbook = tmp_path / "remote-backup.yml"
@@ -266,6 +267,8 @@ def run_setup_check(
                 "postgres_backup_remote_managed_secret_files_manifest": str(config_dir / ".managed-secret-files"),
             }
         )
+    if extra_vars:
+        play_vars.update(extra_vars)
     if repository:
         play_vars.update(
             {
@@ -1271,6 +1274,40 @@ def test_actual_ansible_stages_multiple_provider_secret_files_by_zero_based_inde
 
 @pytest.mark.integration
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize(
+    "overlap_case",
+    ["config-dir-equals-lock", "config-dir-beneath-lock", "runner-path-equals-lock"],
+)
+def test_configuration_paths_overlapping_setup_exclusion_are_rejected_before_mutation(tmp_path: Path, overlap_case: str):
+    state_dir = tmp_path / "state"
+    lock_path = state_dir / "configuration-setup.lock"
+    config_dir = tmp_path / "config"
+    extra_vars = {
+        "postgres_backup_remote_state_dir": str(state_dir),
+    }
+    if overlap_case == "config-dir-equals-lock":
+        config_dir = lock_path
+    elif overlap_case == "config-dir-beneath-lock":
+        config_dir = lock_path / "config"
+    else:
+        extra_vars["postgres_backup_remote_script_path"] = str(lock_path)
+    result = run_setup_check(
+        tmp_path,
+        remote_manage=True,
+        repository="local:check-mode-repository",
+        config_dir=config_dir,
+        extra_vars=extra_vars,
+    )
+    assert result.returncode != 0
+    assert "must not overlap the setup exclusion directory" in result.stdout
+    assert not lock_path.exists()
+    assert not state_dir.exists()
+    if overlap_case != "runner-path-equals-lock":
+        assert not config_dir.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
 def test_configuration_setup_exclusion_guard_fails_closed_and_releases_on_failure(tmp_path: Path):
     tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
     guard_block = copy.deepcopy(task_named(tasks, "Remote logical backup | Serialize configuration setup per host"))
@@ -1295,6 +1332,12 @@ def test_configuration_setup_exclusion_guard_fails_closed_and_releases_on_failur
     )
     always_names = [task["name"] for task in outer_task["always"]]
     assert always_names == ["Remote logical backup | Release configuration setup exclusion"]
+    release = outer_task["always"][0]
+    assert release["ansible.builtin.command"]["argv"] == [
+        "rmdir",
+        "--",
+        "{{ postgres_backup_remote_state_dir }}/configuration-setup.lock",
+    ]
     state_dir = tmp_path / "state"
     state_dir.mkdir(mode=0o700)
     lock_dir = state_dir / "configuration-setup.lock"
@@ -1334,6 +1377,54 @@ def test_configuration_setup_exclusion_guard_fails_closed_and_releases_on_failur
     assert rejected.returncode != 0
     assert lock_dir.exists()
     assert (lock_dir / "owner").read_text() == "active-setup"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_configuration_setup_release_uses_non_recursive_rmdir_semantics(tmp_path: Path):
+    tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
+    guard_block = copy.deepcopy(task_named(tasks, "Remote logical backup | Serialize configuration setup per host"))
+    guard_block["block"] = guard_block["block"][:1]
+    guard_block["block"].append(
+        {
+            "name": "Fixture unexpected content in exclusion lock",
+            "ansible.builtin.copy": {
+                "content": "unexpected",
+                "dest": "{{ postgres_backup_remote_state_dir }}/configuration-setup.lock/unexpected",
+            },
+            "changed_when": False,
+        }
+    )
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o700)
+    lock_dir = state_dir / "configuration-setup.lock"
+    playbook = tmp_path / "setup-guard-rmdir.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_state_dir": str(state_dir),
+                    },
+                    "tasks": [guard_block],
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "Release configuration setup exclusion" in result.stdout
+    assert lock_dir.exists()
+    assert (lock_dir / "unexpected").read_text() == "unexpected"
 
 
 @pytest.mark.integration
@@ -2119,8 +2210,16 @@ def test_previous_maintenance_timer_is_drained_before_retirement(tmp_path: Path,
         "Remote logical backup | Require known maintenance unit identity before changing credentials",
         "Remote logical backup | Select maintenance timers to pause",
     ]
+    verification_names = [
+        "Remote logical backup | Inspect managed maintenance timer unit files",
+        "Remote logical backup | Inspect managed maintenance service unit files",
+        "Remote logical backup | Read managed maintenance timer unit files",
+        "Remote logical backup | Read managed maintenance service unit files",
+        "Remote logical backup | Verify managed maintenance unit ownership",
+    ]
     pause_names = [
         "Remote logical backup | Identify existing maintenance timers",
+        *verification_names,
         "Remote logical backup | Stop and disable existing maintenance timers",
         "Remote logical backup | Read maintenance timer and service activity",
         "Remote logical backup | Read pending maintenance unit jobs",
@@ -2153,13 +2252,18 @@ def test_previous_maintenance_timer_is_drained_before_retirement(tmp_path: Path,
     old_timer = unit_dir / "old-maintenance.timer"
     unrelated = unit_dir / "operator.service"
     old_service.write_text(f"[Service]\nExecStart={script_path} maintenance\n")
-    old_timer.write_text("[Timer]\nOnCalendar=Sun *-*-* 05:00:00\n")
+    old_timer.write_text(
+        "[Unit]\nDescription=Maintain PostgreSQL logical backup Restic snapshots\n\n[Timer]\nOnCalendar=Sun *-*-* 05:00:00\n"
+    )
     unrelated.write_text("[Service]\nExecStart=/usr/bin/true maintenance\n")
     marker = tmp_path / "timer-stopped"
-    timer_stop = task_named(selected, pause_names[1])
+    timer_stop = task_named(selected, "Remote logical backup | Stop and disable existing maintenance timers")
     timer_stop.pop("ansible.builtin.systemd_service")
     timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
     timer_stop["changed_when"] = True
+    for name in verification_names[:2]:
+        task = task_named(selected, name)
+        task["ansible.builtin.stat"]["path"] = task["ansible.builtin.stat"]["path"].replace("/etc/systemd/system", str(unit_dir))
     for name in retirement_names[:2]:
         task = task_named(selected, name)
         task["ansible.builtin.file"]["path"] = task["ansible.builtin.file"]["path"].replace("/etc/systemd/system", str(unit_dir))
@@ -2171,7 +2275,7 @@ def test_previous_maintenance_timer_is_drained_before_retirement(tmp_path: Path,
     systemctl = tmp_path / "systemctl"
     systemctl.write_text(
         f'#!/bin/sh\nstate={shlex.quote(timer_state)}\ncase "$1:$2" in\n'
-        " show:--property=LoadState) echo loaded ;;\n"
+        ' show:--property=LoadState) if test "$4" = new-maintenance.timer; then echo not-found; else echo loaded; fi ;;\n'
         f" show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; "
         "printf 'inactive\\n\\n'; if test \"$state\" = active; then echo active; else echo inactive; fi ;;\n"
         f" list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; "
@@ -2195,6 +2299,7 @@ def test_previous_maintenance_timer_is_drained_before_retirement(tmp_path: Path,
                     "gather_facts": False,
                     "environment": {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
                     "vars": {
+                        "ansible_facts": {"effective_user_id": os.geteuid()},
                         "postgres_backup_remote_manage": True,
                         "postgres_backup_remote_maintenance_enabled": True,
                         "postgres_backup_remote_maintenance_timer_name": "new-maintenance",
@@ -2227,6 +2332,114 @@ def test_previous_maintenance_timer_is_drained_before_retirement(tmp_path: Path,
         assert old_service.exists()
         assert old_timer.exists()
         assert not reload_marker.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("replacement", ["service", "timer"])
+def test_unexpected_maintenance_unit_replacement_is_refused_before_stop_or_delete(tmp_path: Path, replacement: str):
+    tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
+    identity_names = [
+        "Remote logical backup | Inspect managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state type",
+        "Remote logical backup | Read managed maintenance state",
+        "Remote logical backup | Decode managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state",
+        "Remote logical backup | Reject simultaneous maintenance unit identity changes",
+        "Remote logical backup | Inspect existing repository configuration",
+        "Remote logical backup | Inspect existing maintenance service unit",
+        "Remote logical backup | Require known maintenance unit identity before changing credentials",
+        "Remote logical backup | Select maintenance timers to pause",
+    ]
+    verification_names = [
+        "Remote logical backup | Inspect managed maintenance timer unit files",
+        "Remote logical backup | Inspect managed maintenance service unit files",
+        "Remote logical backup | Read managed maintenance timer unit files",
+        "Remote logical backup | Read managed maintenance service unit files",
+        "Remote logical backup | Verify managed maintenance unit ownership",
+    ]
+    execution_names = [
+        "Remote logical backup | Identify existing maintenance timers",
+        *verification_names,
+        "Remote logical backup | Stop and disable existing maintenance timers",
+        "Remote logical backup | Retire previous managed maintenance timer units",
+        "Remote logical backup | Retire previous managed maintenance service units",
+        "Remote logical backup | Reload systemd after retiring previous maintenance units",
+    ]
+    selected = [copy.deepcopy(task_named(tasks, name)) for name in [*identity_names, *execution_names]]
+    unit_dir = tmp_path / "systemd"
+    unit_dir.mkdir()
+    script_path = str(tmp_path / "postgres-logical-backup-remote")
+    old_service = unit_dir / "old-maintenance.service"
+    old_timer = unit_dir / "old-maintenance.timer"
+    exec_start = "/usr/bin/other-job" if replacement == "service" else script_path
+    timer_description = "Other host job" if replacement == "timer" else "Maintain PostgreSQL logical backup Restic snapshots"
+    old_service.write_text(f"[Service]\nExecStart={exec_start} maintenance\n")
+    old_timer.write_text(f"[Unit]\nDescription={timer_description}\n\n[Timer]\nOnCalendar=Sun *-*-* 05:00:00\n")
+    marker = tmp_path / "timer-stopped"
+    reload_marker = tmp_path / "daemon-reload"
+    timer_stop = task_named(selected, "Remote logical backup | Stop and disable existing maintenance timers")
+    timer_stop.pop("ansible.builtin.systemd_service")
+    timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
+    timer_stop["changed_when"] = True
+    for name in verification_names[:2]:
+        task = task_named(selected, name)
+        task["ansible.builtin.stat"]["path"] = task["ansible.builtin.stat"]["path"].replace("/etc/systemd/system", str(unit_dir))
+    for name in (
+        "Remote logical backup | Retire previous managed maintenance timer units",
+        "Remote logical backup | Retire previous managed maintenance service units",
+    ):
+        task = task_named(selected, name)
+        task["ansible.builtin.file"]["path"] = task["ansible.builtin.file"]["path"].replace("/etc/systemd/system", str(unit_dir))
+    reload_task = task_named(selected, "Remote logical backup | Reload systemd after retiring previous maintenance units")
+    reload_task.pop("ansible.builtin.systemd_service")
+    reload_task["ansible.builtin.command"] = {"argv": ["touch", str(reload_marker)]}
+    reload_task["changed_when"] = True
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(
+        '#!/bin/sh\ncase "$1:$2" in\n'
+        ' show:--property=LoadState) if test "$4" = new-maintenance.timer; then echo not-found; else echo loaded; fi ;;\n'
+        " *) exit 1 ;;\nesac\n"
+    )
+    systemctl.chmod(0o700)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(mode=0o700)
+    (config_dir / ".managed-maintenance-unit").write_text(json.dumps({"timer_name": "old-maintenance", "script_path": script_path}) + "\n")
+    playbook = tmp_path / "maintenance-replacement.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "environment": {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                    "vars": {
+                        "ansible_facts": {"effective_user_id": os.geteuid()},
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_maintenance_enabled": True,
+                        "postgres_backup_remote_maintenance_timer_name": "new-maintenance",
+                        "postgres_backup_remote_script_path": script_path,
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repository"),
+                    },
+                    "tasks": selected,
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "Refusing to stop or retire maintenance units" in result.stdout
+    assert not marker.exists()
+    assert not reload_marker.exists()
+    assert old_service.exists()
+    assert old_timer.exists()
 
 
 @pytest.mark.integration

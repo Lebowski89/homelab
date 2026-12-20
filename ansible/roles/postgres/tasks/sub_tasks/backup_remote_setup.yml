@@ -272,6 +272,44 @@
         == postgres_backup_remote_secret_files | length
     fail_msg: PostgreSQL remote secret-file paths must be unique.
 
+- name: Remote logical backup | Reject configuration paths overlapping setup exclusion
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (
+          postgres_backup_remote_configuration_path
+            == postgres_backup_remote_setup_exclusion_path
+          or postgres_backup_remote_configuration_path.startswith(
+            postgres_backup_remote_setup_exclusion_path ~ '/'
+          )
+          or postgres_backup_remote_setup_exclusion_path.startswith(
+            postgres_backup_remote_configuration_path ~ '/'
+          )
+        )
+    fail_msg: >-
+      PostgreSQL remote backup configuration paths must not overlap the setup
+      exclusion directory {{ postgres_backup_remote_setup_exclusion_path }}.
+  vars:
+    postgres_backup_remote_setup_exclusion_path: >-
+      {{ postgres_backup_remote_state_dir }}/configuration-setup.lock
+  loop: >-
+    {{
+      [
+        postgres_backup_remote_config_dir,
+        postgres_backup_remote_repository_file,
+        postgres_backup_remote_password_file,
+        postgres_backup_remote_environment_file,
+        postgres_backup_remote_managed_secret_files_manifest,
+        postgres_backup_remote_config_dir ~ '/.managed-maintenance-unit',
+        postgres_backup_remote_script_path,
+        postgres_backup_remote_metrics_file
+      ]
+      + (postgres_backup_remote_secret_files | map(attribute='path') | list)
+    }}
+  loop_control:
+    loop_var: postgres_backup_remote_configuration_path
+    label: configuration-path
+
 - name: Remote logical backup | Validate additional Restic options
   ansible.builtin.assert:
     that:
@@ -831,6 +869,149 @@
       changed_when: false
       check_mode: false
 
+    - name: Remote logical backup | Inspect managed maintenance timer unit files
+      when:
+        - postgres_backup_remote_manage
+        - postgres_backup_remote_maintenance_timers_to_pause | length > 0
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ postgres_backup_remote_managed_timer_unit_name }}.timer"
+        follow: false
+      loop: "{{ postgres_backup_remote_maintenance_timers_to_pause }}"
+      loop_control:
+        loop_var: postgres_backup_remote_managed_timer_unit_name
+        label: "{{ postgres_backup_remote_managed_timer_unit_name }}.timer"
+      register: postgres_backup_remote_managed_maintenance_timer_files
+
+    - name: Remote logical backup | Inspect managed maintenance service unit files
+      when:
+        - postgres_backup_remote_manage
+        - postgres_backup_remote_maintenance_timers_to_pause | length > 0
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ postgres_backup_remote_managed_service_unit_name }}.service"
+        follow: false
+      loop: "{{ postgres_backup_remote_maintenance_timers_to_pause }}"
+      loop_control:
+        loop_var: postgres_backup_remote_managed_service_unit_name
+        label: "{{ postgres_backup_remote_managed_service_unit_name }}.service"
+      register: postgres_backup_remote_managed_maintenance_service_files
+
+    - name: Remote logical backup | Read managed maintenance timer unit files
+      when:
+        - postgres_backup_remote_managed_timer_file.stat.exists | default(false)
+        - postgres_backup_remote_managed_timer_file.stat.isreg | default(false)
+        - not (postgres_backup_remote_managed_timer_file.stat.islnk | default(false))
+      ansible.builtin.slurp:
+        src: "{{ postgres_backup_remote_managed_timer_file.stat.path }}"
+      loop: "{{ postgres_backup_remote_managed_maintenance_timer_files.results | default([]) }}"
+      loop_control:
+        loop_var: postgres_backup_remote_managed_timer_file
+        label: "{{ postgres_backup_remote_managed_timer_file.stat.path | default('maintenance-timer') }}"
+      register: postgres_backup_remote_managed_maintenance_timer_contents
+
+    - name: Remote logical backup | Read managed maintenance service unit files
+      when:
+        - postgres_backup_remote_managed_service_file.stat.exists | default(false)
+        - postgres_backup_remote_managed_service_file.stat.isreg | default(false)
+        - not (postgres_backup_remote_managed_service_file.stat.islnk | default(false))
+      ansible.builtin.slurp:
+        src: "{{ postgres_backup_remote_managed_service_file.stat.path }}"
+      loop: "{{ postgres_backup_remote_managed_maintenance_service_files.results | default([]) }}"
+      loop_control:
+        loop_var: postgres_backup_remote_managed_service_file
+        label: "{{ postgres_backup_remote_managed_service_file.stat.path | default('maintenance-service') }}"
+      register: postgres_backup_remote_managed_maintenance_service_contents
+
+    - name: Remote logical backup | Verify managed maintenance unit ownership
+      when:
+        - postgres_backup_remote_manage
+        - postgres_backup_remote_maintenance_timers_to_pause | length > 0
+      any_errors_fatal: true
+      vars:
+        postgres_backup_remote_managed_timer_file_stat: >-
+          {{
+            postgres_backup_remote_managed_maintenance_timer_files.results[
+              postgres_backup_remote_verify_timer_index
+            ]
+          }}
+        postgres_backup_remote_managed_service_file_stat: >-
+          {{
+            postgres_backup_remote_managed_maintenance_service_files.results[
+              postgres_backup_remote_verify_timer_index
+            ]
+          }}
+        postgres_backup_remote_managed_timer_content: >-
+          {{
+            postgres_backup_remote_managed_maintenance_timer_contents.results[
+              postgres_backup_remote_verify_timer_index
+            ].content
+            | default('')
+            | b64decode
+          }}
+        postgres_backup_remote_managed_service_content: >-
+          {{
+            postgres_backup_remote_managed_maintenance_service_contents.results[
+              postgres_backup_remote_verify_timer_index
+            ].content
+            | default('')
+            | b64decode
+          }}
+        postgres_backup_remote_expected_maintenance_script_path: >-
+          {{
+            postgres_backup_remote_previous_maintenance_script_path
+            if (
+              postgres_backup_remote_managed_maintenance_state_stat.stat.exists
+              and postgres_backup_remote_verify_timer_name
+                == postgres_backup_remote_previous_maintenance_timer_name
+            )
+            else postgres_backup_remote_script_path
+          }}
+      ansible.builtin.assert:
+        that:
+          - >-
+            not (postgres_backup_remote_managed_timer_file_stat.stat.exists | default(false))
+            or (
+              postgres_backup_remote_managed_timer_file_stat.stat.isreg
+              and not postgres_backup_remote_managed_timer_file_stat.stat.islnk
+              and postgres_backup_remote_managed_timer_file_stat.stat.uid
+                == (ansible_facts.effective_user_id | default(0))
+            )
+          - >-
+            not (postgres_backup_remote_managed_service_file_stat.stat.exists | default(false))
+            or (
+              postgres_backup_remote_managed_service_file_stat.stat.isreg
+              and not postgres_backup_remote_managed_service_file_stat.stat.islnk
+              and postgres_backup_remote_managed_service_file_stat.stat.uid
+                == (ansible_facts.effective_user_id | default(0))
+            )
+          - >-
+            not (postgres_backup_remote_managed_timer_file_stat.stat.exists | default(false))
+            or 'Description=Maintain PostgreSQL logical backup Restic snapshots'
+               in postgres_backup_remote_managed_timer_content.splitlines()
+          - >-
+            not (postgres_backup_remote_managed_service_file_stat.stat.exists | default(false))
+            or ('ExecStart=' ~ postgres_backup_remote_expected_maintenance_script_path ~ ' maintenance')
+               in postgres_backup_remote_managed_service_content.splitlines()
+          - >-
+            (
+              postgres_backup_remote_maintenance_timer_status.results[
+                postgres_backup_remote_verify_timer_index
+              ].stdout | trim
+            ) == 'not-found'
+            or (
+              postgres_backup_remote_managed_timer_file_stat.stat.exists
+              and postgres_backup_remote_managed_service_file_stat.stat.exists
+            )
+        fail_msg: >-
+          Refusing to stop or retire maintenance units for
+          {{ postgres_backup_remote_verify_timer_name }} because the installed
+          timer or service unit does not match the recorded managed maintenance
+          identity.
+      loop: "{{ postgres_backup_remote_maintenance_timers_to_pause }}"
+      loop_control:
+        loop_var: postgres_backup_remote_verify_timer_name
+        index_var: postgres_backup_remote_verify_timer_index
+        label: "{{ postgres_backup_remote_verify_timer_name }}.timer"
+
     - name: Remote logical backup | Stop and disable existing maintenance timers
       when:
         - postgres_backup_remote_manage
@@ -1295,7 +1476,9 @@
         - postgres_backup_remote_configuration_setup_lock is defined
         - not (postgres_backup_remote_configuration_setup_lock.failed | default(false))
         - postgres_backup_remote_configuration_setup_lock.rc | default(1) == 0
-      ansible.builtin.file:
-        path: "{{ postgres_backup_remote_state_dir }}/configuration-setup.lock"
-        state: absent
+      ansible.builtin.command:
+        argv:
+          - rmdir
+          - --
+          - "{{ postgres_backup_remote_state_dir }}/configuration-setup.lock"
       changed_when: false
