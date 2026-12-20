@@ -335,7 +335,7 @@
 | Remote logical backup action ¦ Invoke host-local runner | ansible.builtin.command | False |
 | Remote logical backup action ¦ Report result | ansible.builtin.debug | False |
 
-#### File: tasks/sub_tasks/backup_remote_secret_reconcile.yml
+#### File: tasks/sub_tasks/backup_remote_secret_manifest_validate.yml
 
 | Name | Module | Has Conditions |
 | ---- | ------ | -------------- |
@@ -347,6 +347,11 @@
 | Remote logical backup secret reconciliation ¦ Decode previously managed paths | ansible.builtin.set_fact | False |
 | Remote logical backup secret reconciliation ¦ Validate previous managed paths | ansible.builtin.assert | False |
 | Remote logical backup secret reconciliation ¦ Validate unique previous managed paths | ansible.builtin.assert | False |
+
+#### File: tasks/sub_tasks/backup_remote_secret_reconcile.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
 | Remote logical backup secret reconciliation ¦ Remove obsolete managed secret files | ansible.builtin.file | False |
 | Remote logical backup secret reconciliation ¦ Publish managed-file manifest atomically | ansible.builtin.copy | False |
 
@@ -361,6 +366,8 @@
 | Remote logical backup ¦ Validate secret file declarations | ansible.builtin.assert | False |  |
 | Remote logical backup ¦ Validate unique secret file paths | ansible.builtin.assert | False |  |
 | Remote logical backup ¦ Validate additional Restic options | ansible.builtin.assert | False |  |
+| Remote logical backup ¦ Build desired managed secret-file paths | ansible.builtin.set_fact | True |  |
+| Remote logical backup ¦ Validate existing managed secret manifest | ansible.builtin.include_tasks | True |  |
 | Remote logical backup ¦ Install Restic package | ansible.builtin.apt | True |  |
 | Remote logical backup ¦ Install RPM Restic package | ansible.builtin.dnf | True |  |
 | Remote logical backup ¦ Explain deferred Restic installation | ansible.builtin.debug | True |  |
@@ -378,13 +385,17 @@
 | Remote logical backup ¦ Build deterministic check-mode backend secrets | ansible.builtin.set_fact | True |  |
 | Remote logical backup ¦ Build deterministic check-mode secret files | ansible.builtin.set_fact | True |  |
 | Remote logical backup ¦ Validate resolved credentials | ansible.builtin.assert | True |  |
+| Remote logical backup ¦ Establish requested maintenance pause before changing credentials | block | True |  |
+| Remote logical backup ¦ Identify the existing maintenance timer | ansible.builtin.command | False |  |
+| Remote logical backup ¦ Stop and disable the existing maintenance timer | ansible.builtin.systemd_service | True |  |
+| Remote logical backup ¦ Read the maintenance timer and service activity | ansible.builtin.command | True |  |
+| Remote logical backup ¦ Require maintenance to be idle before changing credentials | ansible.builtin.assert | True |  |
 | Remote logical backup ¦ Write repository location | ansible.builtin.copy | True |  |
 | Remote logical backup ¦ Write repository password | ansible.builtin.copy | True |  |
 | Remote logical backup ¦ Write protected backend environment | ansible.builtin.template | True |  |
 | Remote logical backup ¦ Write protected backend secret files | ansible.builtin.copy | True |  |
 | Remote logical backup ¦ Remove inactive core credential files | ansible.builtin.file | True |  |
 | Remote logical backup ¦ Remove declared inactive secret files | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Build desired managed secret-file paths | ansible.builtin.set_fact | True |  |
 | Remote logical backup ¦ Reconcile managed secret files | ansible.builtin.include_tasks | True |  |
 | Remote logical backup ¦ Install host-local runner | ansible.builtin.template | True |  |
 | Remote logical backup ¦ Manage uploader systemd job | ansible.builtin.include_role | False |  |
