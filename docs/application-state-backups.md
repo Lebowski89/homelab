@@ -153,9 +153,10 @@ to 60 seconds for resume and up to 120 seconds
 for the protected repository to respond over pinned SFTP. Repository
 operations begin only after both checks pass. A failed check records
 the failed attempt while preserving the last verified recovery point.
-If acquisition exhausts its retry window, systemd's stop-post hook records
-the unit failure without touching either repository. Once the inhibited
-job has started, its result is final for that invocation.
+If acquisition exhausts its retry window, the job records a fresh failure
+without touching either repository. systemd's stop-post hook covers service
+startup failures. Once the inhibited job has started, its result is final
+for that invocation.
 
 Each destination job holds a logind inhibitor during work and for another
 65 seconds so the 30-second scrape can collect its result. The existing

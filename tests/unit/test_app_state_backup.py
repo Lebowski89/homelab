@@ -830,7 +830,7 @@ def test_rocky_restored_snapshot_requires_selected_paths_and_verified_exports(tm
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("blocked_attempts", "resume_status", "isolate", "expected_attempts"),
-    [(0, 0, False, 1), (1, 0, True, 2), (0, 1, True, 1), (2, 0, False, 2)],
+    [(0, 0, False, 1), (1, 0, True, 2), (0, 1, True, 1), (2, 0, False, 2), ("hang", 0, False, 1)],
 )
 def test_wake_unit_retries_only_before_inhibited_work_starts(
     workflow, tmp_path, monkeypatch, capfd, blocked_attempts, resume_status, isolate, expected_attempts
@@ -861,6 +861,7 @@ set -eu
 test "$1" = --what=idle:sleep:handle-lid-switch
 test "$2" = --mode=block
 echo attempt >> "$ATTEMPT_FILE"
+if [ "$BLOCKED_ATTEMPTS" = hang ]; then exec /bin/sleep 20; fi
 count=$(wc -l < "$ATTEMPT_FILE")
 if [ "$count" -le "$BLOCKED_ATTEMPTS" ]; then exit 1; fi
 while [ "$1" != /bin/sh ]; do shift; done
@@ -885,11 +886,10 @@ if sys.argv[1] == "wait-for-resume":
         item.chmod(0o700)
     held = tmp_path / "held"
     attempts = tmp_path / "attempts"
-    now = 0
-
-    def advance(seconds):
-        nonlocal now
-        now += seconds
+    (workflow.CONFIG / "config.json").write_text(json.dumps({"stream": "sample", "metrics_dir": str(workflow.STATE)}))
+    previous = {"last_attempt": 115, "last_success": 110, "last_run_success": 0, "recovery_point": 105}
+    state_file = workflow.STATE / "mirror.json"
+    state_file.write_text(json.dumps(previous))
 
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("HOLD_FILE", str(held))
@@ -898,14 +898,21 @@ if sys.argv[1] == "wait-for-resume":
     monkeypatch.setattr(workflow, "SYSTEMD_INHIBIT", str(inhibitor))
     monkeypatch.setattr(workflow, "INHIBITOR_START_WAIT_SECONDS", 2)
     monkeypatch.setattr(workflow, "__file__", str(app))
-    monkeypatch.setattr(workflow.time, "monotonic", lambda: now)
-    monkeypatch.setattr(workflow.time, "sleep", advance)
+    monkeypatch.setattr(workflow.time, "time", lambda: 120)
 
+    before = workflow.time.monotonic()
     result = workflow.run_inhibited("mirror", stream)
+    elapsed = workflow.time.monotonic() - before
     assert attempts.read_text().splitlines() == ["attempt"] * expected_attempts
     stdout = capfd.readouterr().out
-    if blocked_attempts == 2:
+    if blocked_attempts in (2, "hang"):
         assert result == 1 and stdout == ""
+        assert elapsed < 8
+        state = json.loads(state_file.read_text())
+        assert {key: state[key] for key in previous} == previous | {"last_attempt": 120}
+        metrics = (workflow.STATE / "app_state_backup_sample_mirror.prom").read_text()
+        assert 'app_state_backup_last_run_success{stream="sample",operation="mirror"} 0\n' in metrics
+        assert 'app_state_backup_recovery_point{stream="sample",operation="mirror"} 105\n' in metrics
     else:
         operation = " ".join(["mirror", *stream_args])
         expected = [f"wait-for-resume {operation}"]

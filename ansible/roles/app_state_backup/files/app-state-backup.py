@@ -486,6 +486,7 @@ def resume_gate(action):
 
 def run_inhibited(action, stream):
     operation_args = [action, "--stream", stream] if stream is not None else [action]
+    attempted = int(time.time())
     deadline = time.monotonic() + INHIBITOR_START_WAIT_SECONDS
     with tempfile.TemporaryDirectory(prefix="inhibitor-", dir=CAPTURE.parent) as directory:
         started = Path(directory) / "started"
@@ -499,6 +500,7 @@ def run_inhibited(action, stream):
             "-c",
             """marker=$1; python=$2; helper=$3; shift 3
 : > "$marker" || exit 125
+IFS= read -r permission && [ "$permission" = start ] || exit 125
 "$python" "$helper" wait-for-resume "$@" && "$python" "$helper" "$@"
 status=$?
 sleep 65
@@ -511,15 +513,27 @@ exit "$status"
             *operation_args,
         ]
         while time.monotonic() < deadline:
-            result = subprocess.run(command, check=False)
-            # Inhibit can fail while logind is still completing a suspend.
-            # Once the child starts, its result is final for this invocation.
-            if started.exists():
-                return result.returncode
-            if result.returncode != 1:
-                return result.returncode or 1
+            with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
+                while process.poll() is None and not started.exists():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.05, remaining))
+                # The child holds the inhibitor and still cannot start a job
+                # until the parent grants permission within the deadline.
+                if started.exists() and process.poll() is None and time.monotonic() < deadline:
+                    process.communicate(b"start\n")
+                    return process.returncode
+                if process.poll() is None:
+                    process.kill()
+                status = process.wait()
+            # Logind can refuse the inhibitor while it completes a suspend.
+            if status != 1 or started.exists():
+                break
             time.sleep(min(1, max(0, deadline - time.monotonic())))
-    logging.error("Could not acquire the sleep inhibitor before the startup deadline")
+    with operation_state(action) as (_, state):
+        state.update(last_attempt=attempted, last_run_success=0)
+    logging.error("Could not start an inhibited backup within the acquisition window")
     return 1
 
 
