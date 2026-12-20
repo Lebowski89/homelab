@@ -147,13 +147,15 @@ the workstation. Keep both hosts on the same calendar timezone.
 | Blacktop | `app_state_backup_schedules.mirror` | `*-*-* 06:15:00 Australia/Melbourne` |
 
 The 06:15 timer wakes Blacktop ahead of Fedora's 06:30 upload. It has no
-jitter. The destination acquires its sleep inhibitor as soon as logind
-is available, then waits up to 60 seconds for resume and up to 120 seconds
+jitter. The destination retries sleep inhibitor acquisition for up to 30
+seconds while logind is finishing the suspend operation. It then waits up
+to 60 seconds for resume and up to 120 seconds
 for the protected repository to respond over pinned SFTP. Repository
 operations begin only after both checks pass. A failed check records
 the failed attempt while preserving the last verified recovery point.
-If acquiring the inhibitor fails, systemd's stop-post hook records the
-unit failure without touching either repository.
+If acquisition exhausts its retry window, systemd's stop-post hook records
+the unit failure without touching either repository. Once the inhibited
+job has started, its result is final for that invocation.
 
 Each destination job holds a logind inhibitor during work and for another
 65 seconds so the 30-second scrape can collect its result. The existing

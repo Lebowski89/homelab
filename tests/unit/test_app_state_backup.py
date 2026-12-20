@@ -828,8 +828,13 @@ def test_rocky_restored_snapshot_requires_selected_paths_and_verified_exports(tm
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("resume_status,isolate", [(0, False), (7, True)])
-def test_wake_unit_holds_sleep_inhibitor_across_resume_gate_and_work(tmp_path, resume_status, isolate):
+@pytest.mark.parametrize(
+    ("blocked_attempts", "resume_status", "isolate", "expected_attempts"),
+    [(0, 0, False, 1), (1, 0, True, 2), (0, 1, True, 1), (2, 0, False, 2)],
+)
+def test_wake_unit_retries_only_before_inhibited_work_starts(
+    workflow, tmp_path, monkeypatch, capfd, blocked_attempts, resume_status, isolate, expected_attempts
+):
     templates = BACKUP.parents[1] / "templates"
     environment = Environment(loader=FileSystemLoader(templates), trim_blocks=True, lstrip_blocks=True, undefined=StrictUndefined)
     unit = environment.get_template("app-state-backup.service.j2").render(
@@ -844,31 +849,68 @@ def test_wake_unit_holds_sleep_inhibitor_across_resume_gate_and_work(tmp_path, r
     assert "After=systemd-logind.service" in unit
     assert "After=network-online.target" not in unit
     assert "ExecStopPost=/usr/local/sbin/app-state-backup record-unit-failure mirror" in unit
-    arguments = shlex.split(next(line.removeprefix("ExecStart=:") for line in unit.splitlines() if line.startswith("ExecStart=:")))
-    assert arguments[0] == "/usr/bin/systemd-inhibit"
-    assert "--what=idle:sleep:handle-lid-switch" in arguments
-    assert "--mode=block" in arguments
+    stream = "rocky-apps" if isolate else None
+    stream_args = ["--stream", stream] if stream else []
+    arguments = shlex.split(next(line.removeprefix("ExecStart=") for line in unit.splitlines() if line.startswith("ExecStart=")))
+    assert arguments == ["/usr/local/sbin/app-state-backup", "run-inhibited", "mirror", *stream_args]
 
     inhibitor = tmp_path / "inhibit"
     inhibitor.write_text(
-        '#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\ntouch "$HOLD_FILE"\ntrap \'rm -- "$HOLD_FILE"\' EXIT\nHOLD=active "$@"\n'
+        """#!/bin/sh
+set -eu
+test "$1" = --what=idle:sleep:handle-lid-switch
+test "$2" = --mode=block
+echo attempt >> "$ATTEMPT_FILE"
+count=$(wc -l < "$ATTEMPT_FILE")
+if [ "$count" -le "$BLOCKED_ATTEMPTS" ]; then exit 1; fi
+while [ "$1" != /bin/sh ]; do shift; done
+touch "$HOLD_FILE"
+trap 'rm -- "$HOLD_FILE"' EXIT
+HOLD=active "$@"
+"""
     )
     app = tmp_path / "backup"
-    app.write_text(f'#!/bin/sh\n[ "$HOLD" = active ] || exit 90\nprintf "%s\n" "$*"\n[ "$1" != wait-for-resume ] || exit {resume_status}\n')
+    app.write_text(
+        f"""import os
+import sys
+assert os.environ["HOLD"] == "active"
+print(" ".join(sys.argv[1:]))
+if sys.argv[1] == "wait-for-resume":
+    sys.exit({resume_status})
+"""
+    )
     sleep = tmp_path / "sleep"
     sleep.write_text('#!/bin/sh\n[ "$HOLD" = active ] || exit 91\nprintf "scrape window\n"\n')
-    for item in (inhibitor, app, sleep):
+    for item in (inhibitor, sleep):
         item.chmod(0o700)
-    arguments[0] = str(inhibitor)
-    arguments[arguments.index("-c") + 1] = arguments[arguments.index("-c") + 1].replace("/usr/local/sbin/app-state-backup", str(app))
     held = tmp_path / "held"
-    result = subprocess.run(
-        arguments, capture_output=True, text=True, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "HOLD_FILE": str(held)}
-    )
-    stream = " --stream rocky-apps" if isolate else ""
-    expected = [f"wait-for-resume mirror{stream}"]
-    if resume_status == 0:
-        expected.append(f"mirror{stream}")
-    assert result.returncode == resume_status
-    assert result.stdout.splitlines() == [*expected, "scrape window"]
+    attempts = tmp_path / "attempts"
+    now = 0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("HOLD_FILE", str(held))
+    monkeypatch.setenv("ATTEMPT_FILE", str(attempts))
+    monkeypatch.setenv("BLOCKED_ATTEMPTS", str(blocked_attempts))
+    monkeypatch.setattr(workflow, "SYSTEMD_INHIBIT", str(inhibitor))
+    monkeypatch.setattr(workflow, "INHIBITOR_START_WAIT_SECONDS", 2)
+    monkeypatch.setattr(workflow, "__file__", str(app))
+    monkeypatch.setattr(workflow.time, "monotonic", lambda: now)
+    monkeypatch.setattr(workflow.time, "sleep", advance)
+
+    result = workflow.run_inhibited("mirror", stream)
+    assert attempts.read_text().splitlines() == ["attempt"] * expected_attempts
+    stdout = capfd.readouterr().out
+    if blocked_attempts == 2:
+        assert result == 1 and stdout == ""
+    else:
+        operation = " ".join(["mirror", *stream_args])
+        expected = [f"wait-for-resume {operation}"]
+        if resume_status == 0:
+            expected.append(operation)
+        assert result == resume_status
+        assert stdout.splitlines() == [*expected, "scrape window"]
     assert not held.exists()
