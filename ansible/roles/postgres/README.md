@@ -348,13 +348,6 @@
 | Remote logical backup secret reconciliation ¦ Validate previous managed paths | ansible.builtin.assert | False |
 | Remote logical backup secret reconciliation ¦ Validate unique previous managed paths | ansible.builtin.assert | False |
 
-#### File: tasks/sub_tasks/backup_remote_secret_reconcile.yml
-
-| Name | Module | Has Conditions |
-| ---- | ------ | -------------- |
-| Remote logical backup secret reconciliation ¦ Remove obsolete managed secret files | ansible.builtin.file | False |
-| Remote logical backup secret reconciliation ¦ Publish managed-file manifest atomically | ansible.builtin.copy | False |
-
 #### File: tasks/sub_tasks/backup_remote_setup.yml
 
 | Name | Module | Has Conditions | Tags |
@@ -385,21 +378,35 @@
 | Remote logical backup ¦ Build deterministic check-mode backend secrets | ansible.builtin.set_fact | True |  |
 | Remote logical backup ¦ Build deterministic check-mode secret files | ansible.builtin.set_fact | True |  |
 | Remote logical backup ¦ Validate resolved credentials | ansible.builtin.assert | True |  |
+| Remote logical backup ¦ Inspect managed maintenance service units | ansible.builtin.find | True |  |
+| Remote logical backup ¦ Select obsolete managed maintenance timers | ansible.builtin.set_fact | True |  |
 | Remote logical backup ¦ Identify the existing maintenance timer | ansible.builtin.command | True |  |
 | Remote logical backup ¦ Stop and disable the existing maintenance timer | ansible.builtin.systemd_service | True |  |
 | Remote logical backup ¦ Read the maintenance timer and service activity | ansible.builtin.command | True |  |
 | Remote logical backup ¦ Read pending maintenance unit jobs | ansible.builtin.command | True |  |
 | Remote logical backup ¦ Require maintenance to be idle before changing credentials | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Write repository location | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Write repository password | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Write protected backend environment | ansible.builtin.template | True |  |
-| Remote logical backup ¦ Write protected backend secret files | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Remove inactive core credential files | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Remove declared inactive secret files | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Reconcile managed secret files | ansible.builtin.include_tasks | True |  |
+| Remote logical backup ¦ Identify obsolete maintenance timers | ansible.builtin.command | True |  |
+| Remote logical backup ¦ Stop and disable obsolete maintenance timers | ansible.builtin.systemd_service | True |  |
+| Remote logical backup ¦ Read obsolete maintenance timer and service activity | ansible.builtin.command | True |  |
+| Remote logical backup ¦ Read pending obsolete maintenance unit jobs | ansible.builtin.command | True |  |
+| Remote logical backup ¦ Require obsolete maintenance timers to be idle | ansible.builtin.assert | True |  |
+| Remote logical backup ¦ Require obsolete maintenance unit jobs to be idle | ansible.builtin.assert | True |  |
+| Remote logical backup ¦ Prepare locked configuration transition staging | ansible.builtin.file | True |  |
+| Remote logical backup ¦ Stage repository location | ansible.builtin.copy | True |  |
+| Remote logical backup ¦ Stage repository password | ansible.builtin.copy | True |  |
+| Remote logical backup ¦ Stage protected backend environment | ansible.builtin.template | True |  |
+| Remote logical backup ¦ Stage protected backend secret files | ansible.builtin.copy | True |  |
+| Remote logical backup ¦ Stage managed-file manifest | ansible.builtin.copy | True |  |
+| Remote logical backup ¦ Stage host-local runner for locked configuration | ansible.builtin.template | True |  |
+| Remote logical backup ¦ Build locked configuration transition plan | ansible.builtin.template | True |  |
+| Remote logical backup ¦ Apply staged configuration under remote runner lock | ansible.builtin.script | True |  |
+| Remote logical backup ¦ Report deferred locked configuration transition | ansible.builtin.debug | True |  |
 | Remote logical backup ¦ Install host-local runner | ansible.builtin.template | True |  |
 | Remote logical backup ¦ Manage uploader systemd job | ansible.builtin.include_role | False |  |
 | Remote logical backup ¦ Manage maintenance systemd job | ansible.builtin.include_role | False |  |
+| Remote logical backup ¦ Retire obsolete managed maintenance timer units | ansible.builtin.file | True |  |
+| Remote logical backup ¦ Retire obsolete managed maintenance service units | ansible.builtin.file | True |  |
+| Remote logical backup ¦ Reload systemd after retiring obsolete maintenance units | ansible.builtin.systemd_service | True |  |
 
 #### File: tasks/sub_tasks/backup_restore_validation_action.yml
 
@@ -416,6 +423,10 @@
 | Backup restore validation ¦ Validate configuration | ansible.builtin.assert | False |  |
 | Backup restore validation ¦ Inspect workspace before changing its owner group | ansible.builtin.stat | True |  |
 | Backup restore validation ¦ Reject a workspace alias or unexpected owner | ansible.builtin.assert | True |  |
+| Backup restore validation ¦ Inspect pending workspace transition marker | ansible.builtin.stat | True |  |
+| Backup restore validation ¦ Inspect installed host-local runner | ansible.builtin.stat | True |  |
+| Backup restore validation ¦ Read installed host-local runner | ansible.builtin.slurp | True |  |
+| Backup restore validation ¦ Determine whether workspace migration is required | ansible.builtin.set_fact | True |  |
 | Backup restore validation ¦ Identify the existing validation timer | ansible.builtin.command | True |  |
 | Backup restore validation ¦ Stop and disable the existing validation timer | ansible.builtin.systemd_service | True |  |
 | Backup restore validation ¦ Read the validation timer and service activity | ansible.builtin.command | True |  |
