@@ -23,11 +23,10 @@ IOSchedulingPriority=6
 # Preserve the six-hour lock and work budget, plus readiness, resume and scrape time.
 {% set ready_wait = app_state_backup_primary_ready_wait_seconds if app_state_backup_operation == 'publish' else
                     app_state_backup_mirror_wait_seconds if app_state_backup_operation == 'mirror' else 0 %}
-TimeoutStartSec={{ 21600 + ready_wait + (245 if app_state_backup_wake_system else 0) }}s
+TimeoutStartSec={{ 21600 + ready_wait + (275 if app_state_backup_wake_system else 0) }}s
 {% set stream_arg = ' --stream ' ~ app_state_backup_stream if app_state_backup_isolate_stream | default(false) else '' %}
 {% if app_state_backup_wake_system %}
-{% set operation_args = '"$@"' if app_state_backup_isolate_stream | default(false) else '"$1"' %}
-ExecStart=:/usr/bin/systemd-inhibit --what=idle:sleep:handle-lid-switch --mode=block --who=Restic --why="Protected backup and metric collection" /bin/sh -c '/usr/local/sbin/app-state-backup wait-for-resume {{ operation_args }} && /usr/local/sbin/app-state-backup {{ operation_args }}; status=$?; sleep 65; exit "$status"' sh {{ app_state_backup_operation }}{{ stream_arg }}
+ExecStart=/usr/local/sbin/app-state-backup run-inhibited {{ app_state_backup_operation }}{{ stream_arg }}
 ExecStopPost=/usr/local/sbin/app-state-backup record-unit-failure {{ app_state_backup_operation }}{{ stream_arg }}
 {% else %}
 ExecStart=/usr/local/sbin/app-state-backup {{ app_state_backup_operation }}{{ stream_arg }}

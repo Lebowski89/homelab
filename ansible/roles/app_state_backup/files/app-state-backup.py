@@ -30,6 +30,8 @@ LOCK_RETRY_SECONDS = 5
 PRIMARY_RETRY_SECONDS = 15
 RESUME_WAIT_SECONDS = 60
 SECONDARY_READY_WAIT_SECONDS = 120
+INHIBITOR_START_WAIT_SECONDS = 30
+SYSTEMD_INHIBIT = "/usr/bin/systemd-inhibit"
 METRICS = (
     "last_attempt",
     "last_success",
@@ -482,6 +484,59 @@ def resume_gate(action):
         raise
 
 
+def run_inhibited(action, stream):
+    operation_args = [action, "--stream", stream] if stream is not None else [action]
+    attempted = int(time.time())
+    deadline = time.monotonic() + INHIBITOR_START_WAIT_SECONDS
+    with tempfile.TemporaryDirectory(prefix="inhibitor-", dir=CAPTURE.parent) as directory:
+        started = Path(directory) / "started"
+        command = [
+            SYSTEMD_INHIBIT,
+            "--what=idle:sleep:handle-lid-switch",
+            "--mode=block",
+            "--who=Restic",
+            "--why=Protected backup and metric collection",
+            "/bin/sh",
+            "-c",
+            """marker=$1; python=$2; helper=$3; shift 3
+: > "$marker" || exit 125
+IFS= read -r permission && [ "$permission" = start ] || exit 125
+"$python" "$helper" wait-for-resume "$@" && "$python" "$helper" "$@"
+status=$?
+sleep 65
+exit "$status"
+""",
+            "sh",
+            str(started),
+            sys.executable,
+            str(Path(__file__).resolve()),
+            *operation_args,
+        ]
+        while time.monotonic() < deadline:
+            with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
+                while process.poll() is None and not started.exists():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.05, remaining))
+                # The child holds the inhibitor and still cannot start a job
+                # until the parent grants permission within the deadline.
+                if started.exists() and process.poll() is None and time.monotonic() < deadline:
+                    process.communicate(b"start\n")
+                    return process.returncode
+                if process.poll() is None:
+                    process.kill()
+                status = process.wait()
+            # Logind can refuse the inhibitor while it completes a suspend.
+            if status != 1 or started.exists():
+                break
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+    with operation_state(action) as (_, state):
+        state.update(last_attempt=attempted, last_run_success=0)
+    logging.error("Could not start an inhibited backup within the acquisition window")
+    return 1
+
+
 def record_unit_failure(action):
     # systemd can fail before the inhibitor starts the Python runner.
     if os.environ.get("SERVICE_RESULT", "success") != "success":
@@ -528,11 +583,12 @@ def select_stream(stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     operations = ("publish", "mirror", "maintain", "restore", "restore-full")
-    parser.add_argument("operation", choices=(*operations, "wait-for-resume", "record-unit-failure"))
+    destination_commands = ("run-inhibited", "wait-for-resume", "record-unit-failure")
+    parser.add_argument("operation", choices=(*operations, *destination_commands))
     parser.add_argument("destination_operation", nargs="?")
     parser.add_argument("--stream")
     args = parser.parse_args()
-    if args.operation in ("wait-for-resume", "record-unit-failure"):
+    if args.operation in destination_commands:
         if args.destination_operation not in operations[1:]:
             parser.error("A destination operation is required")
     elif args.destination_operation is not None:
@@ -540,7 +596,9 @@ def main():
     try:
         if args.stream is not None:
             select_stream(args.stream)
-        if args.operation == "wait-for-resume":
+        if args.operation == "run-inhibited":
+            sys.exit(run_inhibited(args.destination_operation, args.stream))
+        elif args.operation == "wait-for-resume":
             resume_gate(args.destination_operation)
         elif args.operation == "record-unit-failure":
             record_unit_failure(args.destination_operation)
