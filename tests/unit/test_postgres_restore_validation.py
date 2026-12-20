@@ -523,6 +523,7 @@ def nested_task(tasks: list[dict], name: str) -> dict:
     "scenario",
     [
         "active",
+        "active-runtime",
         "queued",
         "interrupted-active",
         "pending-run",
@@ -563,7 +564,9 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
     ]
     assert [task["name"] for task in guard_block["block"]] == nested_names
     assert [task["name"] for task in guard_block["rescue"]] == [
-        "Backup restore validation | Restore validation timer after failed idle guard",
+        "Backup restore validation | Record safe validation timer recovery state",
+        "Backup restore validation | Restore persistent validation timer after failed idle guard",
+        "Backup restore validation | Restore runtime-only validation timer after failed idle guard",
         "Backup restore validation | Report workspace transition guard failure",
     ]
     assert nested_task(tasks, nested_names[1])["ansible.builtin.systemd_service"] == {
@@ -571,6 +574,20 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         "enabled": False,
         "state": "stopped",
     }
+    persistent_restore = nested_task(tasks, "Backup restore validation | Restore persistent validation timer after failed idle guard")
+    assert persistent_restore["ansible.builtin.systemd_service"] == {
+        "name": "{{ postgres_backup_restore_validation_timer_name }}.timer",
+        "enabled": True,
+        "state": "started",
+    }
+    runtime_restore = nested_task(tasks, "Backup restore validation | Restore runtime-only validation timer after failed idle guard")
+    assert runtime_restore["ansible.builtin.command"]["argv"] == [
+        "systemctl",
+        "enable",
+        "--runtime",
+        "--now",
+        "{{ postgres_backup_restore_validation_timer_name }}.timer",
+    ]
     assert "ansible.builtin.fail" in guard_block["rescue"][-1]
     transition = task_named(tasks, "Backup restore validation | Transition workspace under runner lock")
     assert transition["ansible.builtin.script"]["executable"] == "/usr/bin/python3"
@@ -585,26 +602,37 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
     selected_guard = task_named(selected, guard_block_name)
     marker = tmp_path / "timer-stopped"
     restored_marker = tmp_path / "timer-restored"
+    restored_runtime_marker = tmp_path / "timer-restored-runtime"
     selected_timer_stop = nested_task(selected_guard["block"], nested_names[1])
     selected_timer_stop.pop("ansible.builtin.systemd_service")
     selected_timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
     selected_timer_stop["changed_when"] = True
-    selected_restore = nested_task(selected_guard["rescue"], "Backup restore validation | Restore validation timer after failed idle guard")
-    selected_restore.pop("ansible.builtin.systemd_service")
-    selected_restore["ansible.builtin.command"] = {"argv": ["touch", str(restored_marker)]}
-    selected_restore["changed_when"] = True
+    selected_persistent_restore = nested_task(
+        selected_guard["rescue"],
+        "Backup restore validation | Restore persistent validation timer after failed idle guard",
+    )
+    selected_persistent_restore.pop("ansible.builtin.systemd_service")
+    selected_persistent_restore["ansible.builtin.command"] = {"argv": ["touch", str(restored_marker)]}
+    selected_persistent_restore["changed_when"] = True
+    selected_runtime_restore = nested_task(
+        selected_guard["rescue"],
+        "Backup restore validation | Restore runtime-only validation timer after failed idle guard",
+    )
+    selected_runtime_restore["ansible.builtin.command"] = {"argv": ["touch", str(restored_runtime_marker)]}
+    selected_runtime_restore["changed_when"] = True
     selected_transition = task_named(selected, ordered[-1])
     test_group = grp.getgrgid(os.getgid()).gr_name
     selected_transition["ansible.builtin.script"]["cmd"] = selected_transition["ansible.builtin.script"]["cmd"].replace(
         "postgres-restore", test_group
     )
 
-    systemctl_state = "active" if scenario == "interrupted-active" else scenario
+    systemctl_state = "active" if scenario in {"interrupted-active", "active-runtime"} else scenario
+    timer_enablement = "enabled-runtime" if scenario == "active-runtime" else "enabled"
     systemctl = tmp_path / "systemctl"
     systemctl.write_text(
         f'#!/bin/sh\nstate={shlex.quote(systemctl_state)}\ncase "$1:$2" in\n'
         " show:--property=LoadState) echo loaded ;;\n"
-        f" is-enabled:*) echo enabled ;;\n"
+        f" is-enabled:*) echo {shlex.quote(timer_enablement)} ;;\n"
         f" show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; "
         "printf 'inactive\\n\\n'; if test \"$state\" = active; then echo active; else echo inactive; fi ;;\n"
         f" list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; "
@@ -715,6 +743,7 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         assert not transition_marker.exists()
         assert not list(workspace.glob("run-*"))
         assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
     elif scenario == "pending-run":
         assert result.returncode != 0
         assert "Finish or recover the previous validation runs" in result.stdout
@@ -724,6 +753,7 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         assert not transition_marker.exists()
         assert pending_run.is_dir()
         assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
     elif scenario == "locked":
         assert result.returncode != 0
         assert "runner lock is held by another validation" in result.stdout
@@ -733,6 +763,7 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         assert not transition_marker.exists()
         assert not list(workspace.glob("run-*"))
         assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
     elif scenario == "delayed-runner":
         assert result.returncode != 0
         assert "has opened the current runner" in result.stdout
@@ -742,6 +773,7 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         assert not transition_marker.exists()
         assert not list(workspace.glob("run-*"))
         assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
     elif scenario == "interrupted-active":
         assert result.returncode != 0
         assert "any active or queued validation service must finish" in result.stdout
@@ -751,6 +783,17 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         assert transition_marker.exists()
         assert not list(workspace.glob("run-*"))
         assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
+    elif scenario == "active-runtime":
+        assert result.returncode != 0
+        assert "any active or queued validation service must finish" in result.stdout
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
+        assert not list(workspace.glob("run-*"))
+        assert not restored_marker.exists()
+        assert restored_runtime_marker.exists()
     else:
         assert result.returncode != 0
         assert "any active or queued validation service must finish" in result.stdout
@@ -760,6 +803,7 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         assert not transition_marker.exists()
         assert not list(workspace.glob("run-*"))
         assert restored_marker.exists()
+        assert not restored_runtime_marker.exists()
 
 
 @pytest.mark.integration

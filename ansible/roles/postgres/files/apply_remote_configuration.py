@@ -102,7 +102,83 @@ def snapshot_staged_file(path: Path, label: str) -> tuple[bytes, int]:
     return path.read_bytes(), stat.S_IMODE(source_stat.st_mode)
 
 
+def cleanup_owned_staging(
+    config_dir: Path,
+    staging_dir: Path,
+    staged_runner: Path,
+    runner_path: Path,
+    *,
+    strict: bool,
+) -> None:
+    try:
+        staging_stat = os.lstat(staging_dir)
+    except FileNotFoundError:
+        staging_stat = None
+    except OSError as error:
+        if strict:
+            fail(f"Unable to inspect invocation-owned transition staging: {error.strerror}.")
+        staging_stat = None
+    if staging_stat is not None:
+        if (
+            not stat.S_ISDIR(staging_stat.st_mode)
+            or staging_stat.st_uid != os.geteuid()
+            or stat.S_IMODE(staging_stat.st_mode) & 0o077
+            or staging_dir.parent != config_dir
+            or not staging_dir.name.startswith(".transition-")
+        ):
+            if strict:
+                fail("Invocation-owned transition staging has an unexpected type, owner, or path.")
+        else:
+            try:
+                shutil.rmtree(staging_dir)
+            except OSError as error:
+                if strict:
+                    fail(f"Unable to remove invocation-owned transition staging: {error.strerror}.")
+    try:
+        staged_stat = os.lstat(staged_runner)
+    except FileNotFoundError:
+        staged_stat = None
+    except OSError as error:
+        if strict:
+            fail(f"Unable to inspect invocation-owned staged runner: {error.strerror}.")
+        staged_stat = None
+    if staged_stat is not None:
+        if (
+            not stat.S_ISREG(staged_stat.st_mode)
+            or staged_stat.st_uid != os.geteuid()
+            or staged_runner.parent != runner_path.parent
+            or not staged_runner.name.startswith(runner_path.name + ".transition-")
+        ):
+            if strict:
+                fail("Invocation-owned staged runner has an unexpected type, owner, or path.")
+        else:
+            try:
+                staged_runner.unlink(missing_ok=True)
+            except OSError as error:
+                if strict:
+                    fail(f"Unable to remove invocation-owned staged runner: {error.strerror}.")
+
+
+def cleanup_main(args: list[str]) -> None:
+    if len(args) != 3:
+        fail("Expected --cleanup CONFIG_DIR STAGING_DIR RUNNER_PATH.")
+    config_dir = Path(args[0])
+    staging_dir = Path(args[1])
+    runner_path = Path(args[2])
+    if not all(path.is_absolute() for path in (config_dir, staging_dir, runner_path)):
+        fail("Remote configuration cleanup paths must be absolute.")
+    if staging_dir.parent != config_dir or not staging_dir.name.startswith(".transition-"):
+        fail("Remote configuration staging directory is not an invocation-owned transition path.")
+    staged_runner = runner_path.parent / (runner_path.name + staging_dir.name)
+    os.umask(0o077)
+    cleanup_owned_staging(config_dir, staging_dir, staged_runner, runner_path, strict=True)
+    print("POSTGRES_BACKUP_REMOTE_CONFIGURATION_STAGING=CLEANED")
+
+
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--cleanup":
+        cleanup_main(sys.argv[2:])
+        return
     if len(sys.argv) != 6:
         fail("Expected STATE_DIR CONFIG_DIR STAGING_DIR STAGED_RUNNER RUNNER_PATH.")
     state_dir = Path(sys.argv[1])
@@ -284,32 +360,7 @@ def main() -> None:
             fail(f"Unable to apply PostgreSQL remote backup configuration: {detail}.")
         print("POSTGRES_BACKUP_REMOTE_CONFIGURATION=APPLIED")
     finally:
-        try:
-            staged_stat = os.lstat(staged_runner)
-        except OSError:
-            staged_stat = None
-        if (
-            staged_stat is not None
-            and stat.S_ISREG(staged_stat.st_mode)
-            and staged_stat.st_uid == os.geteuid()
-            and staged_runner.parent == runner_path.parent
-            and staged_runner.name.startswith(runner_path.name + ".transition-")
-        ):
-            with contextlib.suppress(OSError):
-                staged_runner.unlink(missing_ok=True)
-        try:
-            staging_stat = os.lstat(staging_dir)
-        except OSError:
-            staging_stat = None
-        if (
-            staging_stat is not None
-            and stat.S_ISDIR(staging_stat.st_mode)
-            and staging_stat.st_uid == os.geteuid()
-            and staging_dir.parent == config_dir
-            and staging_dir.name.startswith(".transition-")
-        ):
-            with contextlib.suppress(OSError):
-                shutil.rmtree(staging_dir)
+        cleanup_owned_staging(config_dir, staging_dir, staged_runner, runner_path, strict=False)
         if lock_fd is not None:
             os.close(lock_fd)
 

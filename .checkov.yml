@@ -31,6 +31,8 @@ skip-check:
   - "CKV2_ANSIBLE_3:ansible/roles/service_common/tasks/postgres_operator[.]yml$"
   - "CKV2_ANSIBLE_3:ansible/roles/podman/tasks/firewall_compatibility[.]yml$"
   - "CKV2_ANSIBLE_3:ansible/roles/postgres/tasks/sub_tasks/backup_restore_validation_setup[.]yml$"
+  # Fail-closed setup exclusion and staging cleanup preserve failures; always removes only the acquired lock or invocation-owned staging.
+  - "CKV2_ANSIBLE_3:ansible/roles/postgres/tasks/sub_tasks/backup_remote_setup[.]yml$"
   # Fail-closed manifest validation must abort before credentials or files can change.
   - "CKV2_ANSIBLE_3:ansible/roles/postgres/tasks/sub_tasks/backup_remote_secret_manifest_validate[.]yml$"
   - "CKV2_ANSIBLE_3:ansible/roles/native_services/tasks/keepalived[.]yml$"

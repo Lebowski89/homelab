@@ -201,13 +201,57 @@ credentials to Infisical, and provide any safe provider options. Then:
    drain before setup changes configuration. Configuration updates stage into
    invocation-private `.transition-*` directories; obsolete provider files are
    removed before the managed-secret manifest is published, and a failed
-   apply rolls back configuration, manifest and runner changes. An existing
-   configuration without recorded maintenance identity must first run setup
-   once with the currently installed maintenance timer name and runner path
-   matching the installed service unit. Changing both the maintenance timer
-   name and the runner path is rejected; complete those changes in separate
-   setup runs so an old timer cannot prune a replacement repository. Keep
-   existing recovery points throughout.
+   apply rolls back configuration, manifest and runner changes. Changing both
+   the maintenance timer name and the runner path is rejected; complete those
+   changes in separate setup runs so an old timer cannot prune a replacement
+   repository. Keep existing recovery points throughout.
+
+### Upgrading without a recorded maintenance identity
+
+Earlier remote-backup installations can have a live maintenance service unit
+and managed credential files without `.managed-maintenance-unit`. Do not remove
+the old unit first. The supported bootstrap and recovery procedure is:
+
+1. Keep or restore the previously installed
+   `<postgres_backup_remote_maintenance_timer_name>.service` unit file whose
+   `ExecStart` matches the configured runner path and `maintenance` argument.
+2. Run `skynet run postgres backup-remote-setup` once with the old maintenance
+   timer name and runner path unchanged so setup records
+   `.managed-maintenance-unit` in the locked configuration transaction.
+3. Only after that run succeeds, change the maintenance timer name in one
+   setup run and change the runner path in a separate later setup run.
+
+If the unit was already removed, restore that service unit from the prior
+deployment or backup before step 2. Setup intentionally refuses to replace
+credentials while maintenance authority is unrecorded; manual retirement is
+not a substitute for recording identity.
+
+### Configuration setup exclusion and abandoned staging
+
+Remote configuration setup acquires a host-local atomic exclusion directory at
+`<postgres_backup_remote_state_dir>/configuration-setup.lock` before reading
+the managed-secret manifest and holds it through credential publication, runner
+installation, and systemd timer convergence. A concurrent configuration setup
+fails closed before manifest inspection. Normal failures release only the lock
+that this invocation acquired.
+
+Failures during staging or application remove this invocation's
+`.transition-*` staging directory and matching staged runner. After an abrupt
+interruption such as a killed controller process or host crash, first confirm
+no setup, helper, or backup operation is active. Then inspect the stale lock
+and abandoned root-owned staging paths (the defaults shown require adjustment
+when the path variables are overridden):
+
+```sh
+find /etc/restic/postgres-logical-backup -mindepth 1 -maxdepth 1 -type d -name '.transition-*' -print
+find /usr/local/sbin -mindepth 1 -maxdepth 1 -type f -name 'postgres-logical-backup-remote.transition-*' -print
+rmdir /var/lib/postgres-logical-backup-remote/configuration-setup.lock
+```
+
+Remove only the listed abandoned `.transition-*` directory and matching staged
+runner after verifying ownership and that no setup is active. Never remove the
+live repository, password, backend environment, managed-secret manifest,
+`.managed-maintenance-unit`, or another active invocation's staging.
 
 Normal role execution and setup never initialize, upload, forget, or prune.
 All remote actions first probe `restic cat config`. Explicit initialization
@@ -281,12 +325,13 @@ When changing the validation identity or work root, setup stops and disables
 the validation timer before changing workspace ownership. It refuses to
 continue while an active validation service or queued systemd start exists and
 never terminates an active validation; let it finish and retry. When that
-pre-mutation idle guard fails, setup restores a previously enabled validation
-timer only if no transition marker exists and the installed runner and
-workspace are still a consistent pair; otherwise it leaves the timer stopped
-and fails the run. A failed recovery preserves any inherited transition
-marker, and the rescue handler always re-fails the play after restoring timer
-state. The workspace
+pre-mutation idle guard fails, setup restores a persistently enabled validation
+timer with persistent enablement and a runtime-only `enabled-runtime` timer
+with `systemctl enable --runtime --now`, but only if no transition marker
+exists and the installed runner and workspace are still a consistent pair;
+otherwise it leaves the timer stopped and fails the run. A failed recovery
+preserves any inherited transition marker, and the rescue handler always
+re-fails the play after restoring timer state. The workspace
 transition takes the runner's existing `validation.lock` without replacing its
 inode and holds that lock across the pending-run inspection, runner replacement
 and workspace ownership change. It also refuses when any process already has

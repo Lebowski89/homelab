@@ -259,7 +259,7 @@
           The validation timer must be stopped and any active or queued validation
           service must finish before changing the workspace owner group.
   rescue:
-    - name: Backup restore validation | Restore validation timer after failed idle guard
+    - name: Backup restore validation | Record safe validation timer recovery state
       when:
         - not ansible_check_mode
         - >-
@@ -278,10 +278,29 @@
               in (postgres_backup_restore_validation_runner_content.content | default('') | b64decode)
             )
           )
+      ansible.builtin.set_fact:
+        postgres_backup_restore_validation_safe_timer_restore_state: >-
+          {{ postgres_backup_restore_validation_timer_enablement.stdout | default('') | trim }}
+
+    - name: Backup restore validation | Restore persistent validation timer after failed idle guard
+      when:
+        - postgres_backup_restore_validation_safe_timer_restore_state | default('') == 'enabled'
       ansible.builtin.systemd_service:
         name: "{{ postgres_backup_restore_validation_timer_name }}.timer"
         enabled: true
         state: started
+
+    - name: Backup restore validation | Restore runtime-only validation timer after failed idle guard
+      when:
+        - postgres_backup_restore_validation_safe_timer_restore_state | default('') == 'enabled-runtime'
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - enable
+          - --runtime
+          - --now
+          - "{{ postgres_backup_restore_validation_timer_name }}.timer"
+      changed_when: true
 
     - name: Backup restore validation | Report workspace transition guard failure
       ansible.builtin.fail:
