@@ -5,12 +5,11 @@
     {"source": "password", "dest": {{ postgres_backup_remote_password_file | tojson }}},
     {"source": "environment", "dest": {{ postgres_backup_remote_environment_file | tojson }}},
 {% for postgres_backup_remote_secret_file in postgres_backup_remote_resolved_secret_files %}
-    {"source": {{ postgres_backup_remote_secret_file.path.split('/')[-1] | tojson }}, "dest": {{ postgres_backup_remote_secret_file.path | tojson }}},
+    {"source": {{ ("secret-" ~ loop.index0) | tojson }}, "dest": {{ postgres_backup_remote_secret_file.path | tojson }}},
 {% endfor %}
-    {"source": "manifest", "dest": {{ postgres_backup_remote_managed_secret_files_manifest | tojson }}}
-{% else %}
-    {"source": "manifest", "dest": {{ postgres_backup_remote_managed_secret_files_manifest | tojson }}}
 {% endif %}
+    {"source": "maintenance-state", "dest": {{ (postgres_backup_remote_config_dir ~ "/.managed-maintenance-unit") | tojson }}}
   ],
+  "manifest": {"source": "manifest", "dest": {{ postgres_backup_remote_managed_secret_files_manifest | tojson }}},
   "removals": {{ postgres_backup_remote_configuration_removals | tojson }}
 }

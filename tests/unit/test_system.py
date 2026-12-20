@@ -35,6 +35,8 @@ def _instrument_system_tasks(tasks):
         "group",
         "user",
         "template",
+        "tempfile",
+        "script",
         "find",
         "dnf",
         "command",
@@ -132,6 +134,24 @@ class ActionModule(ActionBase):
         state_path = Path(v['fixture_state'])
         state = json.loads(state_path.read_text())
         result = {'changed': False, 'rc': 0, 'stdout': '', 'stdout_lines': []}
+        if module == 'tempfile':
+            counter = state.get('fixture_tempfile_counter', 0) + 1
+            state['fixture_tempfile_counter'] = counter
+            parent = Path(options.get('path', '/tmp'))
+            result['path'] = str(parent / (options.get('prefix', '.ansible-') + f'fixture-{counter}'))
+            result['changed'] = True
+            state_path.write_text(json.dumps(state))
+            return result
+        if module == 'script':
+            command_text = str(options.get('cmd', ''))
+            if 'apply_remote_configuration.py' in command_text:
+                result['stdout'] = 'POSTGRES_BACKUP_REMOTE_CONFIGURATION=UNCHANGED'
+            elif 'transition_restore_validation_workspace.py' in command_text:
+                result['stdout'] = 'POSTGRES_BACKUP_RESTORE_VALIDATION_TRANSITION=COMPLETE'
+            else:
+                result['stdout'] = ''
+            result['stdout_lines'] = [result['stdout']] if result['stdout'] else []
+            return result
         journal_settings = '/etc/systemd/journald.conf.d/zz-skynet-storage.conf'
         journal_receipt = '/var/lib/skynet-journald-storage.applied'
         syslog_rule = '/etc/logrotate.d/rsyslog'

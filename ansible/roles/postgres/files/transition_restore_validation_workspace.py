@@ -87,8 +87,8 @@ def main() -> None:
         fail("Restore-validation work root and lock file must be absolute paths.")
     if lock_file != work_root / "validation.lock":
         fail("Restore-validation lock file must be the runner lock beneath the work root.")
-    if staged_runner.parent != runner_path.parent or staged_runner == runner_path:
-        fail("Staged restore-validation runner must be beside the installed runner.")
+    if staged_runner.parent != runner_path.parent or not staged_runner.name.startswith(runner_path.name + ".transition-"):
+        fail("Staged restore-validation runner must be an invocation-owned sibling of the installed runner.")
     if not group_name or "/" in group_name or "\n" in group_name:
         fail("Restore-validation group name is unsafe.")
 
@@ -173,6 +173,7 @@ def main() -> None:
         if marker_stat is not None and (not stat.S_ISREG(marker_stat.st_mode) or marker_stat.st_uid != os.geteuid()):
             fail("Restore-validation transition marker has an unexpected type or owner.")
 
+        marker_existed = marker_stat is not None
         previous_group = root_stat.st_gid
         previous_mode = stat.S_IMODE(root_stat.st_mode)
         marker_fd = os.open(
@@ -207,7 +208,7 @@ def main() -> None:
                     atomic_replace(runner_path.parent, runner_path, old_runner, old_runner_mode)
             except OSError:
                 rollback_ok = False
-            if rollback_ok:
+            if rollback_ok and not marker_existed:
                 try:
                     transition_marker.unlink(missing_ok=True)
                     sync_directory(work_root)

@@ -188,15 +188,26 @@ credentials to Infisical, and provide any safe provider options. Then:
    timers. On a repository replacement, keep
    `postgres_backup_remote_maintenance_enabled: false` on the full PostgreSQL
    inventory until the new recovery and protected copy are verified. Setup
-   stops and disables the configured maintenance timer and any previous managed
-   maintenance timers discovered by their runner service command before
-   changing credentials, and refuses to proceed while a maintenance start is
-   active or queued in systemd. Existing maintenance is not terminated; let it
-   finish and retry. Credential and runner replacement is serialized under the
-   runner's existing `remote.lock`, so direct upload and maintenance
-   invocations also drain before setup changes configuration. After the new
-   maintenance job is managed, setup retires previous managed maintenance unit
-   files and reloads systemd. Keep existing recovery points throughout.
+   records the managed maintenance timer name and runner path in
+   `<postgres_backup_remote_config_dir>/.managed-maintenance-unit` as part of
+   the locked configuration transaction. Before changing credentials, setup
+   stops and disables the configured maintenance timer and any previously
+   recorded maintenance timer, and refuses to proceed while a maintenance start
+   is active or queued in systemd. Existing maintenance is not terminated; let
+   it finish and retry. Previous managed maintenance timer and service unit
+   files are retired and systemd is reloaded before the new credentials are
+   applied. Credential and runner replacement is serialized under the runner's
+   existing `remote.lock`, so direct upload and maintenance invocations also
+   drain before setup changes configuration. Configuration updates stage into
+   invocation-private `.transition-*` directories; obsolete provider files are
+   removed before the managed-secret manifest is published, and a failed
+   apply rolls back configuration, manifest and runner changes. An existing
+   configuration without recorded maintenance identity must first run setup
+   once with the currently installed maintenance timer name and runner path
+   matching the installed service unit. Changing both the maintenance timer
+   name and the runner path is rejected; complete those changes in separate
+   setup runs so an old timer cannot prune a replacement repository. Keep
+   existing recovery points throughout.
 
 Normal role execution and setup never initialize, upload, forget, or prune.
 All remote actions first probe `restic cat config`. Explicit initialization
@@ -269,7 +280,13 @@ metrics.
 When changing the validation identity or work root, setup stops and disables
 the validation timer before changing workspace ownership. It refuses to
 continue while an active validation service or queued systemd start exists and
-never terminates an active validation; let it finish and retry. The workspace
+never terminates an active validation; let it finish and retry. When that
+pre-mutation idle guard fails, setup restores a previously enabled validation
+timer only if no transition marker exists and the installed runner and
+workspace are still a consistent pair; otherwise it leaves the timer stopped
+and fails the run. A failed recovery preserves any inherited transition
+marker, and the rescue handler always re-fails the play after restoring timer
+state. The workspace
 transition takes the runner's existing `validation.lock` without replacing its
 inode and holds that lock across the pending-run inspection, runner replacement
 and workspace ownership change. It also refuses when any process already has
