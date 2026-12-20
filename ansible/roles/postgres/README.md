@@ -389,6 +389,7 @@
 | Remote logical backup ¦ Identify the existing maintenance timer | ansible.builtin.command | False |  |
 | Remote logical backup ¦ Stop and disable the existing maintenance timer | ansible.builtin.systemd_service | True |  |
 | Remote logical backup ¦ Read the maintenance timer and service activity | ansible.builtin.command | True |  |
+| Remote logical backup ¦ Read pending maintenance unit jobs | ansible.builtin.command | True |  |
 | Remote logical backup ¦ Require maintenance to be idle before changing credentials | ansible.builtin.assert | True |  |
 | Remote logical backup ¦ Write repository location | ansible.builtin.copy | True |  |
 | Remote logical backup ¦ Write repository password | ansible.builtin.copy | True |  |
@@ -416,6 +417,11 @@
 | Backup restore validation ¦ Validate configuration | ansible.builtin.assert | False |  |
 | Backup restore validation ¦ Inspect workspace before changing its owner group | ansible.builtin.stat | True |  |
 | Backup restore validation ¦ Reject a workspace alias or unexpected owner | ansible.builtin.assert | True |  |
+| Backup restore validation ¦ Identify the existing validation timer | ansible.builtin.command | True |  |
+| Backup restore validation ¦ Stop and disable the existing validation timer | ansible.builtin.systemd_service | True |  |
+| Backup restore validation ¦ Read the validation timer and service activity | ansible.builtin.command | True |  |
+| Backup restore validation ¦ Read pending validation unit jobs | ansible.builtin.command | True |  |
+| Backup restore validation ¦ Require validation service to be idle before changing workspace | ansible.builtin.assert | True |  |
 | Backup restore validation ¦ Inspect previous workspace ownership | ansible.builtin.find | True |  |
 | Backup restore validation ¦ Reject abandoned previous-identity workspaces | ansible.builtin.assert | True |  |
 | Backup restore validation ¦ Create a private restore group | ansible.builtin.group | True |  |
