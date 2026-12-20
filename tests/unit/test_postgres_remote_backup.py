@@ -23,6 +23,7 @@ MAIN_TASKS_PATH = ROLE_PATH / "tasks/main.yml"
 REMOTE_SETUP_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_remote_setup.yml"
 REMOTE_ACTION_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_remote_action.yml"
 REMOTE_SECRET_RECONCILE_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_remote_secret_reconcile.yml"
+REMOTE_SECRET_MANIFEST_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_remote_secret_manifest_validate.yml"
 LOCAL_RUNNER_TEMPLATE_PATH = ROLE_PATH / "templates/postgres-logical-backup.sh.j2"
 REMOTE_RUNNER_TEMPLATE_PATH = ROLE_PATH / "templates/postgres-logical-backup-remote.sh.j2"
 REMOTE_ENV_TEMPLATE_PATH = ROLE_PATH / "templates/postgres-logical-backup-remote.env.j2"
@@ -564,6 +565,14 @@ def test_secret_reconciliation_check_mode_plans_without_mutating_files(tmp_path:
     assert unrelated.read_text() == "operator"
     assert manifest.read_text() == f"{old_key}\n"
 
+    manifest.write_text(f"{old_key}\n\n")
+    rejected = run_setup_check(tmp_path, remote_manage=True, repository="local:replacement", secret_files=[], config_dir=config_dir)
+    assert rejected.returncode != 0
+    assert "Validate raw manifest line endings" in rejected.stdout
+    assert "Install Restic package" not in rejected.stdout
+    assert "Write repository location" not in rejected.stdout
+    assert old_key.read_text() == "old"
+
 
 @pytest.mark.integration
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
@@ -575,7 +584,7 @@ def test_managed_secret_manifest_repairs_exact_legacy_content_and_converges(tmp_
         path.touch()
     manifest = config_dir / ".managed-secret-files"
     manifest.write_text("".join(f"{path}\\n" for path in paths))
-    tasks = yaml.safe_load(REMOTE_SECRET_RECONCILE_TASKS_PATH.read_text())
+    tasks = yaml.safe_load(REMOTE_SECRET_MANIFEST_TASKS_PATH.read_text()) + yaml.safe_load(REMOTE_SECRET_RECONCILE_TASKS_PATH.read_text())
     # Keep the real reconciliation on a non-root test runner.
     publish = task_named(tasks, "Remote logical backup secret reconciliation | Publish managed-file manifest atomically")
     publish["ansible.builtin.copy"].pop("owner")
@@ -769,6 +778,67 @@ def test_backend_environment_template_quotes_values_as_literal_assignments(tmp_p
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.splitlines() == ["value with spaces", f"$(touch {marker})"]
     assert not marker.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("maintenance_state", ["active", "inactive"])
+def test_repository_configuration_waits_for_maintenance_to_finish(tmp_path: Path, maintenance_state: str):
+    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    pause = task_named(tasks, "Remote logical backup | Establish requested maintenance pause before changing credentials")
+    write = task_named(tasks, "Remote logical backup | Write repository location")
+    assert tasks.index(pause) < tasks.index(write)
+    timer_stop = task_named(pause["block"], "Remote logical backup | Stop and disable the existing maintenance timer")
+    assert timer_stop.pop("ansible.builtin.systemd_service") == {
+        "name": "{{ postgres_backup_remote_maintenance_timer_name }}.timer",
+        "enabled": False,
+        "state": "stopped",
+    }
+    marker = tmp_path / "timer-stopped"
+    timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
+    timer_stop["changed_when"] = True
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(
+        f'#!/bin/sh\ncase "$2" in\n'
+        f" --property=LoadState) echo loaded ;;\n"
+        f" --property=ActiveState) test -f {shlex.quote(str(marker))} && printf 'inactive\\n\\n{maintenance_state}\\n' ;;\n"
+        " *) exit 1 ;;\nesac\n"
+    )
+    systemctl.chmod(0o700)
+    destination = tmp_path / "repository"
+    destination.write_text("local:original\n")
+    write["ansible.builtin.copy"].pop("owner")
+    write["ansible.builtin.copy"].pop("group")
+    playbook = tmp_path / "maintenance.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "environment": {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                    "vars": {
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_maintenance_enabled": False,
+                        "postgres_backup_remote_maintenance_timer_name": "test-maintenance",
+                        "postgres_backup_remote_repository_file": str(destination),
+                        "postgres_backup_remote_repository": "local:replacement",
+                    },
+                    "tasks": [pause, write],
+                }
+            ]
+        )
+    )
+    result = subprocess.run([ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)], check=False, capture_output=True, text=True)
+    assert marker.exists(), result.stdout + result.stderr
+    if maintenance_state == "active":
+        assert result.returncode != 0
+        assert "any running maintenance service must finish" in result.stdout
+        assert destination.read_text() == "local:original\n"
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert destination.read_text() == "local:replacement\n"
 
 
 def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():

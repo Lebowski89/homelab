@@ -186,8 +186,11 @@ credentials to Infisical, and provide any safe provider options. Then:
 7. Verify a restore and a separate copy outside the source writer's access.
    Set `postgres_backup_remote_enabled: true`, rerun setup, and verify the
    timers. On a repository replacement, keep
-   `postgres_backup_remote_maintenance_enabled: false` until the new recovery
-   and protected copy are verified. Keep existing recovery points throughout.
+   `postgres_backup_remote_maintenance_enabled: false` on the full PostgreSQL
+   inventory until the new recovery and protected copy are verified. Setup
+   stops and disables a previous maintenance timer before changing credentials
+   and refuses to proceed while maintenance is still running. Keep existing
+   recovery points throughout.
 
 Normal role execution and setup never initialize, upload, forget, or prune.
 All remote actions first probe `restic cat config`. Explicit initialization

@@ -288,6 +288,45 @@
     loop_var: postgres_backup_remote_option
     label: additional-option
 
+- name: Remote logical backup | Build desired managed secret-file paths
+  when: postgres_backup_remote_manage
+  no_log: true
+  diff: false
+  ansible.builtin.set_fact:
+    postgres_backup_remote_desired_secret_file_paths: >-
+      {{
+        (
+          postgres_backup_remote_secret_files
+          | map(attribute='path')
+          | list
+          | sort
+        )
+        if postgres_backup_remote_repository | trim | length > 0
+        else []
+      }}
+
+- name: Remote logical backup | Validate existing managed secret manifest
+  when: postgres_backup_remote_manage
+  ansible.builtin.include_tasks:
+    file: backup_remote_secret_manifest_validate.yml
+    apply:
+      tags:
+        - postgres
+        - postgres_backup_remote_setup
+        - postgres_backup_remote_init
+        - postgres_backup_remote_run
+        - postgres_backup_remote_maintenance
+        - postgres_backup_restore_validation_setup
+        - postgres_backup_restore_validation_run
+  tags:
+    - postgres
+    - postgres_backup_remote_setup
+    - postgres_backup_remote_init
+    - postgres_backup_remote_run
+    - postgres_backup_remote_maintenance
+    - postgres_backup_restore_validation_setup
+    - postgres_backup_restore_validation_run
+
 - name: Remote logical backup | Install Restic package
   when:
     - postgres_backup_remote_manage
@@ -551,6 +590,52 @@
         | length == 0
     fail_msg: PostgreSQL remote backup credential resolution returned an empty value.
 
+- name: Remote logical backup | Establish requested maintenance pause before changing credentials
+  when:
+    - postgres_backup_remote_manage
+    - not postgres_backup_remote_maintenance_enabled
+  any_errors_fatal: true
+  block:
+    - name: Remote logical backup | Identify the existing maintenance timer
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=LoadState
+          - --value
+          - "{{ postgres_backup_remote_maintenance_timer_name }}.timer"
+      register: postgres_backup_remote_maintenance_timer_status
+      changed_when: false
+      check_mode: false
+
+    - name: Remote logical backup | Stop and disable the existing maintenance timer
+      when: postgres_backup_remote_maintenance_timer_status.stdout | trim != 'not-found'
+      ansible.builtin.systemd_service:
+        name: "{{ postgres_backup_remote_maintenance_timer_name }}.timer"
+        enabled: false
+        state: stopped
+
+    - name: Remote logical backup | Read the maintenance timer and service activity
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState
+          - --value
+          - "{{ postgres_backup_remote_maintenance_timer_name }}.timer"
+          - "{{ postgres_backup_remote_maintenance_timer_name }}.service"
+      register: postgres_backup_remote_maintenance_activity
+      changed_when: false
+
+    - name: Remote logical backup | Require maintenance to be idle before changing credentials
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - postgres_backup_remote_maintenance_activity.stdout.split() | length == 2
+          - postgres_backup_remote_maintenance_activity.stdout.split() | difference(['inactive', 'failed']) | length == 0
+        fail_msg: The maintenance timer must be stopped and any running maintenance service must finish before retrying.
+
 - name: Remote logical backup | Write repository location
   when:
     - postgres_backup_remote_manage
@@ -637,23 +722,6 @@
   loop_control:
     loop_var: postgres_backup_remote_secret_file
     label: protected-secret-file
-
-- name: Remote logical backup | Build desired managed secret-file paths
-  when: postgres_backup_remote_manage
-  no_log: true
-  diff: false
-  ansible.builtin.set_fact:
-    postgres_backup_remote_desired_secret_file_paths: >-
-      {{
-        (
-          postgres_backup_remote_secret_files
-          | map(attribute='path')
-          | list
-          | sort
-        )
-        if postgres_backup_remote_repository | trim | length > 0
-        else []
-      }}
 
 - name: Remote logical backup | Reconcile managed secret files
   when: postgres_backup_remote_manage
