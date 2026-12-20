@@ -25,6 +25,7 @@ readonly UNSHARE_BIN='{{ postgres_backup_restore_validation_unshare_path | strin
 readonly VALIDATION_USER=postgres-restore
 readonly PROC_ROOT="${POSTGRES_BACKUP_RESTORE_VALIDATION_PROC_ROOT:-/proc}"
 readonly LOCK_FILE="$WORK_ROOT/validation.lock"
+readonly TRANSITION_MARKER="$WORK_ROOT/.validation-transition"
 readonly INITDB="$POSTGRES_BIN_DIR/initdb"
 readonly PG_CTL="$POSTGRES_BIN_DIR/pg_ctl"
 readonly CREATEDB="$POSTGRES_BIN_DIR/createdb"
@@ -668,6 +669,13 @@ if ! flock --nonblock 9; then
   log "Another PostgreSQL backup restore validation is already running; skipping."
   log "POSTGRES_BACKUP_RESTORE_VALIDATION_RESULT=SKIPPED_OVERLAP"
   exit 0
+fi
+
+if [[ -e "$TRANSITION_MARKER" || -L "$TRANSITION_MARKER" ]]; then
+  trap - EXIT INT TERM
+  log "ERROR: Restore-validation workspace transition is incomplete; refusing to validate." >&2
+  log "POSTGRES_BACKUP_RESTORE_VALIDATION_RESULT=INCOMPLETE_TRANSITION"
+  exit 1
 fi
 
 ATTEMPT_EPOCH="$(date +%s)"

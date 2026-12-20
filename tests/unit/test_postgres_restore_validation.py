@@ -504,10 +504,20 @@ def test_validation_host_and_remote_capability_are_required_before_mutation():
 
 @pytest.mark.integration
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
-@pytest.mark.parametrize("scenario", ["active", "queued", "pending-run", "locked", "empty"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["active", "queued", "pending-run", "locked", "delayed-runner", "interrupted", "empty"],
+)
 def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_path: Path, scenario: str):
     tasks = yaml.safe_load(SETUP_TASKS_PATH.read_text())
+    detection_order = [
+        "Backup restore validation | Inspect pending workspace transition marker",
+        "Backup restore validation | Inspect installed host-local runner",
+        "Backup restore validation | Read installed host-local runner",
+        "Backup restore validation | Determine whether workspace migration is required",
+    ]
     guard_order = [
+        *detection_order,
         "Backup restore validation | Identify the existing validation timer",
         "Backup restore validation | Stop and disable the existing validation timer",
         "Backup restore validation | Read the validation timer and service activity",
@@ -522,7 +532,7 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
     assert [tasks.index(task_named(tasks, name)) for name in guard_order] == sorted(
         tasks.index(task_named(tasks, name)) for name in guard_order
     )
-    timer_stop = task_named(tasks, guard_order[1])
+    timer_stop = task_named(tasks, guard_order[5])
     assert timer_stop["ansible.builtin.systemd_service"] == {
         "name": "{{ postgres_backup_restore_validation_timer_name }}.timer",
         "enabled": False,
@@ -532,10 +542,10 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
     assert transition["ansible.builtin.script"]["executable"] == "/usr/bin/python3"
     assert "/files/transition_restore_validation_workspace.py" in transition["ansible.builtin.script"]["cmd"]
 
-    selected_names = guard_order[:5] + [guard_order[-1]]
+    selected_names = [*detection_order, *guard_order[4:9], guard_order[-1]]
     selected = [copy.deepcopy(task_named(tasks, name)) for name in selected_names]
     marker = tmp_path / "timer-stopped"
-    selected_timer_stop = task_named(selected, guard_order[1])
+    selected_timer_stop = task_named(selected, guard_order[5])
     selected_timer_stop.pop("ansible.builtin.systemd_service")
     selected_timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
     selected_timer_stop["changed_when"] = True
@@ -565,6 +575,9 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
     pending_run = workspace / "run-20261220T000000Z-1234-AbCdEf"
     if scenario == "pending-run":
         pending_run.mkdir()
+    transition_marker = workspace / ".validation-transition"
+    if scenario == "interrupted":
+        transition_marker.write_text("incomplete\n", encoding="utf-8")
     runner = tmp_path / "postgres-logical-backup-restore-validate"
     runner.write_text("#!/bin/sh\necho old\n")
     runner.chmod(0o755)
@@ -576,6 +589,23 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
     if scenario == "locked":
         lock_handle = lock_file.open("r+")
         fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    delayed_runner_process = None
+    if scenario == "delayed-runner":
+        delayed_runner_process = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import os, sys, time; os.open(sys.stdin.readline().strip(), os.O_RDONLY); print('ready', flush=True); time.sleep(30)",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert delayed_runner_process.stdin is not None and delayed_runner_process.stdout is not None
+        delayed_runner_process.stdin.write(f"{runner}\n")
+        delayed_runner_process.stdin.flush()
+        assert delayed_runner_process.stdout.readline().strip() == "ready"
 
     try:
         playbook = tmp_path / "workspace-transition.yml"
@@ -599,7 +629,7 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
                                     "exists": True,
                                     "isdir": True,
                                     "uid": 0,
-                                    "gr_name": "postgres",
+                                    "gr_name": "postgres-restore" if scenario == "interrupted" else "postgres",
                                 }
                             },
                         },
@@ -622,16 +652,20 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
             finally:
                 contender.close()
     finally:
+        if delayed_runner_process is not None:
+            delayed_runner_process.terminate()
+            delayed_runner_process.wait(timeout=5)
         if lock_handle is not None:
             lock_handle.close()
 
     assert marker.exists(), result.stdout + result.stderr
     assert lock_file.stat().st_ino == lock_inode
-    if scenario == "empty":
+    if scenario in {"empty", "interrupted"}:
         assert result.returncode == 0, result.stdout + result.stderr
         assert runner.read_text() == "#!/bin/sh\necho new\n"
         assert not staged.exists()
         assert workspace.stat().st_mode & 0o777 == 0o710
+        assert not transition_marker.exists()
         assert not list(workspace.glob("run-*"))
     elif scenario == "pending-run":
         assert result.returncode != 0
@@ -639,6 +673,7 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         assert runner.read_text() == "#!/bin/sh\necho old\n"
         assert not staged.exists()
         assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
         assert pending_run.is_dir()
     elif scenario == "locked":
         assert result.returncode != 0
@@ -646,12 +681,22 @@ def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_pat
         assert runner.read_text() == "#!/bin/sh\necho old\n"
         assert not staged.exists()
         assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
+        assert not list(workspace.glob("run-*"))
+    elif scenario == "delayed-runner":
+        assert result.returncode != 0
+        assert "has opened the current runner" in result.stdout
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert not staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
         assert not list(workspace.glob("run-*"))
     else:
         assert result.returncode != 0
         assert "any active or queued validation service must finish" in result.stdout
         assert runner.read_text() == "#!/bin/sh\necho old\n"
         assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
         assert not list(workspace.glob("run-*"))
 
 
@@ -672,6 +717,22 @@ def test_runner_concurrent_invocation_skips_while_transition_lock_is_held_withou
     assert "POSTGRES_BACKUP_RESTORE_VALIDATION_RESULT=SKIPPED_OVERLAP" in result.stdout
     assert not list(work_root.glob("run-*"))
     assert metrics(tmp_path) == metrics_before
+
+
+@pytest.mark.integration
+def test_runner_refuses_incomplete_workspace_transition(tmp_path: Path):
+    script = render_validator(tmp_path)
+    marker = tmp_path / "work/.validation-transition"
+    marker.write_text("incomplete\n", encoding="utf-8")
+    metrics_before = metrics(tmp_path)
+
+    result = run_validator(script)
+
+    assert result.returncode != 0
+    assert "POSTGRES_BACKUP_RESTORE_VALIDATION_RESULT=INCOMPLETE_TRANSITION" in result.stdout
+    assert not list((tmp_path / "work").glob("run-*"))
+    assert metrics(tmp_path) == metrics_before
+    assert not command_log(tmp_path)
 
 
 def test_systemd_job_converges_validation_host_migration_and_uses_network_online():

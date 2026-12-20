@@ -188,10 +188,15 @@ credentials to Infisical, and provide any safe provider options. Then:
    timers. On a repository replacement, keep
    `postgres_backup_remote_maintenance_enabled: false` on the full PostgreSQL
    inventory until the new recovery and protected copy are verified. Setup
-   stops and disables a previous maintenance timer before changing credentials
-   and refuses to proceed while a maintenance start is active or queued in
-   systemd. Existing maintenance is not terminated; let it finish and retry.
-   Keep existing recovery points throughout.
+   stops and disables the configured maintenance timer and any previous managed
+   maintenance timers discovered by their runner service command before
+   changing credentials, and refuses to proceed while a maintenance start is
+   active or queued in systemd. Existing maintenance is not terminated; let it
+   finish and retry. Credential and runner replacement is serialized under the
+   runner's existing `remote.lock`, so direct upload and maintenance
+   invocations also drain before setup changes configuration. After the new
+   maintenance job is managed, setup retires previous managed maintenance unit
+   files and reloads systemd. Keep existing recovery points throughout.
 
 Normal role execution and setup never initialize, upload, forget, or prune.
 All remote actions first probe `restic cat config`. Explicit initialization
@@ -266,16 +271,22 @@ the validation timer before changing workspace ownership. It refuses to
 continue while an active validation service or queued systemd start exists and
 never terminates an active validation; let it finish and retry. The workspace
 transition takes the runner's existing `validation.lock` without replacing its
-inode and holds that lock across the pending-run inspection, workspace
-ownership change and runner replacement. This serializes manual invocations as
-well as scheduled jobs: a concurrent validator skips as overlapping and no old
-runner can execute against a partially migrated workspace. Inspect the previous
-work root for direct `run-*` children, and reconcile any interrupted run with
-its original validator before installing the new configuration. Verify the old
-work root has no live validation process or pending run before re-enabling the
-timer. An ownership change refuses an existing pending run while holding the
-lock. Keep production's local sockets on peer authentication and keep the
-validation identity out of production groups.
+inode and holds that lock across the pending-run inspection, runner replacement
+and workspace ownership change. It also refuses when any process already has
+the installed runner open, closing the delayed manual-invocation window while
+checking again around replacement. This serializes manual invocations as well
+as scheduled jobs: a concurrent validator skips as overlapping and no old
+runner can execute against a partially migrated workspace. A persistent
+`.validation-transition` marker covers the transition until both runner and
+workspace ownership are consistent; the updated runner refuses to validate
+while that marker exists, and the next setup detects either the marker or an
+older runner independently of the workspace group and completes recovery.
+Inspect the previous work root for direct `run-*` children, and reconcile any
+interrupted run with its original validator before installing the new
+configuration. Verify the old work root has no live validation process or
+pending run before re-enabling the timer. An ownership change refuses an
+existing pending run while holding the lock. Keep production's local sockets on
+peer authentication and keep the validation identity out of production groups.
 Real attempts atomically publish:
 
 - `postgres_backup_restore_validation_last_attempt_timestamp_seconds`

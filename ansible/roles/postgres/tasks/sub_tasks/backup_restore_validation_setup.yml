@@ -126,13 +126,59 @@
       - postgres_backup_restore_validation_work_root_stat.stat.isdir
       - postgres_backup_restore_validation_work_root_stat.stat.uid == 0
 
+- name: Backup restore validation | Inspect pending workspace transition marker
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.stat:
+    path: "{{ postgres_backup_restore_validation_work_root }}/.validation-transition"
+    follow: false
+  register: postgres_backup_restore_validation_transition_marker_stat
+
+- name: Backup restore validation | Inspect installed host-local runner
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.stat:
+    path: "{{ postgres_backup_restore_validation_script_path }}"
+    follow: false
+  register: postgres_backup_restore_validation_runner_stat
+
+- name: Backup restore validation | Read installed host-local runner
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - postgres_backup_restore_validation_runner_stat.stat.exists
+    - postgres_backup_restore_validation_runner_stat.stat.isreg
+  no_log: true
+  diff: false
+  ansible.builtin.slurp:
+    src: "{{ postgres_backup_restore_validation_script_path }}"
+  register: postgres_backup_restore_validation_runner_content
+
+- name: Backup restore validation | Determine whether workspace migration is required
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.set_fact:
+    postgres_backup_restore_validation_transition_required: >-
+      {{
+        (not postgres_backup_restore_validation_work_root_stat.stat.exists)
+        or (postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore')
+        or (postgres_backup_restore_validation_transition_marker_stat.stat.exists | default(false))
+        or (not postgres_backup_restore_validation_runner_stat.stat.exists)
+        or (not postgres_backup_restore_validation_runner_stat.stat.isreg)
+        or (
+          postgres_backup_restore_validation_runner_stat.stat.isreg
+          and 'VALIDATION_USER=postgres-restore' not in (postgres_backup_restore_validation_runner_content.content | default('') | b64decode)
+        )
+      }}
+
 - name: Backup restore validation | Identify the existing validation timer
   when:
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
-    - >-
-      not postgres_backup_restore_validation_work_root_stat.stat.exists
-      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+    - postgres_backup_restore_validation_transition_required | default(false)
   ansible.builtin.command:
     argv:
       - systemctl
@@ -148,9 +194,7 @@
   when:
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
-    - >-
-      not postgres_backup_restore_validation_work_root_stat.stat.exists
-      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+    - postgres_backup_restore_validation_transition_required | default(false)
     - postgres_backup_restore_validation_timer_status.stdout | trim != 'not-found'
   ansible.builtin.systemd_service:
     name: "{{ postgres_backup_restore_validation_timer_name }}.timer"
@@ -162,9 +206,7 @@
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
     - not ansible_check_mode
-    - >-
-      not postgres_backup_restore_validation_work_root_stat.stat.exists
-      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+    - postgres_backup_restore_validation_transition_required | default(false)
   ansible.builtin.command:
     argv:
       - systemctl
@@ -181,9 +223,7 @@
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
     - not ansible_check_mode
-    - >-
-      not postgres_backup_restore_validation_work_root_stat.stat.exists
-      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+    - postgres_backup_restore_validation_transition_required | default(false)
   ansible.builtin.command:
     argv:
       - systemctl
@@ -200,9 +240,7 @@
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
     - not ansible_check_mode
-    - >-
-      not postgres_backup_restore_validation_work_root_stat.stat.exists
-      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+    - postgres_backup_restore_validation_transition_required | default(false)
   ansible.builtin.assert:
     that:
       - postgres_backup_restore_validation_activity.stdout.split() | length == 2
@@ -254,9 +292,7 @@
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
     - not ansible_check_mode
-    - >-
-      not postgres_backup_restore_validation_work_root_stat.stat.exists
-      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+    - postgres_backup_restore_validation_transition_required | default(false)
   ansible.builtin.template:
     src: postgres-logical-backup-restore-validate.sh.j2
     dest: "{{ postgres_backup_restore_validation_script_path }}.transition"
@@ -270,9 +306,7 @@
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
     - not ansible_check_mode
-    - >-
-      not postgres_backup_restore_validation_work_root_stat.stat.exists
-      or postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore'
+    - postgres_backup_restore_validation_transition_required | default(false)
   ansible.builtin.script:
     cmd: >-
       {{ role_path }}/files/transition_restore_validation_workspace.py

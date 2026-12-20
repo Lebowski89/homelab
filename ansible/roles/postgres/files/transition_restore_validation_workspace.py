@@ -8,12 +8,70 @@ import grp
 import os
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 
 def fail(message: str) -> None:
     print(f"ERROR: {message}", file=sys.stderr)
     raise SystemExit(1)
+
+
+def process_holds_runner(runner_path: Path, inode: int, device: int, *, match_path: bool) -> list[int]:
+    holders: list[int] = []
+    runner_text = str(runner_path)
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == os.getpid():
+            continue
+        if match_path:
+            try:
+                arguments = (entry / "cmdline").read_bytes().split(b"\0")
+                if any(argument.decode(errors="ignore") == runner_text for argument in arguments):
+                    holders.append(pid)
+                    continue
+            except OSError:
+                pass
+        try:
+            for descriptor in (entry / "fd").iterdir():
+                try:
+                    descriptor_stat = descriptor.stat()
+                except OSError:
+                    continue
+                if (descriptor_stat.st_dev, descriptor_stat.st_ino) == (device, inode):
+                    holders.append(pid)
+                    break
+        except OSError:
+            continue
+    return sorted(holders)
+
+
+def atomic_replace(directory: Path, destination: Path, payload: bytes, mode: int) -> None:
+    fd, temporary_name = tempfile.mkstemp(prefix=".restore-transition-", dir=directory)
+    temporary = Path(temporary_name)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as stream:
+            fd = -1
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def sync_directory(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def main() -> None:
@@ -24,6 +82,7 @@ def main() -> None:
     group_name = sys.argv[3]
     staged_runner = Path(sys.argv[4])
     runner_path = Path(sys.argv[5])
+    transition_marker = work_root / ".validation-transition"
     if not work_root.is_absolute() or not lock_file.is_absolute():
         fail("Restore-validation work root and lock file must be absolute paths.")
     if lock_file != work_root / "validation.lock":
@@ -83,19 +142,81 @@ def main() -> None:
         if staged_stat.st_uid != os.geteuid():
             fail("Staged restore-validation runner has an unexpected owner.")
 
+        old_inode: tuple[int, int] | None = None
+        old_runner: bytes | None = None
+        old_runner_mode = 0o755
+        try:
+            installed_stat = os.lstat(runner_path)
+        except FileNotFoundError:
+            installed_stat = None
+        except OSError as error:
+            fail(f"Unable to inspect the installed restore-validation runner: {error.strerror}.")
+        if installed_stat is not None:
+            if not stat.S_ISREG(installed_stat.st_mode):
+                fail("Installed restore-validation runner is not a regular file.")
+            old_inode = (installed_stat.st_dev, installed_stat.st_ino)
+            old_runner_mode = stat.S_IMODE(installed_stat.st_mode)
+            old_runner = runner_path.read_bytes()
+            holders = process_holds_runner(runner_path, old_inode[1], old_inode[0], match_path=True)
+            if holders:
+                fail(
+                    "A restore-validation process has opened the current runner; "
+                    "wait for it to finish before changing the workspace owner group."
+                )
+
+        try:
+            marker_stat = os.lstat(transition_marker)
+        except FileNotFoundError:
+            marker_stat = None
+        except OSError as error:
+            fail(f"Unable to inspect the restore-validation transition marker: {error.strerror}.")
+        if marker_stat is not None and (not stat.S_ISREG(marker_stat.st_mode) or marker_stat.st_uid != os.geteuid()):
+            fail("Restore-validation transition marker has an unexpected type or owner.")
+
         previous_group = root_stat.st_gid
         previous_mode = stat.S_IMODE(root_stat.st_mode)
+        marker_fd = os.open(
+            transition_marker,
+            os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
         try:
+            os.ftruncate(marker_fd, 0)
+            os.write(marker_fd, b"incomplete\n")
+            os.fsync(marker_fd)
+        finally:
+            os.close(marker_fd)
+        sync_directory(work_root)
+
+        try:
+            os.replace(staged_runner, runner_path)
+            if old_inode is not None:
+                holders = process_holds_runner(runner_path, old_inode[1], old_inode[0], match_path=False)
+                if holders:
+                    raise RuntimeError("old runner process opened during transition")
             os.chown(work_root, -1, validation_group.gr_gid, follow_symlinks=False)
             os.chmod(work_root, 0o710, follow_symlinks=False)
-            os.replace(staged_runner, runner_path)
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
+            rollback_ok = True
             try:
                 os.chown(work_root, -1, previous_group, follow_symlinks=False)
                 os.chmod(work_root, previous_mode, follow_symlinks=False)
+                if old_runner is None:
+                    runner_path.unlink(missing_ok=True)
+                else:
+                    atomic_replace(runner_path.parent, runner_path, old_runner, old_runner_mode)
             except OSError:
-                pass
-            fail(f"Unable to complete the restore-validation workspace transition: {error.strerror}.")
+                rollback_ok = False
+            if rollback_ok:
+                try:
+                    transition_marker.unlink(missing_ok=True)
+                    sync_directory(work_root)
+                except OSError:
+                    pass
+            detail = str(error) if isinstance(error, RuntimeError) else error.strerror
+            fail(f"Unable to complete the restore-validation workspace transition: {detail}.")
+        transition_marker.unlink()
+        sync_directory(work_root)
         print("POSTGRES_BACKUP_RESTORE_VALIDATION_TRANSITION=COMPLETE")
     finally:
         try:
