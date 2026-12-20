@@ -358,6 +358,7 @@
 | Remote logical backup ¦ Validate unique backend secret environment names | ansible.builtin.assert | False |
 | Remote logical backup ¦ Validate secret file declarations | ansible.builtin.assert | False |
 | Remote logical backup ¦ Validate unique secret file paths | ansible.builtin.assert | False |
+| Remote logical backup ¦ Reject configuration paths overlapping setup exclusion | ansible.builtin.assert | False |
 | Remote logical backup ¦ Validate additional Restic options | ansible.builtin.assert | False |
 | Remote logical backup ¦ Build desired managed secret-file paths | ansible.builtin.set_fact | True |
 | Remote logical backup ¦ Create protected state directories | ansible.builtin.file | True |
@@ -392,6 +393,11 @@
 | Remote logical backup ¦ Require known maintenance unit identity before changing credentials | ansible.builtin.assert | True |
 | Remote logical backup ¦ Select maintenance timers to pause | ansible.builtin.set_fact | True |
 | Remote logical backup ¦ Identify existing maintenance timers | ansible.builtin.command | True |
+| Remote logical backup ¦ Inspect managed maintenance timer unit files | ansible.builtin.stat | True |
+| Remote logical backup ¦ Inspect managed maintenance service unit files | ansible.builtin.stat | True |
+| Remote logical backup ¦ Read managed maintenance timer unit files | ansible.builtin.slurp | True |
+| Remote logical backup ¦ Read managed maintenance service unit files | ansible.builtin.slurp | True |
+| Remote logical backup ¦ Verify managed maintenance unit ownership | ansible.builtin.assert | True |
 | Remote logical backup ¦ Stop and disable existing maintenance timers | ansible.builtin.systemd_service | True |
 | Remote logical backup ¦ Read maintenance timer and service activity | ansible.builtin.command | True |
 | Remote logical backup ¦ Read pending maintenance unit jobs | ansible.builtin.command | True |
