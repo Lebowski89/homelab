@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/20 |
+| Readme update        | 2026/12/21 |
 
 
 
@@ -350,69 +350,72 @@
 
 #### File: tasks/sub_tasks/backup_remote_setup.yml
 
-| Name | Module | Has Conditions | Tags |
-| ---- | ------ | -------------- | -----|
-| Remote logical backup ¦ Validate configuration | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate backend environment entries | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate backend secret declarations | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate unique backend secret environment names | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate secret file declarations | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate unique secret file paths | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate additional Restic options | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Build desired managed secret-file paths | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Validate existing managed secret manifest | ansible.builtin.include_tasks | True |  |
-| Remote logical backup ¦ Install Restic package | ansible.builtin.apt | True |  |
-| Remote logical backup ¦ Install RPM Restic package | ansible.builtin.dnf | True |  |
-| Remote logical backup ¦ Explain deferred Restic installation | ansible.builtin.debug | True |  |
-| Remote logical backup ¦ Query installed Restic version | ansible.builtin.command | True |  |
-| Remote logical backup ¦ Require supported Restic version | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Create protected configuration directory | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Create protected state directories | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Ensure PostgreSQL metrics directory exists | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Pre-create remote metrics file | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Reset resolved credential state | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Resolve repository password through controller Infisical parameters | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Resolve backend environment secrets through controller | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Resolve backend secret files through controller | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Build deterministic check-mode credentials | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Build deterministic check-mode backend secrets | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Build deterministic check-mode secret files | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Validate resolved credentials | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Inspect managed maintenance state | ansible.builtin.stat | True |  |
-| Remote logical backup ¦ Validate managed maintenance state type | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Read managed maintenance state | ansible.builtin.slurp | True |  |
-| Remote logical backup ¦ Decode managed maintenance state | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Validate managed maintenance state | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Reject simultaneous maintenance unit identity changes | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Inspect existing repository configuration | ansible.builtin.stat | True |  |
-| Remote logical backup ¦ Inspect existing maintenance service unit | ansible.builtin.stat | True |  |
-| Remote logical backup ¦ Read existing maintenance service unit | ansible.builtin.slurp | True |  |
-| Remote logical backup ¦ Require known maintenance unit identity before changing credentials | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Select maintenance timers to pause | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Identify existing maintenance timers | ansible.builtin.command | True |  |
-| Remote logical backup ¦ Stop and disable existing maintenance timers | ansible.builtin.systemd_service | True |  |
-| Remote logical backup ¦ Read maintenance timer and service activity | ansible.builtin.command | True |  |
-| Remote logical backup ¦ Read pending maintenance unit jobs | ansible.builtin.command | True |  |
-| Remote logical backup ¦ Require maintenance timers to be idle | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Require maintenance unit jobs to be idle | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Retire previous managed maintenance timer units | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Retire previous managed maintenance service units | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Reload systemd after retiring previous maintenance units | ansible.builtin.systemd_service | True |  |
-| Remote logical backup ¦ Prepare locked configuration transition staging | ansible.builtin.tempfile | True |  |
-| Remote logical backup ¦ Record private transition staging paths | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Stage repository location | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Stage repository password | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Stage protected backend environment | ansible.builtin.template | True |  |
-| Remote logical backup ¦ Stage protected backend secret files | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Stage managed-file manifest | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Stage managed maintenance unit identity | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Stage host-local runner for locked configuration | ansible.builtin.template | True |  |
-| Remote logical backup ¦ Build locked configuration transition plan | ansible.builtin.template | True |  |
-| Remote logical backup ¦ Apply staged configuration under remote runner lock | ansible.builtin.script | True |  |
-| Remote logical backup ¦ Report deferred locked configuration transition | ansible.builtin.debug | True |  |
-| Remote logical backup ¦ Install host-local runner | ansible.builtin.template | True |  |
-| Remote logical backup ¦ Manage uploader systemd job | ansible.builtin.include_role | False |  |
-| Remote logical backup ¦ Manage maintenance systemd job | ansible.builtin.include_role | False |  |
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Remote logical backup ¦ Validate configuration | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate backend environment entries | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate backend secret declarations | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate unique backend secret environment names | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate secret file declarations | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate unique secret file paths | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate additional Restic options | ansible.builtin.assert | False |
+| Remote logical backup ¦ Build desired managed secret-file paths | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Create protected state directories | ansible.builtin.file | True |
+| Remote logical backup ¦ Serialize configuration setup per host | block | False |
+| Remote logical backup ¦ Acquire configuration setup exclusion | ansible.builtin.command | True |
+| Remote logical backup ¦ Validate existing managed secret manifest | ansible.builtin.include_tasks | True |
+| Remote logical backup ¦ Install Restic package | ansible.builtin.apt | True |
+| Remote logical backup ¦ Install RPM Restic package | ansible.builtin.dnf | True |
+| Remote logical backup ¦ Explain deferred Restic installation | ansible.builtin.debug | True |
+| Remote logical backup ¦ Query installed Restic version | ansible.builtin.command | True |
+| Remote logical backup ¦ Require supported Restic version | ansible.builtin.assert | True |
+| Remote logical backup ¦ Create protected configuration directory | ansible.builtin.file | True |
+| Remote logical backup ¦ Ensure PostgreSQL metrics directory exists | ansible.builtin.file | True |
+| Remote logical backup ¦ Pre-create remote metrics file | ansible.builtin.file | True |
+| Remote logical backup ¦ Reset resolved credential state | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Resolve repository password through controller Infisical parameters | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Resolve backend environment secrets through controller | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Resolve backend secret files through controller | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Build deterministic check-mode credentials | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Build deterministic check-mode backend secrets | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Build deterministic check-mode secret files | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Validate resolved credentials | ansible.builtin.assert | True |
+| Remote logical backup ¦ Inspect managed maintenance state | ansible.builtin.stat | True |
+| Remote logical backup ¦ Validate managed maintenance state type | ansible.builtin.assert | True |
+| Remote logical backup ¦ Read managed maintenance state | ansible.builtin.slurp | True |
+| Remote logical backup ¦ Decode managed maintenance state | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Validate managed maintenance state | ansible.builtin.assert | True |
+| Remote logical backup ¦ Reject simultaneous maintenance unit identity changes | ansible.builtin.assert | True |
+| Remote logical backup ¦ Inspect existing repository configuration | ansible.builtin.stat | True |
+| Remote logical backup ¦ Inspect existing maintenance service unit | ansible.builtin.stat | True |
+| Remote logical backup ¦ Read existing maintenance service unit | ansible.builtin.slurp | True |
+| Remote logical backup ¦ Require known maintenance unit identity before changing credentials | ansible.builtin.assert | True |
+| Remote logical backup ¦ Select maintenance timers to pause | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Identify existing maintenance timers | ansible.builtin.command | True |
+| Remote logical backup ¦ Stop and disable existing maintenance timers | ansible.builtin.systemd_service | True |
+| Remote logical backup ¦ Read maintenance timer and service activity | ansible.builtin.command | True |
+| Remote logical backup ¦ Read pending maintenance unit jobs | ansible.builtin.command | True |
+| Remote logical backup ¦ Require maintenance timers to be idle | ansible.builtin.assert | True |
+| Remote logical backup ¦ Require maintenance unit jobs to be idle | ansible.builtin.assert | True |
+| Remote logical backup ¦ Retire previous managed maintenance timer units | ansible.builtin.file | True |
+| Remote logical backup ¦ Retire previous managed maintenance service units | ansible.builtin.file | True |
+| Remote logical backup ¦ Reload systemd after retiring previous maintenance units | ansible.builtin.systemd_service | True |
+| Remote logical backup ¦ Stage and apply configuration transaction | block | True |
+| Remote logical backup ¦ Prepare locked configuration transition staging | ansible.builtin.tempfile | True |
+| Remote logical backup ¦ Record private transition staging paths | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Stage repository location | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage repository password | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage protected backend environment | ansible.builtin.template | True |
+| Remote logical backup ¦ Stage protected backend secret files | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage managed-file manifest | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage managed maintenance unit identity | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage host-local runner for locked configuration | ansible.builtin.template | True |
+| Remote logical backup ¦ Build locked configuration transition plan | ansible.builtin.template | True |
+| Remote logical backup ¦ Apply staged configuration under remote runner lock | ansible.builtin.script | True |
+| Remote logical backup ¦ Report deferred locked configuration transition | ansible.builtin.debug | True |
+| Remote logical backup ¦ Install host-local runner | ansible.builtin.template | True |
+| Remote logical backup ¦ Manage uploader systemd job | ansible.builtin.include_role | False |
+| Remote logical backup ¦ Manage maintenance systemd job | ansible.builtin.include_role | False |
 
 #### File: tasks/sub_tasks/backup_restore_validation_action.yml
 
