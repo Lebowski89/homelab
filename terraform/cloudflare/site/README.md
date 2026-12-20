@@ -5,6 +5,7 @@
 
 | Name | Type |
 |------|------|
+| [cloudflare_zone.site](https://registry.terraform.io/providers/cloudflare/cloudflare/5.28.1/docs/data-sources/zone) | data source |
 
 ## Inputs
 
