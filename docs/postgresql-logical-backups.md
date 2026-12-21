@@ -86,6 +86,7 @@ configured. Its main variables are:
 | --- | --- | --- |
 | `postgres_backup_remote_manage` | `false` | Install and configure the capability |
 | `postgres_backup_remote_enabled` | `false` | Enable upload and maintenance timers |
+| `postgres_backup_remote_maintenance_enabled` | `true` | Permit the maintenance timer when remote scheduling is enabled |
 | `postgres_backup_remote_repository` | empty | Provider-neutral Restic repository URL |
 | `postgres_backup_remote_password_secret` | `/Restic/Postgres` / `PASSWORD` | Infisical repository-password declaration |
 | `postgres_backup_remote_backend_environment` | `{}` | Non-secret backend environment |
@@ -156,10 +157,9 @@ tags:
 - `backup-id=<timestamp>`
 - `source-member=<inventory-host>`
 
-The source member is diagnostic only. Retention scopes to the stable host and
-`postgres-logical-backup` tag, then groups by host so changing source paths and
-leaders remain one logical cluster stream. This prevents maintenance from
-touching unrelated snapshots if the repository is shared.
+The source member is diagnostic only. Retention requires the stable host and
+both the `postgres-logical-backup` and `cluster=<patroni-scope>` tags. It groups
+by host so changing source paths and leaders remain one logical cluster stream.
 
 Upload timers are rendered on all PostgreSQL nodes. A separate Sunday
 maintenance timer is rendered only on
@@ -182,8 +182,174 @@ credentials to Infisical, and provide any safe provider options. Then:
    `skynet run postgres backup-remote-init` once.
 6. Run `skynet run postgres backup-remote-run` and inspect snapshots and
    metrics.
-7. Set `postgres_backup_remote_enabled: true`, rerun setup, and verify both
-   timers.
+7. Verify a restore and a separate copy outside the source writer's access.
+   Set `postgres_backup_remote_enabled: true`, rerun setup, and verify the
+   timers. On a repository replacement, keep
+   `postgres_backup_remote_maintenance_enabled: false` on the full PostgreSQL
+   inventory until the new recovery and protected copy are verified. Setup
+   records the managed maintenance timer name and runner path in
+   `<postgres_backup_remote_config_dir>/.managed-maintenance-unit` as part of
+   the locked configuration transaction. Before changing credentials, setup
+   stops and disables the configured maintenance timer when maintenance is
+   disabled or the recorded identity changes. The pause refuses to proceed
+   while maintenance is active or queued in systemd. Let existing maintenance
+   finish and retry. Retiring a recorded timer also removes its managed unit
+   files and reloads systemd before credential publication. Credential and
+   runner replacement holds the existing `remote.lock` and refuses publication
+   while a direct upload or maintenance invocation holds that lock.
+   Configuration updates stage into invocation-private `.transition-*`
+   directories. Obsolete provider files are removed before the managed-secret
+   manifest is published. A failed apply rolls back configuration, manifest
+   and runner changes. Keep the timer name and runner path unchanged for this
+   rollout. A future authorised move must change one identity at a time so an
+   old timer cannot prune a replacement repository. Keep existing recovery
+   points throughout.
+
+### Upgrading without a recorded maintenance identity
+
+Earlier remote-backup installations can have a live maintenance service unit
+and managed credential files without `.managed-maintenance-unit`. Do not remove
+the old unit first. The supported bootstrap and recovery procedure is:
+
+1. Keep or restore the previously installed
+   `<postgres_backup_remote_maintenance_timer_name>.service` unit file whose
+   `ExecStart` matches the configured runner path and `maintenance` argument.
+2. Run `skynet run postgres backup-remote-setup` once with the old maintenance
+   timer name and runner path unchanged so setup records
+   `.managed-maintenance-unit` in the locked configuration transaction.
+3. Only after that run succeeds, change the maintenance timer name in one
+   setup run and change the runner path in a separate later setup run.
+
+If the unit was already removed, restore that service unit from the prior
+deployment or backup before step 2. Setup intentionally refuses to replace
+credentials while maintenance authority is unrecorded; manual retirement is
+not a substitute for recording identity.
+
+### Configuration setup exclusion and abandoned staging
+
+Remote configuration setup acquires a host-local atomic exclusion directory at
+`<postgres_backup_remote_state_dir>/configuration-setup.lock` before reading
+the managed-secret manifest and holds it through credential publication, runner
+installation, and systemd timer convergence. A concurrent configuration setup
+fails closed before manifest inspection. Configuration paths that equal, sit
+beneath, or contain the setup exclusion directory are rejected during
+validation before mutation. Normal failures release only the lock that this
+invocation acquired using non-recursive `rmdir` semantics, so unexpected
+contents in the lock directory are never recursively removed.
+
+Before stopping, disabling, or retiring a recorded maintenance timer/service
+pair, setup verifies that the installed unit files are regular, root-owned
+files matching the recorded managed timer description and runner
+`ExecStart`. An unexpected replacement unit fails closed and is left untouched.
+
+Failures during staging or application remove this invocation's
+`.transition-*` staging directory and matching staged runner. After an abrupt
+interruption such as a killed controller process or host crash, first confirm
+no setup, helper, or backup operation is active. Then inspect the stale lock
+and abandoned root-owned staging paths (the defaults shown require adjustment
+when the path variables are overridden):
+
+```sh
+find /etc/restic/postgres-logical-backup -mindepth 1 -maxdepth 1 -type d -name '.transition-*' -print
+find /usr/local/sbin -mindepth 1 -maxdepth 1 -type f -name 'postgres-logical-backup-remote.transition-*' -print
+rmdir /var/lib/postgres-logical-backup-remote/configuration-setup.lock
+```
+
+Remove only the listed abandoned `.transition-*` directory and matching staged
+runner after verifying ownership and that no setup is active. Never remove the
+live repository, password, backend environment, managed-secret manifest,
+`.managed-maintenance-unit`, or another active invocation's staging.
+
+### Rollout constraints and verified limitations
+
+For this rollout, retain the existing repository destination, state directory,
+credential paths, runner paths, and all three timer names. Do not run PostgreSQL
+configuration setup concurrently with another configuration setup or with
+restore-validation reconciliation. The setup exclusion lock serializes remote
+backup configuration setup only; restore-validation setup and its failed-idle
+guard timer restoration assume exclusive operator reconciliation, so serialize
+these runs manually.
+
+These limitations remain intentionally out of scope for this rollout:
+
+- Changing `postgres_backup_remote_state_dir` is not supported in this
+  rollout. The installed runner holds `remote.lock` in its rendered state
+  directory, while configuration setup locks only the configured state
+  directory. Retain the existing state directory. If a future migration is
+  authorised, first drain and disable all uploader, maintenance, and
+  restore-validation timers, verify no process holds the old `remote.lock`,
+  and only then apply a staged state-directory migration.
+- An interrupted maintenance runner-path or timer-name change can leave the
+  recorded identity out of sync with the installed units, or leave the old
+  units only partially retired. A normal setup retry can refuse to proceed.
+  Keep scheduling paused and recover the last verified matching identity and
+  unit files before retrying. Keep runner paths and timer names unchanged for
+  this rollout.
+- `.managed-maintenance-unit` is reserved for the managed maintenance identity
+  record. If an earlier installation used that filename for a managed provider
+  credential, changing declarations alone is not enough because setup rejects
+  the old path in the existing managed-secret manifest. Pause scheduled
+  operations, move that credential to a non-reserved destination, update its
+  backend reference and declaration, remove the old path from the on-disk
+  managed-secret manifest, and remove the old credential file only after
+  confirming no process uses it. Then run setup with unchanged maintenance
+  timer/runner identity to record `.managed-maintenance-unit` and reconcile the
+  moved credential.
+
+### Recovery from interrupted credential publication
+
+Credential publication rolls back handled failures, but an abrupt interruption
+such as `SIGKILL` or host loss can leave a mixed repository/password/backend or
+manifest/runner state and abandoned staging. Recover before allowing scheduled
+operations to run:
+
+1. Record the intended scheduler settings and timer states. Stop and disable
+   the uploader, maintenance, and restore-validation timers on every host where
+   they are installed. Keep these three scheduling flags false on the full
+   PostgreSQL inventory throughout reconciliation and manual verification:
+
+   ```yaml
+   postgres_backup_remote_enabled: false
+   postgres_backup_remote_maintenance_enabled: false
+   postgres_backup_restore_validation_enabled: false
+   ```
+
+   Keep `postgres_backup_remote_manage` and
+   `postgres_backup_restore_validation_manage` true so the role can reconcile
+   the runners and disabled units. Set the scheduling flags in the effective
+   inventory or save the YAML block as a local `postgres-scheduling-paused.yml`
+   for the `--extra-vars` commands below.
+2. Before publishing credentials, use `systemctl show` and
+   `systemctl list-jobs` to verify all three timer and service pairs are inactive
+   or failed and have no queued jobs on their respective hosts. Let active or
+   queued services finish. Confirm manually invoked upload, maintenance, and
+   validation runners and any other setup or configuration helper have exited.
+   Recover an empty stale setup exclusion directory with `rmdir` and remove
+   only verified abandoned `.transition-*` staging as described above.
+3. Rerun `skynet run postgres backup-remote-setup` with the retained repository,
+   state directory, credential paths, runner paths, and timer names. Verify the
+   intended repository identity and access, managed manifests and runner
+   configuration, and the existence of the protected recovery point. Handle
+   credential files privately.
+
+   ```bash
+   skynet raw --tags postgres_backup_remote_setup --extra-vars @postgres-scheduling-paused.yml
+   ```
+
+4. Run `skynet run postgres backup-restore-validation-run` with the same false
+   scheduling flags. This command reconciles both sets of timer units before
+   explicitly invoking the validator on its designated host. The false flags
+   keep those timers disabled and allow the manual run. Confirm that the restore
+   succeeds and all three timers remain disabled. A failed verification leaves
+   the schedules paused.
+
+   ```bash
+   skynet raw --tags postgres_backup_restore_validation_run --extra-vars @postgres-scheduling-paused.yml
+   ```
+
+5. After verification succeeds, restore the recorded scheduling flags and run
+   `skynet run postgres backup-restore-validation-setup` to reconcile the remote
+   and validation timers. Confirm their intended enabled and active states.
 
 Normal role execution and setup never initialize, upload, forget, or prune.
 All remote actions first probe `restic cat config`. Explicit initialization
@@ -221,8 +387,10 @@ and every declared custom-format dump are revalidated. The manifest must
 exactly match the dump files; missing, duplicate, unsafe, or unexpected dumps
 fail before PostgreSQL starts.
 
-The throwaway PostgreSQL 18 cluster runs as OS user `postgres`, with TCP
-disabled, a private workspace socket, its own PGDATA, a non-production port,
+The throwaway PostgreSQL 18 cluster and its PostgreSQL clients run as the
+dedicated non-login OS user `postgres-restore`. Each invocation uses a fresh
+network namespace and an environment without repository credentials. The
+cluster uses a private filesystem socket, its own PGDATA, a non-production port,
 and configurable deterministic `UTF8` / `C.UTF-8` encoding and locale defaults.
 These defaults do not claim to reproduce the source cluster locale. Before any
 database is created, the validator queries
@@ -241,14 +409,47 @@ effects, so automated validation intentionally proves database archive
 restorability independently from production ownership, ACL, and tablespace
 state.
 
-The validation root is `root:postgres` mode `0710`: PostgreSQL can traverse to
-its private runtime directories without gaining directory listing or write
-access. The validator always stops the temporary cluster and removes only its
-strictly named run workspace. Before stopping PostgreSQL recorded in an old
-workspace, cleanup proves through `/proc` that the live process belongs to the
-`postgres` user, is PostgreSQL, and uses that exact validation PGDATA. Ambiguous
-or reused PIDs fail closed, so stale state cannot stop production or unrelated
-processes. An overlap exits successfully without overwriting health metrics.
+The validation root is `root:postgres-restore` mode `0710`. The run workspace
+stays private through manifest and hash verification. The runner makes the
+verified dump files and their parent directories root-owned before granting
+read access and starting PostgreSQL. The validator stops the temporary cluster
+and removes only its strictly named run workspace. Before stopping PostgreSQL recorded in an old
+workspace, cleanup proves through `/proc` that the process belongs to
+`postgres-restore` and uses that exact validation PGDATA. Ambiguous or reused
+PIDs fail closed. An overlap exits successfully without overwriting health
+metrics.
+
+When changing the validation identity or work root, setup stops and disables
+the validation timer before changing workspace ownership. It refuses to
+continue while an active validation service or queued systemd start exists and
+never terminates an active validation; let it finish and retry. When that
+pre-mutation idle guard fails, setup restores a persistently enabled validation
+timer with persistent enablement and a runtime-only `enabled-runtime` timer
+with `systemctl enable --runtime --now`, but only if no transition marker
+exists and the installed runner and workspace are still a consistent pair;
+otherwise it leaves the timer stopped and fails the run. Because that rescue
+uses observations taken earlier in the play, do not run concurrent
+restore-validation reconciliation or another configuration setup; it is not
+serialized by the workspace transition lock. A failed recovery preserves any
+inherited transition marker, and the rescue handler always re-fails the play
+after restoring timer state. The workspace
+transition takes the runner's existing `validation.lock` without replacing its
+inode and holds that lock across the pending-run inspection, runner replacement
+and workspace ownership change. It also refuses when any process already has
+the installed runner open, closing the delayed manual-invocation window while
+checking again around replacement. This serializes manual invocations as well
+as scheduled jobs: a concurrent validator skips as overlapping and no old
+runner can execute against a partially migrated workspace. A persistent
+`.validation-transition` marker covers the transition until both runner and
+workspace ownership are consistent; the updated runner refuses to validate
+while that marker exists, and the next setup detects either the marker or an
+older runner independently of the workspace group and completes recovery.
+Inspect the previous work root for direct `run-*` children, and reconcile any
+interrupted run with its original validator before installing the new
+configuration. Verify the old work root has no live validation process or
+pending run before re-enabling the timer. An ownership change refuses an
+existing pending run while holding the lock. Keep production's local sockets on
+peer authentication and keep the validation identity out of production groups.
 Real attempts atomically publish:
 
 - `postgres_backup_restore_validation_last_attempt_timestamp_seconds`
@@ -477,11 +678,11 @@ application-specific semantic queries remain separate recovery decisions.
 
 ## Rocky migration prerequisite
 
-Keep the current PostgreSQL logical backup timers in service. Commission
-remote upload and isolated restore validation before the combined Rocky
-cutover. The one-off Blacktop archive and isolated Vaultwarden restore are
-existing recovery evidence. Recurring remote upload and validation still
-need commissioned timers on the PostgreSQL cluster.
+Keep the current PostgreSQL logical backup timers in service. Confirm recent
+successful remote uploads and isolated restore validation before the combined
+Rocky cutover. The encrypted Blacktop archive and isolated Vaultwarden restore
+are independent evidence alongside the managed Fedora repository and its
+42-database restore. Refresh both recovery paths after freezing writers.
 
 The 16 December complete backup measured 332,419,072 bytes. At that size,
 34 daily, weekly and monthly retention slots would use up to about 11.3 GB
@@ -492,17 +693,19 @@ restore host's workspace against the configured free-space floor and the
 size of the largest restored database. Keep the PostgreSQL repository
 separate from Fedora and Rocky application repositories.
 
-Use the existing activation workflow and keep both remote timer enablement
-flags false for the first manual runs. For SFTP, use a dedicated repository
-account, root-only Infisical-backed key and pinned host key for the checked
-address. The existing `postgres_backup_remote_options` supports
-`sftp.args=-F /etc/restic/postgres-logical-backup/ssh_config`. Place the
+Use the existing activation workflow and keep all three scheduling flags from
+the interrupted-publication procedure false for the first manual runs. For SFTP,
+use a dedicated repository account, a root-only Infisical-backed key and a pinned
+host key for the checked address. The existing `postgres_backup_remote_options`
+supports `sftp.args=-F /etc/restic/postgres-logical-backup/ssh_config`. Place the
 root-owned SSH configuration and known-hosts file on each uploading member
 and the designated restore host using trusted fingerprints. Set
 `StrictHostKeyChecking yes`, `IdentitiesOnly yes` and a dedicated key. Keep
 offline recovery access independent of those PostgreSQL members and Infisical.
-A restricted SFTP writer can still remove data it owns. Retain a copy
-protected by destination credentials outside that write scope.
+A restricted SFTP writer can still remove data it owns. Manifests and hashes
+detect inconsistent backup artifacts. Repository writers can supply both the
+data and the hashes, so use trusted repository writers and retain a verified
+copy under destination-controlled credentials outside their write scope.
 
 On the commissioning inventory, select the dedicated repository, set
 `postgres_backup_remote_manage: true`,
@@ -515,8 +718,12 @@ workspace path keeps the full socket name within Linux's path limit. Run
 `skynet check postgres backup-restore-validation-run` before applying setup.
 Initialize only the confirmed empty new repository through the explicit
 init operation. Run the manual upload and
-`skynet run postgres backup-restore-validation-run`. Verify the snapshot
-age, expected database roster, isolated PostgreSQL restore and alerts.
+`skynet run postgres backup-restore-validation-run`. Verify the snapshot age,
+expected database roster, isolated PostgreSQL restore and alerts. Independently
+verify when the selected dump was captured using its `backup-id` and the
+checksummed manifest's `completion_utc`, against the 36-hour recovery objective.
+The validator measures Restic snapshot age, so a recent upload can contain an
+older dump. Measuring capture age automatically is a separate follow-up.
 Enable managed timers only after the independent copy and isolated
 restore are verified. Use an always-on destination or a proven wake
 window that covers the upload and retry schedule. Preserve the existing

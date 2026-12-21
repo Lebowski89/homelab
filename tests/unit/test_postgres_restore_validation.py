@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import copy
 import datetime
+import fcntl
+import grp
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -21,11 +26,16 @@ MAIN_TASKS_PATH = ROLE_PATH / "tasks/main.yml"
 SETUP_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_restore_validation_setup.yml"
 ACTION_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_restore_validation_action.yml"
 RUNNER_TEMPLATE_PATH = ROLE_PATH / "templates/postgres-logical-backup-restore-validate.sh.j2"
+TRANSITION_HELPER_PATH = ROLE_PATH / "files/transition_restore_validation_workspace.py"
 GROUP_VARS_PATH = REPO_ROOT / "ansible/group_vars/tags_postgres.yml"
 PLAYBOOK_PATH = REPO_ROOT / "ansible/playbook.yml"
 SKYNET_TEMPLATE_PATH = REPO_ROOT / "ansible/roles/workstation/templates/skynet.j2"
 SYSTEMD_SERVICE_TEMPLATE = REPO_ROOT / "ansible/roles/systemd_jobs/templates/systemd-job.service.j2"
 SYSTEMD_TIMER_TEMPLATE = REPO_ROOT / "ansible/roles/systemd_jobs/templates/systemd-job.timer.j2"
+ANSIBLE_PLAYBOOK = shutil.which(
+    "ansible-playbook",
+    path=os.pathsep.join((str(Path(sys.executable).parent), os.environ.get("PATH", ""))),
+)
 SNAPSHOT_ID_A = "a" * 64
 SNAPSHOT_ID_B = "b" * 64
 BACKUP_ID_A = "20260811T030412Z"
@@ -207,9 +217,21 @@ set -euo pipefail
 printf 'RUNUSER' >> "$FAKE_COMMAND_LOG"
 printf '\t%s' "$@" >> "$FAKE_COMMAND_LOG"
 printf '\n' >> "$FAKE_COMMAND_LOG"
-[[ "$1" == -u && "$2" == postgres && "$3" == -- ]]
-shift 3
+[[ "$1" == -u && "$2" == postgres-restore && "$3" == -- ]]
+[[ "$4" == /usr/bin/env && "$5" == -i && "$6" == PATH=/usr/bin:/bin && "$7" == PGPASSFILE=/dev/null ]]
+[[ "${FAKE_NETWORK_ISOLATED:-}" == yes && ! -e /proc/self/fd/9 ]]
+shift 7
+unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
 exec "$@"
+""",
+    )
+    write_executable(
+        fake_bin / "unshare",
+        """#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == --net && "$2" == -- ]]
+shift 2
+FAKE_NETWORK_ISOLATED=yes exec "$@"
 """,
     )
     write_executable(
@@ -283,6 +305,7 @@ set -euo pipefail
 printf 'PG_RESTORE' >> "$FAKE_COMMAND_LOG"
 printf '\t%s' "$@" >> "$FAKE_COMMAND_LOG"
 printf '\n' >> "$FAKE_COMMAND_LOG"
+[[ "$(stat -c '%a' -- "${@: -1}")" == 640 ]]
 if [[ -n "${FAKE_PG_RESTORE_SLEEP:-}" ]]; then /bin/sleep "$FAKE_PG_RESTORE_SLEEP"; fi
 [[ "${FAKE_PG_RESTORE_FAIL:-0}" != 1 ]]
 """,
@@ -331,8 +354,17 @@ for argument in "$@"; do
 done
 """,
     )
-    write_executable(fake_bin / "chown", "#!/usr/bin/env bash\nexit 0\n")
-    write_executable(fake_bin / "id", "#!/usr/bin/env bash\nprintf '999\\n'\n")
+    write_executable(
+        fake_bin / "chown",
+        """#!/usr/bin/env bash
+set -euo pipefail
+printf 'CHOWN' >> "$FAKE_COMMAND_LOG"
+printf '\t%s' "$@" >> "$FAKE_COMMAND_LOG"
+printf '\n' >> "$FAKE_COMMAND_LOG"
+[[ "$(stat -c '%a' -- "${@: -1}")" == 700 ]]
+""",
+    )
+    write_executable(fake_bin / "id", "#!/usr/bin/env bash\nif [[ $2 == postgres ]]; then echo 998; else echo 999; fi\n")
     write_executable(fake_bin / "postgres", "#!/usr/bin/env bash\nexit 0\n")
     write_executable(fake_bin / "sleep", "#!/usr/bin/env bash\nexit 0\n")
 
@@ -355,6 +387,7 @@ done
         postgres_backup_restore_validation_encoding=encoding,
         postgres_backup_restore_validation_locale=locale,
         postgres_backup_restore_validation_runuser_path=str(fake_bin / "runuser"),
+        postgres_backup_restore_validation_unshare_path=str(fake_bin / "unshare"),
         postgres_backup_remote_options=[],
     )
     script_path = tmp_path / "postgres-logical-backup-restore-validate"
@@ -460,18 +493,408 @@ def test_validation_host_and_remote_capability_are_required_before_mutation():
     assert work_root["when"] == [
         "postgres_backup_restore_validation_manage",
         "inventory_hostname == postgres_backup_restore_validation_host",
+        "not ansible_check_mode or postgres_backup_restore_validation_group.gid is defined",
     ]
     assert work_root["ansible.builtin.file"]["owner"] == "root"
-    assert work_root["ansible.builtin.file"]["group"] == "postgres"
+    assert work_root["ansible.builtin.file"]["group"] == "postgres-restore"
     assert work_root["ansible.builtin.file"]["mode"] == "0710"
     assert (work_root["ansible.builtin.file"]["group"], work_root["ansible.builtin.file"]["mode"]) != (
         "root",
         "0700",
     )
-    runner = RUNNER_TEMPLATE_PATH.read_text()
-    assert 'chown root:postgres "$RUN_DIR"' in runner
-    assert 'chmod 0710 "$RUN_DIR"' in runner
-    assert 'install -d -o postgres -g postgres -m 0700 "$CLUSTER_DIR" "$PGDATA" "$SOCKET_DIR"' in runner
+
+
+def nested_task(tasks: list[dict], name: str) -> dict:
+    for task in tasks:
+        if task.get("name") == name:
+            return task
+        for branch in ("block", "rescue", "always"):
+            if branch in task:
+                try:
+                    return nested_task(task[branch], name)
+                except StopIteration:
+                    pass
+    raise StopIteration(name)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "active",
+        "active-runtime",
+        "queued",
+        "interrupted-active",
+        "pending-run",
+        "locked",
+        "delayed-runner",
+        "interrupted",
+        "empty",
+    ],
+)
+def test_workspace_transition_waits_for_validation_jobs_and_pending_runs(tmp_path: Path, scenario: str):
+    tasks = yaml.safe_load(SETUP_TASKS_PATH.read_text())
+    detection_order = [
+        "Backup restore validation | Inspect pending workspace transition marker",
+        "Backup restore validation | Inspect installed host-local runner",
+        "Backup restore validation | Read installed host-local runner",
+        "Backup restore validation | Determine whether workspace migration is required",
+    ]
+    guard_block_name = "Backup restore validation | Guard validation timer during workspace transition"
+    ordered = [
+        *detection_order,
+        "Backup restore validation | Identify the existing validation timer",
+        guard_block_name,
+        "Backup restore validation | Create a private restore group",
+        "Backup restore validation | Create an isolated verification identity",
+        "Backup restore validation | Create missing work root for locked transition",
+        "Backup restore validation | Prepare private staged runner path",
+        "Backup restore validation | Stage host-local runner for locked transition",
+        "Backup restore validation | Transition workspace under runner lock",
+    ]
+    assert [tasks.index(task_named(tasks, name)) for name in ordered] == sorted(tasks.index(task_named(tasks, name)) for name in ordered)
+    guard_block = task_named(tasks, guard_block_name)
+    nested_names = [
+        "Backup restore validation | Read validation timer enablement",
+        "Backup restore validation | Stop and disable the existing validation timer",
+        "Backup restore validation | Read the validation timer and service activity",
+        "Backup restore validation | Read pending validation unit jobs",
+        "Backup restore validation | Require validation service to be idle before changing workspace",
+    ]
+    assert [task["name"] for task in guard_block["block"]] == nested_names
+    assert [task["name"] for task in guard_block["rescue"]] == [
+        "Backup restore validation | Record safe validation timer recovery state",
+        "Backup restore validation | Restore persistent validation timer after failed idle guard",
+        "Backup restore validation | Restore runtime-only validation timer after failed idle guard",
+        "Backup restore validation | Report workspace transition guard failure",
+    ]
+    assert nested_task(tasks, nested_names[1])["ansible.builtin.systemd_service"] == {
+        "name": "{{ postgres_backup_restore_validation_timer_name }}.timer",
+        "enabled": False,
+        "state": "stopped",
+    }
+    persistent_restore = nested_task(tasks, "Backup restore validation | Restore persistent validation timer after failed idle guard")
+    assert persistent_restore["ansible.builtin.systemd_service"] == {
+        "name": "{{ postgres_backup_restore_validation_timer_name }}.timer",
+        "enabled": True,
+        "state": "started",
+    }
+    runtime_restore = nested_task(tasks, "Backup restore validation | Restore runtime-only validation timer after failed idle guard")
+    assert runtime_restore["ansible.builtin.command"]["argv"] == [
+        "systemctl",
+        "enable",
+        "--runtime",
+        "--now",
+        "{{ postgres_backup_restore_validation_timer_name }}.timer",
+    ]
+    assert "ansible.builtin.fail" in guard_block["rescue"][-1]
+    transition = task_named(tasks, "Backup restore validation | Transition workspace under runner lock")
+    assert transition["ansible.builtin.script"]["executable"] == "/usr/bin/python3"
+    assert "/files/transition_restore_validation_workspace.py" in transition["ansible.builtin.script"]["cmd"]
+    prepared_runner = task_named(tasks, "Backup restore validation | Prepare private staged runner path")
+    assert prepared_runner["ansible.builtin.tempfile"]["state"] == "file"
+    assert ".transition-" in prepared_runner["ansible.builtin.tempfile"]["prefix"]
+    assert '.transition"' not in SETUP_TASKS_PATH.read_text()
+
+    selected_names = [*detection_order, ordered[4], guard_block_name, ordered[-1]]
+    selected = [copy.deepcopy(task_named(tasks, name)) for name in selected_names]
+    selected_guard = task_named(selected, guard_block_name)
+    marker = tmp_path / "timer-stopped"
+    restored_marker = tmp_path / "timer-restored"
+    restored_runtime_marker = tmp_path / "timer-restored-runtime"
+    selected_timer_stop = nested_task(selected_guard["block"], nested_names[1])
+    selected_timer_stop.pop("ansible.builtin.systemd_service")
+    selected_timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
+    selected_timer_stop["changed_when"] = True
+    selected_persistent_restore = nested_task(
+        selected_guard["rescue"],
+        "Backup restore validation | Restore persistent validation timer after failed idle guard",
+    )
+    selected_persistent_restore.pop("ansible.builtin.systemd_service")
+    selected_persistent_restore["ansible.builtin.command"] = {"argv": ["touch", str(restored_marker)]}
+    selected_persistent_restore["changed_when"] = True
+    selected_runtime_restore = nested_task(
+        selected_guard["rescue"],
+        "Backup restore validation | Restore runtime-only validation timer after failed idle guard",
+    )
+    selected_runtime_restore["ansible.builtin.command"] = {"argv": ["touch", str(restored_runtime_marker)]}
+    selected_runtime_restore["changed_when"] = True
+    selected_transition = task_named(selected, ordered[-1])
+    test_group = grp.getgrgid(os.getgid()).gr_name
+    selected_transition["ansible.builtin.script"]["cmd"] = selected_transition["ansible.builtin.script"]["cmd"].replace(
+        "postgres-restore", test_group
+    )
+
+    systemctl_state = "active" if scenario in {"interrupted-active", "active-runtime"} else scenario
+    timer_enablement = "enabled-runtime" if scenario == "active-runtime" else "enabled"
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(
+        f'#!/bin/sh\nstate={shlex.quote(systemctl_state)}\ncase "$1:$2" in\n'
+        " show:--property=LoadState) echo loaded ;;\n"
+        f" is-enabled:*) echo {shlex.quote(timer_enablement)} ;;\n"
+        f" show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; "
+        "printf 'inactive\\n\\n'; if test \"$state\" = active; then echo active; else echo inactive; fi ;;\n"
+        f" list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; "
+        "if test \"$state\" = queued; then printf '4242 test-validation.service start waiting\\n'; fi ;;\n"
+        " *) exit 1 ;;\nesac\n"
+    )
+    systemctl.chmod(0o700)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(mode=0o700)
+    workspace.chmod(0o700)
+    lock_file = workspace / "validation.lock"
+    lock_file.write_text("", encoding="utf-8")
+    lock_inode = lock_file.stat().st_ino
+    pending_run = workspace / "run-20261220T000000Z-1234-AbCdEf"
+    if scenario == "pending-run":
+        pending_run.mkdir()
+    transition_marker = workspace / ".validation-transition"
+    if scenario in {"interrupted", "interrupted-active"}:
+        transition_marker.write_text("incomplete\n", encoding="utf-8")
+    runner = tmp_path / "postgres-logical-backup-restore-validate"
+    runner.write_text("#!/bin/sh\necho old\n")
+    runner.chmod(0o755)
+    staged = tmp_path / "postgres-logical-backup-restore-validate.transition-test"
+    staged.write_text("#!/bin/sh\necho new\n")
+    staged.chmod(0o755)
+
+    lock_handle = None
+    if scenario == "locked":
+        lock_handle = lock_file.open("r+")
+        fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    delayed_runner_process = None
+    if scenario == "delayed-runner":
+        delayed_runner_process = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import os, sys, time; os.open(sys.stdin.readline().strip(), os.O_RDONLY); print('ready', flush=True); time.sleep(30)",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert delayed_runner_process.stdin is not None and delayed_runner_process.stdout is not None
+        delayed_runner_process.stdin.write(f"{runner}\n")
+        delayed_runner_process.stdin.flush()
+        assert delayed_runner_process.stdout.readline().strip() == "ready"
+
+    try:
+        playbook = tmp_path / "workspace-transition.yml"
+        playbook.write_text(
+            yaml.safe_dump(
+                [
+                    {
+                        "hosts": "localhost",
+                        "connection": "local",
+                        "gather_facts": False,
+                        "environment": {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                        "vars": {
+                            "role_path": str(ROLE_PATH),
+                            "postgres_backup_restore_validation_manage": True,
+                            "postgres_backup_restore_validation_host": "localhost",
+                            "postgres_backup_restore_validation_work_root": str(workspace),
+                            "postgres_backup_restore_validation_script_path": str(runner),
+                            "postgres_backup_restore_validation_staged_runner": {"path": str(staged)},
+                            "postgres_backup_restore_validation_timer_name": "test-validation",
+                            "postgres_backup_restore_validation_work_root_stat": {
+                                "stat": {
+                                    "exists": True,
+                                    "isdir": True,
+                                    "uid": 0,
+                                    "gr_name": ("postgres-restore" if scenario in {"interrupted", "interrupted-active"} else "postgres"),
+                                }
+                            },
+                        },
+                        "tasks": selected,
+                    }
+                ]
+            )
+        )
+        result = subprocess.run(
+            [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if scenario == "locked":
+            contender = lock_file.open("r+")
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                contender.close()
+    finally:
+        if delayed_runner_process is not None:
+            delayed_runner_process.terminate()
+            delayed_runner_process.wait(timeout=5)
+        if lock_handle is not None:
+            lock_handle.close()
+
+    assert marker.exists(), result.stdout + result.stderr
+    assert lock_file.stat().st_ino == lock_inode
+    if scenario in {"empty", "interrupted"}:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert runner.read_text() == "#!/bin/sh\necho new\n"
+        assert not staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o710
+        assert not transition_marker.exists()
+        assert not list(workspace.glob("run-*"))
+        assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
+    elif scenario == "pending-run":
+        assert result.returncode != 0
+        assert "Finish or recover the previous validation runs" in result.stdout
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert not staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
+        assert pending_run.is_dir()
+        assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
+    elif scenario == "locked":
+        assert result.returncode != 0
+        assert "runner lock is held by another validation" in result.stdout
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert not staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
+        assert not list(workspace.glob("run-*"))
+        assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
+    elif scenario == "delayed-runner":
+        assert result.returncode != 0
+        assert "has opened the current runner" in result.stdout
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert not staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
+        assert not list(workspace.glob("run-*"))
+        assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
+    elif scenario == "interrupted-active":
+        assert result.returncode != 0
+        assert "any active or queued validation service must finish" in result.stdout
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        assert transition_marker.exists()
+        assert not list(workspace.glob("run-*"))
+        assert not restored_marker.exists()
+        assert not restored_runtime_marker.exists()
+    elif scenario == "active-runtime":
+        assert result.returncode != 0
+        assert "any active or queued validation service must finish" in result.stdout
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
+        assert not list(workspace.glob("run-*"))
+        assert not restored_marker.exists()
+        assert restored_runtime_marker.exists()
+    else:
+        assert result.returncode != 0
+        assert "any active or queued validation service must finish" in result.stdout
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert staged.exists()
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        assert not transition_marker.exists()
+        assert not list(workspace.glob("run-*"))
+        assert restored_marker.exists()
+        assert not restored_runtime_marker.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("marker_existed", [False, True])
+def test_transition_helper_preserves_inherited_marker_on_failed_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    marker_existed: bool,
+):
+    spec = importlib.util.spec_from_file_location("transition_restore_validation_workspace", TRANSITION_HELPER_PATH)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(mode=0o700)
+    workspace.chmod(0o700)
+    lock_file = workspace / "validation.lock"
+    lock_file.write_text("", encoding="utf-8")
+    marker = workspace / ".validation-transition"
+    if marker_existed:
+        marker.write_text("incomplete\n", encoding="utf-8")
+    runner = tmp_path / "postgres-logical-backup-restore-validate"
+    runner.write_text("#!/bin/sh\necho old\n")
+    runner.chmod(0o755)
+    staged = tmp_path / "postgres-logical-backup-restore-validate.transition-recovery"
+    staged.write_text("#!/bin/sh\necho new\n")
+    staged.chmod(0o755)
+    group_name = grp.getgrgid(os.getgid()).gr_name
+    holders = iter(([], [4242]))
+    monkeypatch.setattr(helper, "process_holds_runner", lambda *args, **kwargs: next(holders))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(TRANSITION_HELPER_PATH),
+            str(workspace),
+            str(lock_file),
+            group_name,
+            str(staged),
+            str(runner),
+        ],
+    )
+    old_umask = os.umask(0o022)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            helper.main()
+    finally:
+        os.umask(old_umask)
+
+    assert exited.value.code == 1
+    error = capsys.readouterr().err
+    assert "old runner process opened during transition" in error
+    assert runner.read_text() == "#!/bin/sh\necho old\n"
+    assert workspace.stat().st_mode & 0o777 == 0o700
+    assert marker.exists() is marker_existed
+    assert not staged.exists()
+
+
+@pytest.mark.integration
+def test_runner_concurrent_invocation_skips_while_transition_lock_is_held_without_run_directory(tmp_path: Path):
+    script = render_validator(tmp_path)
+    work_root = tmp_path / "work"
+    lock_file = work_root / "validation.lock"
+    lock_file.write_text("", encoding="utf-8")
+    lock_inode = lock_file.stat().st_ino
+    metrics_before = metrics(tmp_path)
+    assert not list(work_root.glob("run-*"))
+    with lock_file.open("r+") as lock_handle:
+        fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = run_validator(script)
+        assert lock_file.stat().st_ino == lock_inode
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "POSTGRES_BACKUP_RESTORE_VALIDATION_RESULT=SKIPPED_OVERLAP" in result.stdout
+    assert not list(work_root.glob("run-*"))
+    assert metrics(tmp_path) == metrics_before
+
+
+@pytest.mark.integration
+def test_runner_refuses_incomplete_workspace_transition(tmp_path: Path):
+    script = render_validator(tmp_path)
+    marker = tmp_path / "work/.validation-transition"
+    marker.write_text("incomplete\n", encoding="utf-8")
+    metrics_before = metrics(tmp_path)
+
+    result = run_validator(script)
+
+    assert result.returncode != 0
+    assert "POSTGRES_BACKUP_RESTORE_VALIDATION_RESULT=INCOMPLETE_TRANSITION" in result.stdout
+    assert not list((tmp_path / "work").glob("run-*"))
+    assert metrics(tmp_path) == metrics_before
+    assert not command_log(tmp_path)
 
 
 def test_systemd_job_converges_validation_host_migration_and_uses_network_online():
@@ -605,7 +1028,7 @@ def test_successful_validation_restores_every_database_sequentially_and_emits_me
     assert "\t--tag\tpostgres-logical-backup,cluster=pg-cluster" in snapshots_call
     assert snapshots_call.count("\t--tag\t") == 1
     install_call = next(line for line in log if line.startswith("INSTALL\t"))
-    assert "\t-o\tpostgres\t-g\tpostgres\t-m\t0700" in install_call
+    assert "\t-o\tpostgres-restore\t-g\tpostgres-restore\t-m\t0700" in install_call
     for directory in ("/cluster", "/cluster/data", "/cluster/socket"):
         assert directory in install_call
     for line in [line for line in log if line.startswith(("PSQL\t", "CREATEDB\t", "DROPDB\t", "PG_RESTORE\t"))]:
@@ -621,7 +1044,19 @@ def test_successful_validation_restores_every_database_sequentially_and_emits_me
     first_safety_query = next(index for index, line in enumerate(log) if "SHOW data_directory;" in line)
     first_restore = next(index for index, line in enumerate(log) if line.startswith("PG_RESTORE\t"))
     assert first_safety_query < first_restore
-    assert "RUNUSER\t-u\tpostgres\t--" in joined
+    ownership_calls = [line.split("\t")[1:] for line in log if line.startswith("CHOWN\t")]
+    assert len(ownership_calls) == 1
+    options, separator, owner, artifact, dump_directory, *dumps, workspace = ownership_calls[0]
+    assert (options, separator, owner) == ("--no-dereference", "--", "root:postgres-restore")
+    assert artifact == f"{workspace}/artifact"
+    assert dump_directory == f"{artifact}/databases"
+    assert set(dumps) == {f"{dump_directory}/appdb.dump", f"{dump_directory}/postgres.dump"}
+    assert next(i for i, line in enumerate(log) if line.startswith("CHOWN\t")) < next(
+        i for i, line in enumerate(log) if line.startswith("INITDB\t")
+    )
+    restricted_calls = [line for line in log if line.startswith("RUNUSER\t-u\tpostgres-restore\t--\t/usr/bin/env\t-i\t")]
+    for command in ("initdb", "pg_ctl", "createdb", "psql", "pg_restore", "dropdb"):
+        assert any(f"/fake-bin/{command}\t" in line for line in restricted_calls)
     assert "INITDB\t" in joined
     assert "PG_CTL\t" in joined and "\tstart" in joined and "\tstop" in joined
     assert "--auth-local=trust" in joined

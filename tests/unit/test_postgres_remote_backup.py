@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import base64
+import copy
+import errno
+import fcntl
 import hashlib
+import importlib.util
+import json
 import os
 import pwd
 import re
@@ -22,7 +28,9 @@ DEFAULTS_PATH = ROLE_PATH / "defaults/main.yml"
 MAIN_TASKS_PATH = ROLE_PATH / "tasks/main.yml"
 REMOTE_SETUP_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_remote_setup.yml"
 REMOTE_ACTION_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_remote_action.yml"
-REMOTE_SECRET_RECONCILE_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_remote_secret_reconcile.yml"
+REMOTE_SECRET_MANIFEST_TASKS_PATH = ROLE_PATH / "tasks/sub_tasks/backup_remote_secret_manifest_validate.yml"
+REMOTE_CONFIGURATION_HELPER_PATH = ROLE_PATH / "files/apply_remote_configuration.py"
+REMOTE_CONFIGURATION_PLAN_TEMPLATE_PATH = ROLE_PATH / "templates/postgres-logical-backup-remote-configuration-plan.json.j2"
 LOCAL_RUNNER_TEMPLATE_PATH = ROLE_PATH / "templates/postgres-logical-backup.sh.j2"
 REMOTE_RUNNER_TEMPLATE_PATH = ROLE_PATH / "templates/postgres-logical-backup-remote.sh.j2"
 REMOTE_ENV_TEMPLATE_PATH = ROLE_PATH / "templates/postgres-logical-backup-remote.env.j2"
@@ -46,8 +54,18 @@ REPOSITORY_ID_A = "a" * 64
 REPOSITORY_ID_B = "b" * 64
 
 
+def flatten_tasks(tasks: list[dict]) -> list[dict]:
+    flattened: list[dict] = []
+    for task in tasks:
+        flattened.append(task)
+        for branch in ("block", "rescue", "always"):
+            if branch in task:
+                flattened.extend(flatten_tasks(task[branch]))
+    return flattened
+
+
 def task_named(tasks: list[dict], name: str) -> dict:
-    return next(task for task in tasks if task.get("name") == name)
+    return next(task for task in flatten_tasks(tasks) if task.get("name") == name)
 
 
 def render_jinja(path: Path, **variables) -> str:
@@ -129,6 +147,7 @@ case "$command:${FAKE_RESTIC_MODE:-available}" in
   backup:backup-fail) exit 22 ;;
   backup:sleep) sleep 1 ;;
   forget:maintenance-fail) exit 23 ;;
+  forget:sleep) sleep 2 ;;
 esac
 """
     )
@@ -217,6 +236,7 @@ def run_setup_check(
     backend_secrets: list[dict[str, str]] | None = None,
     secret_files: list[dict] | None = None,
     config_dir: Path | None = None,
+    extra_vars: dict | None = None,
 ) -> subprocess.CompletedProcess[str]:
     inventory = tmp_path / "inventory.yml"
     playbook = tmp_path / "remote-backup.yml"
@@ -247,6 +267,8 @@ def run_setup_check(
                 "postgres_backup_remote_managed_secret_files_manifest": str(config_dir / ".managed-secret-files"),
             }
         )
+    if extra_vars:
+        play_vars.update(extra_vars)
     if repository:
         play_vars.update(
             {
@@ -421,7 +443,7 @@ def test_restic_minimum_version_contract(output: str, supported: bool):
 
 
 def test_restic_version_is_checked_after_install_and_before_configuration():
-    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
     task_names = [task.get("name") for task in tasks]
     install_name = "Remote logical backup | Install Restic package"
     query_name = "Remote logical backup | Query installed Restic version"
@@ -446,11 +468,11 @@ def test_infisical_lookups_use_controller_contract_and_hide_secret_material():
         "Remote logical backup | Resolve backend environment secrets through controller",
         "Remote logical backup | Resolve backend secret files through controller",
     )
-    write_names = (
-        "Remote logical backup | Write repository location",
-        "Remote logical backup | Write repository password",
-        "Remote logical backup | Write protected backend environment",
-        "Remote logical backup | Write protected backend secret files",
+    stage_names = (
+        "Remote logical backup | Stage repository location",
+        "Remote logical backup | Stage repository password",
+        "Remote logical backup | Stage protected backend environment",
+        "Remote logical backup | Stage protected backend secret files",
     )
 
     for name in lookup_names:
@@ -463,7 +485,7 @@ def test_infisical_lookups_use_controller_contract_and_hide_secret_material():
         assert task["no_log"] is True
         assert task["diff"] is False
 
-    for name in write_names:
+    for name in stage_names:
         task = task_named(tasks, name)
         assert task["no_log"] is True
         assert task["diff"] is False
@@ -479,10 +501,10 @@ def test_protected_config_state_and_secret_files_have_restrictive_permissions():
     assert config_dir["ansible.builtin.file"]["mode"] == "0700"
     assert state_dirs["ansible.builtin.file"]["mode"] == "0700"
     for name in (
-        "Remote logical backup | Write repository location",
-        "Remote logical backup | Write repository password",
-        "Remote logical backup | Write protected backend environment",
-        "Remote logical backup | Write protected backend secret files",
+        "Remote logical backup | Stage repository location",
+        "Remote logical backup | Stage repository password",
+        "Remote logical backup | Stage protected backend environment",
+        "Remote logical backup | Stage protected backend secret files",
     ):
         module = next(
             value for key, value in task_named(tasks, name).items() if key in {"ansible.builtin.copy", "ansible.builtin.template"}
@@ -490,47 +512,1188 @@ def test_protected_config_state_and_secret_files_have_restrictive_permissions():
         assert module["owner"] == "root"
         assert module["group"] == "root"
         assert module["mode"] == "0600"
+        assert "postgres_backup_remote_transition_staging_dir" in module["dest"]
 
 
-def test_managed_secret_manifest_reconciles_only_previously_owned_files(tmp_path: Path):
-    tasks = yaml.safe_load(REMOTE_SECRET_RECONCILE_TASKS_PATH.read_text())
-    remove = task_named(tasks, "Remote logical backup secret reconciliation | Remove obsolete managed secret files")
-    publish = task_named(tasks, "Remote logical backup secret reconciliation | Publish managed-file manifest atomically")
-    source = REMOTE_SECRET_RECONCILE_TASKS_PATH.read_text()
+@pytest.mark.parametrize("repository", ["local:replacement", ""])
+def test_remote_configuration_plan_template_renders_valid_json_with_native_filter(repository: str):
+    plan = json.loads(
+        render_jinja(
+            REMOTE_CONFIGURATION_PLAN_TEMPLATE_PATH,
+            postgres_backup_remote_repository=repository,
+            postgres_backup_remote_config_dir="/etc/restic/postgres-logical-backup",
+            postgres_backup_remote_repository_file="/etc/restic/postgres-logical-backup/repository",
+            postgres_backup_remote_password_file="/etc/restic/postgres-logical-backup/password",
+            postgres_backup_remote_environment_file="/etc/restic/postgres-logical-backup/backend.env",
+            postgres_backup_remote_resolved_secret_files=[
+                {
+                    "path": "/etc/restic/postgres-logical-backup/backend-key",
+                    "value": "not-rendered",
+                }
+            ],
+            postgres_backup_remote_managed_secret_files_manifest="/etc/restic/postgres-logical-backup/.managed-secret-files",
+            postgres_backup_remote_configuration_removals=[
+                "/etc/restic/postgres-logical-backup/obsolete-key",
+            ],
+        )
+    )
 
-    assert "postgres_backup_remote_previous_secret_file_paths" in remove["loop"]
-    assert "difference(postgres_backup_remote_desired_secret_file_paths)" in remove["loop"]
-    assert remove["ansible.builtin.file"]["state"] == "absent"
-    assert publish["ansible.builtin.copy"]["mode"] == "0600"
-    assert publish["ansible.builtin.copy"]["unsafe_writes"] is False
-    assert "find:" not in source
-    assert "rm -rf" not in source
+    if repository:
+        assert plan == {
+            "writes": [
+                {"source": "repository", "dest": "/etc/restic/postgres-logical-backup/repository"},
+                {"source": "password", "dest": "/etc/restic/postgres-logical-backup/password"},
+                {"source": "environment", "dest": "/etc/restic/postgres-logical-backup/backend.env"},
+                {"source": "secret-0", "dest": "/etc/restic/postgres-logical-backup/backend-key"},
+                {"source": "maintenance-state", "dest": "/etc/restic/postgres-logical-backup/.managed-maintenance-unit"},
+            ],
+            "manifest": {
+                "source": "manifest",
+                "dest": "/etc/restic/postgres-logical-backup/.managed-secret-files",
+            },
+            "removals": ["/etc/restic/postgres-logical-backup/obsolete-key"],
+        }
+    else:
+        assert plan == {
+            "writes": [
+                {"source": "maintenance-state", "dest": "/etc/restic/postgres-logical-backup/.managed-maintenance-unit"},
+            ],
+            "manifest": {
+                "source": "manifest",
+                "dest": "/etc/restic/postgres-logical-backup/.managed-secret-files",
+            },
+            "removals": ["/etc/restic/postgres-logical-backup/obsolete-key"],
+        }
 
-    old_key = tmp_path / "old-key"
-    still_desired = tmp_path / "still-desired"
-    unrelated = tmp_path / "operator-notes"
-    for path in (old_key, still_desired, unrelated):
-        path.write_text(path.name)
 
-    previous_managed = {old_key, still_desired}
-    desired_managed = {still_desired}
-    for obsolete in previous_managed.difference(desired_managed):
-        obsolete.unlink()
+@pytest.mark.integration
+@pytest.mark.parametrize("locked", [False, True])
+def test_remote_configuration_transition_serializes_with_runner_lock(tmp_path: Path, locked: bool):
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    config_dir.mkdir(mode=0o700)
+    state_dir.mkdir(mode=0o700)
+    staging_dir = config_dir / ".transition-lock-test"
+    staging_dir.mkdir(mode=0o700)
+    other_staging = config_dir / ".transition-other"
+    other_staging.mkdir(mode=0o700)
+    (other_staging / "active").write_text("other-invocation")
 
-    assert not old_key.exists()
-    assert still_desired.exists()
-    assert unrelated.exists()
+    repository = config_dir / "repository"
+    password = config_dir / "password"
+    environment = config_dir / "backend.env"
+    backend_key = config_dir / "backend-key"
+    obsolete_key = config_dir / "obsolete-key"
+    manifest = config_dir / ".managed-secret-files"
+    maintenance_state = config_dir / ".managed-maintenance-unit"
+    unrelated = config_dir / "operator-notes"
+    old_state = {"timer_name": "old-maintenance", "script_path": "/usr/local/sbin/old-runner"}
+    new_state = {"timer_name": "new-maintenance", "script_path": "/usr/local/sbin/new-runner"}
+    for path, value in (
+        (repository, "local:old\n"),
+        (password, "old-password"),
+        (environment, "OLD='old'\n"),
+        (backend_key, "old-key"),
+        (obsolete_key, "obsolete"),
+        (manifest, f"{obsolete_key}\n"),
+        (maintenance_state, json.dumps(old_state) + "\n"),
+        (unrelated, "operator"),
+    ):
+        path.write_text(value)
+    runner = tmp_path / "postgres-logical-backup-remote"
+    runner.write_text("#!/bin/sh\necho old\n")
+    runner.chmod(0o755)
+    staged_runner = tmp_path / "postgres-logical-backup-remote.transition-lock-test"
+    staged_runner.write_text("#!/bin/sh\necho new\n")
+    staged_runner.chmod(0o755)
+    for name, value in (
+        ("repository", "local:new\n"),
+        ("password", "new-password"),
+        ("environment", "NEW='new'\n"),
+        ("secret-0", "new-key"),
+        ("manifest", f"{backend_key}\n"),
+        ("maintenance-state", json.dumps(new_state) + "\n"),
+    ):
+        (staging_dir / name).write_text(value)
+    (staging_dir / "plan.json").write_text(
+        json.dumps(
+            {
+                "writes": [
+                    {"source": "repository", "dest": str(repository)},
+                    {"source": "password", "dest": str(password)},
+                    {"source": "environment", "dest": str(environment)},
+                    {"source": "secret-0", "dest": str(backend_key)},
+                    {"source": "maintenance-state", "dest": str(maintenance_state)},
+                ],
+                "manifest": {"source": "manifest", "dest": str(manifest)},
+                "removals": [str(obsolete_key)],
+            }
+        )
+    )
+    lock_file = state_dir / "remote.lock"
+    lock_file.write_text("")
+    lock_inode = lock_file.stat().st_ino
+    lock_handle = None
+    if locked:
+        lock_handle = lock_file.open("r+")
+        fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(REMOTE_CONFIGURATION_HELPER_PATH),
+                str(state_dir),
+                str(config_dir),
+                str(staging_dir),
+                str(staged_runner),
+                str(runner),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        if lock_handle is not None:
+            lock_handle.close()
 
-    new_provider_credentials = tmp_path / "new-provider-credentials"
-    new_provider_credentials.write_text("new")
-    previous_managed = desired_managed
-    desired_managed = {new_provider_credentials}
-    for obsolete in previous_managed.difference(desired_managed):
-        obsolete.unlink()
+    assert lock_file.stat().st_ino == lock_inode
+    assert not staging_dir.exists()
+    assert not staged_runner.exists()
+    assert (other_staging / "active").read_text() == "other-invocation"
+    assert unrelated.read_text() == "operator"
+    if locked:
+        assert result.returncode != 0
+        assert "runner lock is held by an active backup operation" in result.stderr
+        assert repository.read_text() == "local:old\n"
+        assert password.read_text() == "old-password"
+        assert environment.read_text() == "OLD='old'\n"
+        assert backend_key.read_text() == "old-key"
+        assert obsolete_key.read_text() == "obsolete"
+        assert manifest.read_text() == f"{obsolete_key}\n"
+        assert json.loads(maintenance_state.read_text()) == old_state
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "POSTGRES_BACKUP_REMOTE_CONFIGURATION=APPLIED" in result.stdout
+        assert repository.read_text() == "local:new\n"
+        assert password.read_text() == "new-password"
+        assert environment.read_text() == "NEW='new'\n"
+        assert backend_key.read_text() == "new-key"
+        assert not obsolete_key.exists()
+        assert manifest.read_text() == f"{backend_key}\n"
+        assert json.loads(maintenance_state.read_text()) == new_state
+        assert runner.read_text() == "#!/bin/sh\necho new\n"
+        for path in (repository, password, environment, backend_key, manifest, maintenance_state):
+            assert path.stat().st_mode & 0o777 == 0o600
 
-    assert not still_desired.exists()
-    assert new_provider_credentials.exists()
-    assert unrelated.exists()
+
+def _load_remote_configuration_helper():
+    spec = importlib.util.spec_from_file_location("apply_remote_configuration", REMOTE_CONFIGURATION_HELPER_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _prepare_configuration_transition(
+    tmp_path: Path,
+    *,
+    tag: str,
+    new_values: dict[str, str],
+    existing_values: dict[str, str] | None = None,
+    removals: list[Path] | None = None,
+) -> tuple[Path, Path, Path, Path, Path]:
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    if not config_dir.exists():
+        config_dir.mkdir(mode=0o700)
+    if not state_dir.exists():
+        state_dir.mkdir(mode=0o700)
+    runner = tmp_path / "postgres-logical-backup-remote"
+    if not runner.exists():
+        runner.write_text("#!/bin/sh\necho old\n")
+        runner.chmod(0o755)
+    for name, value in (existing_values or {}).items():
+        path = config_dir / name
+        path.write_text(value)
+        path.chmod(0o600)
+    staging_dir = config_dir / f".transition-{tag}"
+    staging_dir.mkdir(mode=0o700)
+    staged_runner = tmp_path / f"postgres-logical-backup-remote.transition-{tag}"
+    staged_runner.write_text("#!/bin/sh\necho new\n")
+    staged_runner.chmod(0o755)
+    for name, value in new_values.items():
+        (staging_dir / name).write_text(value)
+        (staging_dir / name).chmod(0o600)
+    (staging_dir / "plan.json").write_text(
+        json.dumps(
+            {
+                "writes": [
+                    {"source": "repository", "dest": str(config_dir / "repo")},
+                    {"source": "password", "dest": str(config_dir / "pw")},
+                    {"source": "environment", "dest": str(config_dir / "backend.env")},
+                    {"source": "secret-0", "dest": str(config_dir / "environment")},
+                    {"source": "maintenance-state", "dest": str(config_dir / ".managed-maintenance-unit")},
+                ],
+                "manifest": {"source": "manifest", "dest": str(config_dir / ".managed-secret-files")},
+                "removals": [str(path) for path in (removals or [])],
+            }
+        )
+    )
+    return config_dir, state_dir, staging_dir, staged_runner, runner
+
+
+@pytest.mark.integration
+def test_remote_configuration_helper_preserves_provider_secret_destinations_with_internal_basenames(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    config_dir.mkdir(mode=0o700)
+    state_dir.mkdir(mode=0o700)
+    secret_destinations = [
+        config_dir / "environment",
+        config_dir / "repository",
+        config_dir / "password",
+        config_dir / "manifest",
+        config_dir / "plan.json",
+    ]
+    manifest = config_dir / ".managed-secret-files"
+    maintenance_state = config_dir / ".managed-maintenance-unit"
+    plan = json.loads(
+        render_jinja(
+            REMOTE_CONFIGURATION_PLAN_TEMPLATE_PATH,
+            postgres_backup_remote_repository="local:replacement",
+            postgres_backup_remote_config_dir=str(config_dir),
+            postgres_backup_remote_repository_file=str(config_dir / "repo"),
+            postgres_backup_remote_password_file=str(config_dir / "pw"),
+            postgres_backup_remote_environment_file=str(config_dir / "backend.env"),
+            postgres_backup_remote_resolved_secret_files=[{"path": str(path)} for path in secret_destinations],
+            postgres_backup_remote_managed_secret_files_manifest=str(manifest),
+            postgres_backup_remote_configuration_removals=[],
+        )
+    )
+    writes = {entry["source"]: entry["dest"] for entry in plan["writes"]}
+    assert writes["repository"] == str(config_dir / "repo")
+    assert writes["password"] == str(config_dir / "pw")
+    assert writes["environment"] == str(config_dir / "backend.env")
+    assert [writes[f"secret-{index}"] for index in range(len(secret_destinations))] == [str(path) for path in secret_destinations]
+    assert writes["maintenance-state"] == str(maintenance_state)
+    assert plan["manifest"] == {"source": "manifest", "dest": str(manifest)}
+
+    staging_dir = config_dir / ".transition-collision-test"
+    staging_dir.mkdir(mode=0o700)
+    staged_runner = tmp_path / "postgres-logical-backup-remote.transition-collision-test"
+    staged_runner.write_text("#!/bin/sh\necho new\n")
+    staged_runner.chmod(0o755)
+    payloads = {
+        "repository": "local:replacement\n",
+        "password": "internal-password",
+        "environment": "INTERNAL='preserved'\n",
+        "secret-0": "provider-environment-secret",
+        "secret-1": "provider-repository-secret",
+        "secret-2": "provider-password-secret",
+        "secret-3": "provider-manifest-secret",
+        "secret-4": "provider-plan-secret",
+        "maintenance-state": json.dumps({"timer_name": "maintenance", "script_path": "/usr/local/sbin/runner"}),
+        "manifest": "",
+    }
+    for name, value in payloads.items():
+        (staging_dir / name).write_text(value)
+        (staging_dir / name).chmod(0o600)
+    (staging_dir / "plan.json").write_text(json.dumps(plan))
+    runner = tmp_path / "postgres-logical-backup-remote"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(REMOTE_CONFIGURATION_HELPER_PATH),
+            str(state_dir),
+            str(config_dir),
+            str(staging_dir),
+            str(staged_runner),
+            str(runner),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (config_dir / "backend.env").read_text() == "INTERNAL='preserved'\n"
+    expected = [
+        "provider-environment-secret",
+        "provider-repository-secret",
+        "provider-password-secret",
+        "provider-manifest-secret",
+        "provider-plan-secret",
+    ]
+    for path, content in zip(secret_destinations, expected, strict=True):
+        assert path.read_text() == content
+    assert json.loads(maintenance_state.read_text())["timer_name"] == "maintenance"
+    assert not staging_dir.exists()
+    assert not staged_runner.exists()
+    setup_source = REMOTE_SETUP_TASKS_PATH.read_text()
+    assert "secret-{{ postgres_backup_remote_resolved_secret_file_index }}" in setup_source
+    assert "index_var: postgres_backup_remote_resolved_secret_file_index" in setup_source
+    assert "/.transition/" not in setup_source
+
+
+@pytest.mark.integration
+def test_remote_configuration_helper_rolls_back_configuration_and_keeps_manifest_on_removal_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    helper = _load_remote_configuration_helper()
+    existing = {
+        "repo": "local:old\n",
+        "pw": "old-password",
+        "backend.env": "OLD='old'\n",
+        "environment": "old-provider-secret",
+        "obsolete-key": "obsolete",
+        ".managed-secret-files": "old-manifest\n",
+        ".managed-maintenance-unit": json.dumps({"timer_name": "old", "script_path": "/old/runner"}),
+    }
+    new_values = {
+        "repository": "local:new\n",
+        "password": "new-password",
+        "environment": "NEW='new'\n",
+        "secret-0": "new-provider-secret",
+        "maintenance-state": json.dumps({"timer_name": "new", "script_path": "/new/runner"}),
+        "manifest": "new-manifest\n",
+    }
+    obsolete = tmp_path / "config" / "obsolete-key"
+    config_dir, state_dir, staging_dir, staged_runner, runner = _prepare_configuration_transition(
+        tmp_path,
+        tag="rollback",
+        new_values=new_values,
+        existing_values=existing,
+        removals=[obsolete],
+    )
+    manifest = config_dir / ".managed-secret-files"
+    credential = config_dir / "pw"
+    nondefault_gid = 65534 if os.geteuid() == 0 else next((gid for gid in os.getgroups() if gid != os.getegid()), os.getegid())
+    os.chown(credential, 65534 if os.geteuid() == 0 else -1, nondefault_gid)
+    credential.chmod(0o640)
+    before = credential.stat()
+    real_os = helper.os
+    written: list[str] = []
+
+    class OsProxy:
+        def __getattr__(self, name):
+            return getattr(real_os, name)
+
+        def unlink(self, path, *args, **kwargs):
+            if Path(path) == obsolete:
+                raise OSError(errno.EACCES, "injected removal failure")
+            return real_os.unlink(path, *args, **kwargs)
+
+    original_atomic_write = helper.atomic_write
+
+    def recording_atomic_write(directory, destination, contents):
+        written.append(Path(destination).name)
+        return original_atomic_write(directory, destination, contents)
+
+    monkeypatch.setattr(helper, "os", OsProxy())
+    monkeypatch.setattr(helper, "atomic_write", recording_atomic_write)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(REMOTE_CONFIGURATION_HELPER_PATH),
+            str(state_dir),
+            str(config_dir),
+            str(staging_dir),
+            str(staged_runner),
+            str(runner),
+        ],
+    )
+    old_umask = os.umask(0o022)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            helper.main()
+    finally:
+        os.umask(old_umask)
+
+    assert exited.value.code == 1
+    error = capsys.readouterr().err
+    assert "injected removal failure" in error
+    assert "rollback failed" not in error
+    assert manifest.name not in written
+    assert manifest.read_text() == "old-manifest\n"
+    assert obsolete.exists()
+    assert obsolete.read_text() == "obsolete"
+    assert (config_dir / "repo").read_text() == "local:old\n"
+    assert credential.read_text() == "old-password"
+    after = credential.stat()
+    assert (after.st_uid, after.st_gid, after.st_mode) == (before.st_uid, before.st_gid, before.st_mode)
+    assert (config_dir / "backend.env").read_text() == "OLD='old'\n"
+    assert (config_dir / "environment").read_text() == "old-provider-secret"
+    assert json.loads((config_dir / ".managed-maintenance-unit").read_text())["timer_name"] == "old"
+    assert runner.read_text() == "#!/bin/sh\necho old\n"
+    assert not staging_dir.exists()
+    assert not staged_runner.exists()
+
+
+@pytest.mark.integration
+def test_remote_configuration_helper_surfaces_rollback_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    helper = _load_remote_configuration_helper()
+    existing = {
+        "repo": "local:old\n",
+        "pw": "old-password",
+        "backend.env": "OLD='old'\n",
+        "environment": "old-provider-secret",
+        "obsolete-key": "obsolete",
+        ".managed-secret-files": "old-manifest\n",
+        ".managed-maintenance-unit": json.dumps({"timer_name": "old", "script_path": "/old/runner"}),
+    }
+    new_values = {
+        "repository": "local:new\n",
+        "password": "new-password",
+        "environment": "NEW='new'\n",
+        "secret-0": "new-provider-secret",
+        "maintenance-state": json.dumps({"timer_name": "new", "script_path": "/new/runner"}),
+        "manifest": "new-manifest\n",
+    }
+    obsolete = tmp_path / "config" / "obsolete-key"
+    config_dir, state_dir, staging_dir, staged_runner, runner = _prepare_configuration_transition(
+        tmp_path,
+        tag="rollback-failure",
+        new_values=new_values,
+        existing_values=existing,
+        removals=[obsolete],
+    )
+    real_os = helper.os
+
+    class OsProxy:
+        def __getattr__(self, name):
+            return getattr(real_os, name)
+
+        def unlink(self, path, *args, **kwargs):
+            if Path(path) == obsolete:
+                raise OSError(errno.EACCES, "injected removal failure")
+            return real_os.unlink(path, *args, **kwargs)
+
+    original_atomic_write = helper.atomic_write
+
+    def failing_rollback_write(directory, destination, contents):
+        if Path(destination) == config_dir / "pw" and contents.payload == b"old-password":
+            raise OSError(errno.EIO, "injected rollback failure")
+        return original_atomic_write(directory, destination, contents)
+
+    monkeypatch.setattr(helper, "os", OsProxy())
+    monkeypatch.setattr(helper, "atomic_write", failing_rollback_write)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(REMOTE_CONFIGURATION_HELPER_PATH),
+            str(state_dir),
+            str(config_dir),
+            str(staging_dir),
+            str(staged_runner),
+            str(runner),
+        ],
+    )
+    old_umask = os.umask(0o022)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            helper.main()
+    finally:
+        os.umask(old_umask)
+
+    assert exited.value.code == 1
+    error = capsys.readouterr().err
+    assert "rollback failed" in error
+    assert "pw: injected rollback failure" in error
+    assert (config_dir / "repo").read_text() == "local:old\n"
+    assert obsolete.read_text() == "obsolete"
+    assert not staging_dir.exists()
+    assert not staged_runner.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("ownership_drift", [False, True], ids=["correct-ownership", "ownership-drift"])
+def test_remote_configuration_helper_reconciles_ownership_and_then_converges(tmp_path: Path, ownership_drift: bool):
+    existing = {
+        "repo": "local:new\n",
+        "pw": "new-password",
+        "backend.env": "NEW='new'\n",
+        "environment": "new-provider-secret",
+        ".managed-secret-files": "managed\n",
+        ".managed-maintenance-unit": json.dumps({"timer_name": "new", "script_path": "/new/runner"}),
+    }
+    new_values = {
+        "repository": "local:new\n",
+        "password": "new-password",
+        "environment": "NEW='new'\n",
+        "secret-0": "new-provider-secret",
+        "maintenance-state": json.dumps({"timer_name": "new", "script_path": "/new/runner"}),
+        "manifest": "managed\n",
+    }
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    config_dir.mkdir(mode=0o700)
+    state_dir.mkdir(mode=0o700)
+    for name, value in existing.items():
+        path = config_dir / name
+        path.write_text(value)
+        path.chmod(0o600)
+    runner = tmp_path / "postgres-logical-backup-remote"
+    runner.write_text("#!/bin/sh\necho new\n")
+    runner.chmod(0o755)
+    tracked = [*config_dir.iterdir(), runner]
+    if ownership_drift:
+        if os.geteuid() == 0:
+            os.chown(config_dir / "pw", 65534, -1)
+            os.chown(config_dir / ".managed-secret-files", -1, 65534)
+        else:
+            other_gid = next((gid for gid in os.getgroups() if gid != os.getegid()), None)
+            if other_gid is None:
+                pytest.skip("real ownership drift needs root or a supplementary group")
+            for name in ("pw", ".managed-secret-files"):
+                os.chown(config_dir / name, -1, other_gid)
+    before = {path.name: path.stat().st_mtime_ns for path in tracked}
+    for index in range(2):
+        _, _, staging_dir, staged_runner, _ = _prepare_configuration_transition(
+            tmp_path,
+            tag=f"noop-{index}",
+            new_values=new_values,
+            existing_values={},
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(REMOTE_CONFIGURATION_HELPER_PATH),
+                str(state_dir),
+                str(config_dir),
+                str(staging_dir),
+                str(staged_runner),
+                str(runner),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        expected_result = "APPLIED" if ownership_drift and index == 0 else "UNCHANGED"
+        assert f"POSTGRES_BACKUP_REMOTE_CONFIGURATION={expected_result}" in result.stdout
+        assert not staging_dir.exists()
+        assert not staged_runner.exists()
+        for path in tracked:
+            expected_content = "#!/bin/sh\necho new\n" if path == runner else existing[path.name]
+            assert path.read_text() == expected_content
+            info = path.stat()
+            assert (info.st_uid, info.st_gid) == (os.geteuid(), os.getegid())
+            assert info.st_mode & 0o777 == (0o755 if path == runner else 0o600)
+            if expected_result == "UNCHANGED" or path.name not in {"pw", ".managed-secret-files"}:
+                assert info.st_mtime_ns == before[path.name]
+            before[path.name] = info.st_mtime_ns
+    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    for name in (
+        "Remote logical backup | Prepare locked configuration transition staging",
+        "Remote logical backup | Stage repository location",
+        "Remote logical backup | Stage repository password",
+        "Remote logical backup | Stage protected backend environment",
+        "Remote logical backup | Stage protected backend secret files",
+        "Remote logical backup | Stage managed-file manifest",
+        "Remote logical backup | Stage managed maintenance unit identity",
+        "Remote logical backup | Stage host-local runner for locked configuration",
+        "Remote logical backup | Build locked configuration transition plan",
+        "Remote logical backup | Remove invocation-owned transition staging",
+    ):
+        assert task_named(tasks, name).get("changed_when") is False
+    apply_task = task_named(tasks, "Remote logical backup | Apply staged configuration under remote runner lock")
+    assert "POSTGRES_BACKUP_REMOTE_CONFIGURATION=APPLIED" in apply_task["changed_when"]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_repeated_configuration_transition_reports_no_managed_changes(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    config_dir.mkdir(mode=0o700)
+    state_dir.mkdir(mode=0o700)
+    runner = tmp_path / "postgres-logical-backup-remote"
+    runner.write_text("#!/bin/sh\necho old\n")
+    runner.chmod(0o755)
+    for name, value in (
+        ("repository", "local:old\n"),
+        ("password", "old-password"),
+        ("backend.env", "OLD='old'\n"),
+        (".managed-secret-files", ""),
+        (".managed-maintenance-unit", "{}"),
+    ):
+        path = config_dir / name
+        path.write_text(value)
+        path.chmod(0o600)
+    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    task_names = [
+        "Remote logical backup | Prepare locked configuration transition staging",
+        "Remote logical backup | Record private transition staging paths",
+        "Remote logical backup | Stage repository location",
+        "Remote logical backup | Stage repository password",
+        "Remote logical backup | Stage protected backend environment",
+        "Remote logical backup | Stage protected backend secret files",
+        "Remote logical backup | Stage managed-file manifest",
+        "Remote logical backup | Stage managed maintenance unit identity",
+        "Remote logical backup | Stage host-local runner for locked configuration",
+        "Remote logical backup | Build locked configuration transition plan",
+        "Remote logical backup | Apply staged configuration under remote runner lock",
+    ]
+    selected = [copy.deepcopy(task_named(tasks, name)) for name in task_names]
+    for task in selected:
+        module = next((key for key in task if key.startswith("ansible.builtin.")), None)
+        if module in {"ansible.builtin.copy", "ansible.builtin.template"}:
+            task[module].pop("owner", None)
+            task[module].pop("group", None)
+        if module == "ansible.builtin.template":
+            task[module]["src"] = str(ROLE_PATH / "templates" / task[module]["src"])
+    staged_runner_task = task_named(selected, "Remote logical backup | Stage host-local runner for locked configuration")
+    staged_runner_task.pop("ansible.builtin.template")
+    staged_runner_task["ansible.builtin.copy"] = {
+        "content": "#!/bin/sh\necho new\n",
+        "dest": "{{ postgres_backup_remote_transition_staged_runner }}",
+        "mode": "0755",
+    }
+    playbook = tmp_path / "noop-convergence.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "role_path": str(ROLE_PATH),
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_repository": "",
+                        "postgres_backup_remote_maintenance_timer_name": "test-maintenance",
+                        "postgres_backup_remote_script_path": str(runner),
+                        "postgres_backup_remote_state_dir": str(state_dir),
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repository"),
+                        "postgres_backup_remote_password_file": str(config_dir / "password"),
+                        "postgres_backup_remote_environment_file": str(config_dir / "backend.env"),
+                        "postgres_backup_remote_managed_secret_files_manifest": str(config_dir / ".managed-secret-files"),
+                        "postgres_backup_remote_secret_files": [],
+                        "postgres_backup_remote_resolved_secret_files": [],
+                        "postgres_backup_remote_desired_secret_file_paths": [],
+                        "postgres_backup_remote_previous_secret_file_paths": [],
+                    },
+                    "tasks": selected,
+                }
+            ]
+        )
+    )
+    first = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "changed=1" in first.stdout
+    assert not (config_dir / "repository").exists()
+    assert runner.read_text() == "#!/bin/sh\necho new\n"
+    second = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "changed=0" in second.stdout
+    assert not list(config_dir.glob(".transition-*"))
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_actual_ansible_stages_multiple_provider_secret_files_by_zero_based_index(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    config_dir.mkdir(mode=0o700)
+    state_dir.mkdir(mode=0o700)
+    runner = tmp_path / "postgres-logical-backup-remote"
+    provider_paths = [
+        config_dir / "environment",
+        config_dir / "repository",
+        config_dir / "plan.json",
+    ]
+    resolved_secret_files = [{"path": str(path), "value": f"provider-secret-{index}"} for index, path in enumerate(provider_paths)]
+    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    task_names = [
+        "Remote logical backup | Prepare locked configuration transition staging",
+        "Remote logical backup | Record private transition staging paths",
+        "Remote logical backup | Stage repository location",
+        "Remote logical backup | Stage repository password",
+        "Remote logical backup | Stage protected backend environment",
+        "Remote logical backup | Stage protected backend secret files",
+        "Remote logical backup | Stage managed-file manifest",
+        "Remote logical backup | Stage managed maintenance unit identity",
+        "Remote logical backup | Stage host-local runner for locked configuration",
+        "Remote logical backup | Build locked configuration transition plan",
+        "Remote logical backup | Apply staged configuration under remote runner lock",
+    ]
+    selected = [copy.deepcopy(task_named(tasks, name)) for name in task_names]
+    for task in selected:
+        module = next((key for key in task if key.startswith("ansible.builtin.")), None)
+        if module in {"ansible.builtin.copy", "ansible.builtin.template"}:
+            task[module].pop("owner", None)
+            task[module].pop("group", None)
+        if module == "ansible.builtin.template":
+            task[module]["src"] = str(ROLE_PATH / "templates" / task[module]["src"])
+    staged_runner_task = task_named(selected, "Remote logical backup | Stage host-local runner for locked configuration")
+    staged_runner_task.pop("ansible.builtin.template")
+    staged_runner_task["ansible.builtin.copy"] = {
+        "content": "#!/bin/sh\necho new\n",
+        "dest": "{{ postgres_backup_remote_transition_staged_runner }}",
+        "mode": "0755",
+    }
+    playbook = tmp_path / "multiple-secrets.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "role_path": str(ROLE_PATH),
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_repository": "local:replacement",
+                        "postgres_backup_remote_resolved_password": "replacement-password",
+                        "postgres_backup_remote_resolved_backend_environment": {},
+                        "postgres_backup_remote_maintenance_timer_name": "test-maintenance",
+                        "postgres_backup_remote_script_path": str(runner),
+                        "postgres_backup_remote_state_dir": str(state_dir),
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repo"),
+                        "postgres_backup_remote_password_file": str(config_dir / "pw"),
+                        "postgres_backup_remote_environment_file": str(config_dir / "backend.env"),
+                        "postgres_backup_remote_managed_secret_files_manifest": str(config_dir / ".managed-secret-files"),
+                        "postgres_backup_remote_secret_files": [{"path": str(path)} for path in provider_paths],
+                        "postgres_backup_remote_resolved_secret_files": resolved_secret_files,
+                        "postgres_backup_remote_desired_secret_file_paths": sorted(str(path) for path in provider_paths),
+                        "postgres_backup_remote_previous_secret_file_paths": [],
+                    },
+                    "tasks": selected,
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "changed=1" in result.stdout
+    assert not list(config_dir.glob(".transition-*"))
+    assert (config_dir / "repo").read_text() == "local:replacement\n"
+    assert (config_dir / "pw").read_text() == "replacement-password"
+    assert (config_dir / "backend.env").read_text() == ""
+    for path, expected in zip(provider_paths, ("provider-secret-0", "provider-secret-1", "provider-secret-2"), strict=True):
+        assert path.read_text() == expected
+        assert path.stat().st_mode & 0o777 == 0o600
+    manifest_lines = (config_dir / ".managed-secret-files").read_text().splitlines()
+    assert manifest_lines == sorted(str(path) for path in provider_paths)
+    assert runner.read_text() == "#!/bin/sh\necho new\n"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize(
+    "overlap_case",
+    ["config-dir-equals-lock", "config-dir-beneath-lock", "runner-path-equals-lock"],
+)
+def test_configuration_paths_overlapping_setup_exclusion_are_rejected_before_mutation(tmp_path: Path, overlap_case: str):
+    state_dir = tmp_path / "state"
+    lock_path = state_dir / "configuration-setup.lock"
+    config_dir = tmp_path / "config"
+    extra_vars = {
+        "postgres_backup_remote_state_dir": str(state_dir),
+    }
+    if overlap_case == "config-dir-equals-lock":
+        config_dir = lock_path
+    elif overlap_case == "config-dir-beneath-lock":
+        config_dir = lock_path / "config"
+    else:
+        extra_vars["postgres_backup_remote_script_path"] = str(lock_path)
+    result = run_setup_check(
+        tmp_path,
+        remote_manage=True,
+        repository="local:check-mode-repository",
+        config_dir=config_dir,
+        extra_vars=extra_vars,
+    )
+    assert result.returncode != 0
+    assert "must not overlap the setup exclusion directory" in result.stdout
+    assert not lock_path.exists()
+    assert not state_dir.exists()
+    if overlap_case != "runner-path-equals-lock":
+        assert not config_dir.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize(
+    ("setting", "suffix"),
+    [
+        ("state_dir", "/state/"),
+        ("state_dir", "//state"),
+        ("state_dir", "/./state"),
+        ("script_path", "/state/../state/configuration-setup.lock"),
+        ("metrics_file", "/state//configuration-setup.lock"),
+    ],
+)
+def test_noncanonical_paths_are_rejected_before_setup_preparation(tmp_path: Path, setting: str, suffix: str):
+    state_dir = tmp_path / "state"
+    config_dir = state_dir / "configuration-setup.lock" if setting == "state_dir" else tmp_path / "config"
+    result = run_setup_check(
+        tmp_path,
+        remote_manage=True,
+        repository="local:check-mode-repository",
+        config_dir=config_dir,
+        extra_vars={"postgres_backup_remote_state_dir": str(state_dir), f"postgres_backup_remote_{setting}": f"{tmp_path}{suffix}"},
+    )
+    assert result.returncode != 0
+    assert ("configuration is invalid" if setting == "state_dir" else "canonical absolute paths") in result.stdout
+    assert "Create protected state directories" not in result.stdout
+    assert not state_dir.exists()
+    assert not config_dir.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_configuration_setup_exclusion_guard_fails_closed_and_releases_on_failure(tmp_path: Path):
+    tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
+    guard_block = copy.deepcopy(task_named(tasks, "Remote logical backup | Serialize configuration setup per host"))
+    guard_block["block"] = guard_block["block"][:1]
+    guard_block["block"].append(
+        {
+            "name": "Fixture failure after lock acquisition",
+            "ansible.builtin.command": {"argv": ["/bin/false"]},
+            "changed_when": False,
+        }
+    )
+    outer_task = task_named(tasks, "Remote logical backup | Serialize configuration setup per host")
+    block_names = [task["name"] for task in flatten_tasks(outer_task["block"])]
+    assert block_names[0] == "Remote logical backup | Acquire configuration setup exclusion"
+    assert "Remote logical backup | Validate existing managed secret manifest" in block_names
+    assert "Remote logical backup | Apply staged configuration under remote runner lock" in block_names
+    assert "Remote logical backup | Manage maintenance systemd job" in block_names
+    assert (
+        block_names.index("Remote logical backup | Validate existing managed secret manifest")
+        < block_names.index("Remote logical backup | Apply staged configuration under remote runner lock")
+        < block_names.index("Remote logical backup | Manage maintenance systemd job")
+    )
+    always_names = [task["name"] for task in outer_task["always"]]
+    assert always_names == ["Remote logical backup | Release configuration setup exclusion"]
+    release = outer_task["always"][0]
+    assert release["ansible.builtin.command"]["argv"] == [
+        "rmdir",
+        "--",
+        "{{ postgres_backup_remote_state_dir }}/configuration-setup.lock",
+    ]
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o700)
+    lock_dir = state_dir / "configuration-setup.lock"
+    playbook = tmp_path / "setup-guard.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_state_dir": str(state_dir),
+                    },
+                    "tasks": [guard_block],
+                }
+            ]
+        )
+    )
+    failed = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert failed.returncode != 0
+    assert not lock_dir.exists()
+    lock_dir.mkdir(mode=0o700)
+    (lock_dir / "owner").write_text("active-setup")
+    rejected = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert rejected.returncode != 0
+    assert lock_dir.exists()
+    assert (lock_dir / "owner").read_text() == "active-setup"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_configuration_setup_release_uses_non_recursive_rmdir_semantics(tmp_path: Path):
+    tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
+    guard_block = copy.deepcopy(task_named(tasks, "Remote logical backup | Serialize configuration setup per host"))
+    guard_block["block"] = guard_block["block"][:1]
+    guard_block["block"].append(
+        {
+            "name": "Fixture unexpected content in exclusion lock",
+            "ansible.builtin.copy": {
+                "content": "unexpected",
+                "dest": "{{ postgres_backup_remote_state_dir }}/configuration-setup.lock/unexpected",
+            },
+            "changed_when": False,
+        }
+    )
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o700)
+    lock_dir = state_dir / "configuration-setup.lock"
+    playbook = tmp_path / "setup-guard-rmdir.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_state_dir": str(state_dir),
+                    },
+                    "tasks": [guard_block],
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "Release configuration setup exclusion" in result.stdout
+    assert lock_dir.exists()
+    assert (lock_dir / "unexpected").read_text() == "unexpected"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_staging_task_failure_removes_only_invocation_owned_staging(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    config_dir.mkdir(mode=0o700)
+    config_dir.chmod(0o700)
+    state_dir.mkdir(mode=0o700)
+    runner = tmp_path / "postgres-logical-backup-remote"
+    runner.write_text("#!/bin/sh\necho old\n")
+    runner.chmod(0o755)
+    other_staging = config_dir / ".transition-other-invocation"
+    other_staging.mkdir(mode=0o700)
+    (other_staging / "credential").write_text("other-invocation-secret")
+    provider_path = config_dir / "provider-key"
+    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    staging_block = copy.deepcopy(task_named(tasks, "Remote logical backup | Stage and apply configuration transaction"))
+    for task in flatten_tasks(staging_block["block"]):
+        module = next((key for key in task if key.startswith("ansible.builtin.")), None)
+        if module in {"ansible.builtin.copy", "ansible.builtin.template"}:
+            task[module].pop("owner", None)
+            task[module].pop("group", None)
+        if module == "ansible.builtin.template":
+            task[module]["src"] = str(ROLE_PATH / "templates" / task[module]["src"])
+    staged_runner_task = task_named(staging_block["block"], "Remote logical backup | Stage host-local runner for locked configuration")
+    staged_runner_task.pop("ansible.builtin.template")
+    staged_runner_task["ansible.builtin.copy"] = {
+        "content": "#!/bin/sh\necho new\n",
+        "dest": "{{ postgres_backup_remote_transition_staged_runner }}",
+        "mode": "0755",
+    }
+    failing = task_named(staging_block["block"], "Remote logical backup | Stage managed-file manifest")
+    failing.pop("ansible.builtin.copy")
+    failing["ansible.builtin.command"] = {"argv": ["/bin/false"]}
+    failing["changed_when"] = False
+    playbook = tmp_path / "staging-failure.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "role_path": str(ROLE_PATH),
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_repository": "local:replacement",
+                        "postgres_backup_remote_resolved_password": "staged-secret",
+                        "postgres_backup_remote_resolved_backend_environment": {},
+                        "postgres_backup_remote_maintenance_timer_name": "test-maintenance",
+                        "postgres_backup_remote_script_path": str(runner),
+                        "postgres_backup_remote_state_dir": str(state_dir),
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repo"),
+                        "postgres_backup_remote_password_file": str(config_dir / "pw"),
+                        "postgres_backup_remote_environment_file": str(config_dir / "backend.env"),
+                        "postgres_backup_remote_managed_secret_files_manifest": str(config_dir / ".managed-secret-files"),
+                        "postgres_backup_remote_secret_files": [{"path": str(provider_path)}],
+                        "postgres_backup_remote_resolved_secret_files": [{"path": str(provider_path), "value": "provider-secret"}],
+                        "postgres_backup_remote_desired_secret_file_paths": [str(provider_path)],
+                        "postgres_backup_remote_previous_secret_file_paths": [],
+                    },
+                    "tasks": [staging_block],
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert [path.name for path in config_dir.glob(".transition-*")] == [other_staging.name], result.stdout + result.stderr
+    assert (other_staging / "credential").read_text() == "other-invocation-secret"
+    assert not list(tmp_path.glob("postgres-logical-backup-remote.transition-*"))
+    assert not (config_dir / "repo").exists()
+    assert runner.read_text() == "#!/bin/sh\necho old\n"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_remote_configuration_cleanup_mode_removes_only_owned_paths(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(mode=0o700)
+    runner = tmp_path / "postgres-logical-backup-remote"
+    runner.write_text("#!/bin/sh\necho installed\n")
+    runner.chmod(0o755)
+    staging_dir = config_dir / ".transition-cleanup-test"
+    staging_dir.mkdir(mode=0o700)
+    (staging_dir / "password").write_text("staged")
+    staged_runner = tmp_path / "postgres-logical-backup-remote.transition-cleanup-test"
+    staged_runner.write_text("#!/bin/sh\necho staged\n")
+    staged_runner.chmod(0o755)
+    cleaned = subprocess.run(
+        [
+            sys.executable,
+            str(REMOTE_CONFIGURATION_HELPER_PATH),
+            "--cleanup",
+            str(config_dir),
+            str(staging_dir),
+            str(runner),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert cleaned.returncode == 0, cleaned.stdout + cleaned.stderr
+    assert "POSTGRES_BACKUP_REMOTE_CONFIGURATION_STAGING=CLEANED" in cleaned.stdout
+    assert not staging_dir.exists()
+    assert not staged_runner.exists()
+    assert runner.read_text() == "#!/bin/sh\necho installed\n"
+    wrong_staging = config_dir / "not-invocation-owned"
+    wrong_staging.mkdir(mode=0o700)
+    (wrong_staging / "secret").write_text("keep")
+    rejected = subprocess.run(
+        [
+            sys.executable,
+            str(REMOTE_CONFIGURATION_HELPER_PATH),
+            "--cleanup",
+            str(config_dir),
+            str(wrong_staging),
+            str(runner),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert rejected.returncode != 0
+    assert "invocation-owned" in rejected.stderr
+    assert (wrong_staging / "secret").read_text() == "keep"
+    link_target = tmp_path / "link-target"
+    link_target.mkdir()
+    (link_target / "secret").write_text("keep")
+    staging_link = config_dir / ".transition-symlink"
+    staging_link.symlink_to(link_target)
+    rejected_link = subprocess.run(
+        [
+            sys.executable,
+            str(REMOTE_CONFIGURATION_HELPER_PATH),
+            "--cleanup",
+            str(config_dir),
+            str(staging_link),
+            str(runner),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert rejected_link.returncode != 0
+    assert staging_link.is_symlink()
+    assert (link_target / "secret").read_text() == "keep"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_disabling_repository_deduplicates_complete_removal_list(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    staging_dir = config_dir / ".transition-dedup-test"
+    config_dir.mkdir(mode=0o700)
+    staging_dir.mkdir(mode=0o700)
+    key = config_dir / "backend-key"
+    key.write_text("")
+    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    build_plan = copy.deepcopy(task_named(tasks, "Remote logical backup | Build locked configuration transition plan"))
+    build_plan["ansible.builtin.template"]["src"] = str(REMOTE_CONFIGURATION_PLAN_TEMPLATE_PATH)
+    build_plan["ansible.builtin.template"].pop("owner", None)
+    build_plan["ansible.builtin.template"].pop("group", None)
+    playbook = tmp_path / "dedup.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_transition_staging_dir": str(staging_dir),
+                        "postgres_backup_remote_repository": "",
+                        "postgres_backup_remote_repository_file": str(config_dir / "repository"),
+                        "postgres_backup_remote_password_file": str(config_dir / "password"),
+                        "postgres_backup_remote_environment_file": str(config_dir / "backend.env"),
+                        "postgres_backup_remote_secret_files": [{"path": str(key)}],
+                        "postgres_backup_remote_previous_secret_file_paths": [str(key)],
+                        "postgres_backup_remote_desired_secret_file_paths": [],
+                        "postgres_backup_remote_resolved_secret_files": [],
+                        "postgres_backup_remote_managed_secret_files_manifest": str(config_dir / ".managed-secret-files"),
+                    },
+                    "tasks": [build_plan],
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    plan = json.loads((staging_dir / "plan.json").read_text())
+    expected = [
+        str(config_dir / "repository"),
+        str(config_dir / "password"),
+        str(config_dir / "backend.env"),
+        str(key),
+    ]
+    assert plan["removals"] == expected
+    assert len(plan["removals"]) == len(set(plan["removals"]))
 
 
 @pytest.mark.integration
@@ -558,11 +1721,19 @@ def test_secret_reconciliation_check_mode_plans_without_mutating_files(tmp_path:
     output = result.stdout + result.stderr
 
     assert result.returncode == 0, output
-    assert "Remove obsolete managed secret files" in output
-    assert "Publish managed-file manifest atomically" in output
+    assert "Report deferred locked configuration transition" in output
+    assert "Check mode - would serialize repository credentials" in output
     assert old_key.read_text() == "old"
     assert unrelated.read_text() == "operator"
     assert manifest.read_text() == f"{old_key}\n"
+
+    manifest.write_text(f"{old_key}\n\n")
+    rejected = run_setup_check(tmp_path, remote_manage=True, repository="local:replacement", secret_files=[], config_dir=config_dir)
+    assert rejected.returncode != 0
+    assert "Validate raw manifest line endings" in rejected.stdout
+    assert "Install Restic package" not in rejected.stdout
+    assert "Stage repository location" not in rejected.stdout
+    assert old_key.read_text() == "old"
 
 
 @pytest.mark.integration
@@ -570,16 +1741,21 @@ def test_secret_reconciliation_check_mode_plans_without_mutating_files(tmp_path:
 def test_managed_secret_manifest_repairs_exact_legacy_content_and_converges(tmp_path: Path):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
+    staging_dir = config_dir / ".transition"
+    staging_dir.mkdir()
     paths = [config_dir / "backend-key", config_dir / "known-hosts"]
     for path in paths:
         path.touch()
     manifest = config_dir / ".managed-secret-files"
     manifest.write_text("".join(f"{path}\\n" for path in paths))
-    tasks = yaml.safe_load(REMOTE_SECRET_RECONCILE_TASKS_PATH.read_text())
-    # Keep the real reconciliation on a non-root test runner.
-    publish = task_named(tasks, "Remote logical backup secret reconciliation | Publish managed-file manifest atomically")
-    publish["ansible.builtin.copy"].pop("owner")
-    publish["ansible.builtin.copy"].pop("group")
+    setup_tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    tasks = yaml.safe_load(REMOTE_SECRET_MANIFEST_TASKS_PATH.read_text()) + [
+        copy.deepcopy(task_named(setup_tasks, "Remote logical backup | Stage managed-file manifest"))
+    ]
+    # Keep the real manifest staging on a non-root test runner.
+    stage = task_named(tasks, "Remote logical backup | Stage managed-file manifest")
+    stage["ansible.builtin.copy"].pop("owner")
+    stage["ansible.builtin.copy"].pop("group")
     playbook = tmp_path / "reconcile.yml"
     playbook.write_text(
         yaml.safe_dump(
@@ -589,11 +1765,13 @@ def test_managed_secret_manifest_repairs_exact_legacy_content_and_converges(tmp_
                     "connection": "local",
                     "gather_facts": False,
                     "vars": {
+                        "postgres_backup_remote_manage": True,
                         "postgres_backup_remote_config_dir": str(config_dir),
                         "postgres_backup_remote_repository_file": str(config_dir / "repository"),
                         "postgres_backup_remote_password_file": str(config_dir / "password"),
                         "postgres_backup_remote_environment_file": str(config_dir / "backend.env"),
                         "postgres_backup_remote_managed_secret_files_manifest": str(manifest),
+                        "postgres_backup_remote_transition_staging_dir": str(staging_dir),
                         "postgres_backup_remote_desired_secret_file_paths": [str(path) for path in paths],
                     },
                     "tasks": tasks,
@@ -612,16 +1790,23 @@ def test_managed_secret_manifest_repairs_exact_legacy_content_and_converges(tmp_
 
     repaired = run_reconciliation()
     assert repaired.returncode == 0, repaired.stdout + repaired.stderr
-    assert manifest.read_text() == "".join(f"{path}\n" for path in paths)
-    assert all(path.exists() for path in paths)
+    staged_manifest = staging_dir / "manifest"
+    assert staged_manifest.read_text() == "".join(f"{path}\n" for path in paths)
+    manifest.write_text(staged_manifest.read_text())
     repeated = run_reconciliation()
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     assert "changed=0" in repeated.stdout
 
-    manifest.write_text(f"{config_dir / 'unexpected'}\\n")
-    rejected = run_reconciliation()
-    assert rejected.returncode != 0
-    assert all(path.exists() for path in paths)
+    unrelated = config_dir / "unexpected"
+    unrelated.touch()
+    for malformed in (f"{unrelated}\\n", f"{unrelated}\n\n", f"{unrelated}\r\n"):
+        manifest.write_bytes(malformed.encode())
+        rejected = run_reconciliation()
+        assert rejected.returncode != 0
+        assert "Validate raw manifest line endings" in rejected.stdout
+        assert manifest.read_bytes() == malformed.encode()
+        assert unrelated.is_file()
+        assert all(path.exists() for path in paths)
 
 
 def test_backend_schema_is_shell_safe_and_secret_files_stay_under_config_dir():
@@ -709,7 +1894,7 @@ def test_normal_provider_environment_names_remain_allowed(tmp_path: Path):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("unsafe_name", [".", "..", "sub/../escaped", "sub//escaped"])
+@pytest.mark.parametrize("unsafe_name", [".", "..", "sub/../escaped", "sub//escaped", "key\n"])
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
 def test_unsafe_secret_file_paths_are_rejected(tmp_path: Path, unsafe_name: str):
     config_dir = tmp_path / "config"
@@ -765,6 +1950,614 @@ def test_backend_environment_template_quotes_values_as_literal_assignments(tmp_p
     assert not marker.exists()
 
 
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize(
+    "maintenance_state",
+    ["active", "queued", "probe-load", "probe-activity", "probe-jobs", "timer-fail", "inactive"],
+)
+def test_repository_configuration_waits_for_maintenance_to_finish(tmp_path: Path, maintenance_state: str):
+    tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
+    identity_names = [
+        "Remote logical backup | Inspect managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state type",
+        "Remote logical backup | Read managed maintenance state",
+        "Remote logical backup | Decode managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state",
+        "Remote logical backup | Reject simultaneous maintenance unit identity changes",
+        "Remote logical backup | Inspect existing repository configuration",
+        "Remote logical backup | Inspect existing maintenance service unit",
+        "Remote logical backup | Require known maintenance unit identity before changing credentials",
+        "Remote logical backup | Select maintenance timers to pause",
+    ]
+    pause_names = [
+        "Remote logical backup | Identify existing maintenance timers",
+        "Remote logical backup | Stop and disable existing maintenance timers",
+        "Remote logical backup | Read maintenance timer and service activity",
+        "Remote logical backup | Read pending maintenance unit jobs",
+        "Remote logical backup | Require maintenance timers to be idle",
+        "Remote logical backup | Require maintenance unit jobs to be idle",
+    ]
+    pause_tasks = [copy.deepcopy(task_named(tasks, name)) for name in [*identity_names, *pause_names]]
+    transition_names = [
+        "Remote logical backup | Prepare locked configuration transition staging",
+        "Remote logical backup | Record private transition staging paths",
+        "Remote logical backup | Stage repository location",
+        "Remote logical backup | Stage repository password",
+        "Remote logical backup | Stage protected backend environment",
+        "Remote logical backup | Stage managed-file manifest",
+        "Remote logical backup | Stage managed maintenance unit identity",
+        "Remote logical backup | Stage host-local runner for locked configuration",
+        "Remote logical backup | Build locked configuration transition plan",
+        "Remote logical backup | Apply staged configuration under remote runner lock",
+    ]
+    transition_tasks = [copy.deepcopy(task_named(tasks, name)) for name in transition_names]
+    assert max(tasks.index(task_named(tasks, name)) for name in [*identity_names, *pause_names]) < min(
+        tasks.index(task_named(tasks, name)) for name in transition_names
+    )
+    assert all(task_named(pause_tasks, name).get("any_errors_fatal") is True for name in pause_names)
+    timer_stop = task_named(pause_tasks, "Remote logical backup | Stop and disable existing maintenance timers")
+    assert timer_stop["ansible.builtin.systemd_service"] == {
+        "name": "{{ postgres_backup_remote_maintenance_timer_result.postgres_backup_remote_maintenance_timer_name_item }}.timer",
+        "enabled": False,
+        "state": "stopped",
+    }
+    marker = tmp_path / "timer-stopped"
+    if maintenance_state == "timer-fail":
+        timer_stop.pop("ansible.builtin.systemd_service")
+        timer_stop["ansible.builtin.command"] = {"argv": ["/bin/false"]}
+        timer_stop["changed_when"] = False
+    else:
+        timer_stop.pop("ansible.builtin.systemd_service")
+        timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
+        timer_stop["changed_when"] = True
+    for name in (
+        "Remote logical backup | Stage repository location",
+        "Remote logical backup | Stage repository password",
+        "Remote logical backup | Stage protected backend environment",
+        "Remote logical backup | Stage managed-file manifest",
+        "Remote logical backup | Stage managed maintenance unit identity",
+        "Remote logical backup | Stage host-local runner for locked configuration",
+        "Remote logical backup | Build locked configuration transition plan",
+    ):
+        task = task_named(transition_tasks, name)
+        module = next(key for key in task if key.startswith("ansible.builtin."))
+        task[module].pop("owner", None)
+        task[module].pop("group", None)
+        if module == "ansible.builtin.template":
+            task[module]["src"] = str(ROLE_PATH / "templates" / task[module]["src"])
+    staged_runner_task = task_named(transition_tasks, "Remote logical backup | Stage host-local runner for locked configuration")
+    staged_runner_task.pop("ansible.builtin.template")
+    staged_runner_task["ansible.builtin.copy"] = {
+        "content": "#!/bin/sh\necho new\n",
+        "dest": "{{ postgres_backup_remote_transition_staged_runner }}",
+        "mode": "0755",
+    }
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(
+        f'#!/bin/sh\nstate={shlex.quote(maintenance_state)}\ncase "$1:$2" in\n'
+        f' show:--property=LoadState) test "$state" != probe-load || exit 1; echo loaded ;;\n'
+        f' show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; test "$state" != probe-activity || exit 1; '
+        "if test \"$state\" = active; then printf 'inactive\\n\\nactive\\n'; else printf 'inactive\\n\\ninactive\\n'; fi ;;\n"
+        f' list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; test "$state" != probe-jobs || exit 1; '
+        "if test \"$state\" = queued; then printf '4242 test-maintenance.service start waiting\\n'; fi ;;\n"
+        " *) exit 1 ;;\nesac\n"
+    )
+    systemctl.chmod(0o700)
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    config_dir.mkdir(mode=0o700)
+    state_dir.mkdir(mode=0o700)
+    destination = config_dir / "repository"
+    destination.write_text("local:original\n")
+    password = config_dir / "password"
+    password.write_text("original-password")
+    environment = config_dir / "backend.env"
+    environment.write_text("OLD='old'\n")
+    manifest = config_dir / ".managed-secret-files"
+    manifest.write_text("")
+    runner = tmp_path / "postgres-logical-backup-remote"
+    runner.write_text("#!/bin/sh\necho old\n")
+    runner.chmod(0o755)
+    maintenance_state_file = config_dir / ".managed-maintenance-unit"
+    maintenance_state_file.write_text(json.dumps({"timer_name": "test-maintenance", "script_path": str(runner)}) + "\n")
+    playbook = tmp_path / "maintenance.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "environment": {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                    "vars": {
+                        "role_path": str(ROLE_PATH),
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_maintenance_enabled": False,
+                        "postgres_backup_remote_maintenance_timer_name": "test-maintenance",
+                        "postgres_backup_remote_script_path": str(runner),
+                        "postgres_backup_remote_state_dir": str(state_dir),
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(destination),
+                        "postgres_backup_remote_password_file": str(password),
+                        "postgres_backup_remote_environment_file": str(environment),
+                        "postgres_backup_remote_managed_secret_files_manifest": str(manifest),
+                        "postgres_backup_remote_managed_secret_files_manifest_stat": {"stat": {"exists": True}},
+                        "postgres_backup_remote_repository": "local:replacement",
+                        "postgres_backup_remote_resolved_password": "replacement-password",
+                        "postgres_backup_remote_resolved_backend_environment": {},
+                        "postgres_backup_remote_resolved_secret_files": [],
+                        "postgres_backup_remote_secret_files": [],
+                        "postgres_backup_remote_desired_secret_file_paths": [],
+                        "postgres_backup_remote_previous_secret_file_paths": [],
+                    },
+                    "tasks": [*pause_tasks, *transition_tasks],
+                }
+            ]
+        )
+    )
+    result = subprocess.run([ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)], check=False, capture_output=True, text=True)
+    if maintenance_state == "inactive":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert marker.exists()
+        assert destination.read_text() == "local:replacement\n"
+        assert password.read_text() == "replacement-password"
+        assert environment.read_text() == ""
+        assert manifest.read_text() == ""
+        assert runner.read_text() == "#!/bin/sh\necho new\n"
+        assert not list(config_dir.glob(".transition-*"))
+    else:
+        assert result.returncode != 0, result.stdout
+        assert destination.read_text() == "local:original\n"
+        assert password.read_text() == "original-password"
+        assert environment.read_text() == "OLD='old'\n"
+        assert runner.read_text() == "#!/bin/sh\necho old\n"
+        assert not list(config_dir.glob(".transition-*"))
+        if maintenance_state == "active":
+            assert marker.exists()
+            assert "any running maintenance service must finish" in result.stdout
+        elif maintenance_state == "queued":
+            assert marker.exists()
+            assert "any queued maintenance start must finish" in result.stdout
+        elif maintenance_state == "probe-load":
+            assert not marker.exists()
+            assert "Identify existing maintenance timers" in result.stdout
+        elif maintenance_state == "probe-activity":
+            assert marker.exists()
+            assert "Read maintenance timer and service activity" in result.stdout
+        elif maintenance_state == "probe-jobs":
+            assert marker.exists()
+            assert "Read pending maintenance unit jobs" in result.stdout
+        elif maintenance_state == "timer-fail":
+            assert not marker.exists()
+            assert "Stop and disable existing maintenance timers" in result.stdout
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("matching", [False, True])
+def test_unrecorded_maintenance_identity_requires_matching_runner_path_before_changes(tmp_path: Path, matching: bool):
+    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    guard = copy.deepcopy(task_named(tasks, "Remote logical backup | Require known maintenance unit identity before changing credentials"))
+    script_path = str(tmp_path / "new-runner")
+    service_unit = f"[Service]\nExecStart={script_path if matching else str(tmp_path / 'old-runner')} maintenance\n"
+    config_dir = tmp_path / "config"
+    playbook = tmp_path / "legacy-identity.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_script_path": script_path,
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repository"),
+                        "postgres_backup_remote_managed_secret_files_manifest": str(config_dir / ".managed-secret-files"),
+                        "postgres_backup_remote_managed_maintenance_state_stat": {"stat": {"exists": False}},
+                        "postgres_backup_remote_existing_repository_file": {"stat": {"exists": True}},
+                        "postgres_backup_remote_managed_secret_files_manifest_stat": {"stat": {"exists": False}},
+                        "postgres_backup_remote_existing_maintenance_service_unit": {"stat": {"exists": True, "isreg": True}},
+                        "postgres_backup_remote_existing_maintenance_service_unit_content": {
+                            "content": base64.b64encode(service_unit.encode()).decode()
+                        },
+                    },
+                    "tasks": [guard],
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if matching:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert "matching this runner path" in result.stdout
+        assert "reinstall that prior unit file" in result.stdout
+        assert "manually" not in result.stdout
+
+
+@pytest.mark.integration
+def test_remote_configuration_transition_waits_for_direct_maintenance_runner_lock(tmp_path: Path):
+    script = render_remote_runner(tmp_path)
+    repository_file = tmp_path / "config/repository"
+    password_file = tmp_path / "config/password"
+    repository_before = repository_file.read_text()
+    password_before = password_file.read_text()
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "FAKE_RESTIC_LOG": str(tmp_path / "restic.log"),
+            "FAKE_RESTIC_MODE": "sleep",
+            "FAKE_RESTIC_REPOSITORY_ID": REPOSITORY_ID_A,
+        }
+    )
+    runner_process = subprocess.Popen(
+        [str(script), "maintenance"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=environment,
+    )
+    staging_dir = tmp_path / "config/.transition-direct-lock"
+    staging_dir.mkdir(mode=0o700)
+    staged_runner = tmp_path / "runner.transition-direct-lock"
+    staged_runner.write_text("#!/bin/sh\necho replacement\n")
+    staged_runner.chmod(0o755)
+    try:
+        for _ in range(200):
+            if "\tforget\t" in restic_log(tmp_path):
+                break
+            assert runner_process.poll() is None
+            time.sleep(0.02)
+        else:
+            raise AssertionError("maintenance runner did not reach forget")
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(REMOTE_CONFIGURATION_HELPER_PATH),
+                str(tmp_path / "state"),
+                str(tmp_path / "config"),
+                str(staging_dir),
+                str(staged_runner),
+                str(tmp_path / "runner"),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        stdout, stderr = runner_process.communicate(timeout=15)
+    finally:
+        if runner_process.poll() is None:
+            runner_process.terminate()
+            runner_process.wait(timeout=5)
+
+    assert runner_process.returncode == 0, stdout + stderr
+    assert result.returncode != 0
+    assert "runner lock is held by an active backup operation" in result.stderr
+    assert repository_file.read_text() == repository_before
+    assert password_file.read_text() == password_before
+    assert not staging_dir.exists()
+    assert not staged_runner.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("timer_state", ["active", "queued", "inactive"])
+def test_previous_maintenance_timer_is_drained_before_retirement(tmp_path: Path, timer_state: str):
+    tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
+    identity_names = [
+        "Remote logical backup | Inspect managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state type",
+        "Remote logical backup | Read managed maintenance state",
+        "Remote logical backup | Decode managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state",
+        "Remote logical backup | Reject simultaneous maintenance unit identity changes",
+        "Remote logical backup | Inspect existing repository configuration",
+        "Remote logical backup | Inspect existing maintenance service unit",
+        "Remote logical backup | Require known maintenance unit identity before changing credentials",
+        "Remote logical backup | Select maintenance timers to pause",
+    ]
+    verification_names = [
+        "Remote logical backup | Inspect managed maintenance timer unit files",
+        "Remote logical backup | Inspect managed maintenance service unit files",
+        "Remote logical backup | Read managed maintenance timer unit files",
+        "Remote logical backup | Read managed maintenance service unit files",
+        "Remote logical backup | Verify managed maintenance unit ownership",
+    ]
+    pause_names = [
+        "Remote logical backup | Identify existing maintenance timers",
+        *verification_names,
+        "Remote logical backup | Stop and disable existing maintenance timers",
+        "Remote logical backup | Read maintenance timer and service activity",
+        "Remote logical backup | Read pending maintenance unit jobs",
+        "Remote logical backup | Require maintenance timers to be idle",
+        "Remote logical backup | Require maintenance unit jobs to be idle",
+    ]
+    retirement_names = [
+        "Remote logical backup | Retire previous managed maintenance timer units",
+        "Remote logical backup | Retire previous managed maintenance service units",
+        "Remote logical backup | Reload systemd after retiring previous maintenance units",
+    ]
+    names = [*identity_names, *pause_names, *retirement_names]
+    assert max(tasks.index(task_named(tasks, name)) for name in identity_names) < min(
+        tasks.index(task_named(tasks, name)) for name in pause_names
+    )
+    assert max(tasks.index(task_named(tasks, name)) for name in pause_names) < min(
+        tasks.index(task_named(tasks, name)) for name in retirement_names
+    )
+    assert max(tasks.index(task_named(tasks, name)) for name in retirement_names) < tasks.index(
+        task_named(tasks, "Remote logical backup | Prepare locked configuration transition staging")
+    )
+    assert tasks.index(task_named(tasks, retirement_names[-1])) < tasks.index(
+        task_named(tasks, "Remote logical backup | Manage maintenance systemd job")
+    )
+    selected = [copy.deepcopy(task_named(tasks, name)) for name in names]
+    unit_dir = tmp_path / "systemd"
+    unit_dir.mkdir()
+    script_path = str(tmp_path / "postgres-logical-backup-remote")
+    old_service = unit_dir / "old-maintenance.service"
+    old_timer = unit_dir / "old-maintenance.timer"
+    unrelated = unit_dir / "operator.service"
+    old_service.write_text(f"[Service]\nExecStart={script_path} maintenance\n")
+    old_timer.write_text(
+        "[Unit]\nDescription=Maintain PostgreSQL logical backup Restic snapshots\n\n[Timer]\nOnCalendar=Sun *-*-* 05:00:00\n"
+    )
+    unrelated.write_text("[Service]\nExecStart=/usr/bin/true maintenance\n")
+    marker = tmp_path / "timer-stopped"
+    timer_stop = task_named(selected, "Remote logical backup | Stop and disable existing maintenance timers")
+    timer_stop.pop("ansible.builtin.systemd_service")
+    timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
+    timer_stop["changed_when"] = True
+    for name in verification_names[:2]:
+        task = task_named(selected, name)
+        task["ansible.builtin.stat"]["path"] = task["ansible.builtin.stat"]["path"].replace("/etc/systemd/system", str(unit_dir))
+    for name in retirement_names[:2]:
+        task = task_named(selected, name)
+        task["ansible.builtin.file"]["path"] = task["ansible.builtin.file"]["path"].replace("/etc/systemd/system", str(unit_dir))
+    reload_marker = tmp_path / "daemon-reload"
+    reload_task = task_named(selected, retirement_names[2])
+    reload_task.pop("ansible.builtin.systemd_service")
+    reload_task["ansible.builtin.command"] = {"argv": ["touch", str(reload_marker)]}
+    reload_task["changed_when"] = True
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(
+        f'#!/bin/sh\nstate={shlex.quote(timer_state)}\ncase "$1:$2" in\n'
+        ' show:--property=LoadState) if test "$4" = new-maintenance.timer; then echo not-found; else echo loaded; fi ;;\n'
+        f" show:--property=ActiveState) test -f {shlex.quote(str(marker))} || exit 1; "
+        "printf 'inactive\\n\\n'; if test \"$state\" = active; then echo active; else echo inactive; fi ;;\n"
+        f" list-jobs:*) test -f {shlex.quote(str(marker))} || exit 1; "
+        "if test \"$state\" = queued; then printf '4242 old-maintenance.service start waiting\\n'; fi ;;\n"
+        " *) exit 1 ;;\nesac\n"
+    )
+    systemctl.chmod(0o700)
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    config_dir.mkdir(mode=0o700)
+    state_dir.mkdir(mode=0o700)
+    state_file = config_dir / ".managed-maintenance-unit"
+    state_file.write_text(json.dumps({"timer_name": "old-maintenance", "script_path": script_path}) + "\n")
+    playbook = tmp_path / "maintenance-rename.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "environment": {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                    "vars": {
+                        "ansible_facts": {"effective_user_id": os.geteuid()},
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_maintenance_enabled": True,
+                        "postgres_backup_remote_maintenance_timer_name": "new-maintenance",
+                        "postgres_backup_remote_script_path": script_path,
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repository"),
+                    },
+                    "tasks": selected,
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert marker.exists(), result.stdout + result.stderr
+    if timer_state == "inactive":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert reload_marker.exists()
+        assert not old_service.exists()
+        assert not old_timer.exists()
+        assert unrelated.exists()
+    else:
+        assert result.returncode != 0
+        expected = "any running maintenance service must finish" if timer_state == "active" else "any queued maintenance start must finish"
+        assert expected in result.stdout
+        assert old_service.exists()
+        assert old_timer.exists()
+        assert not reload_marker.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("replacement", ["service", "timer"])
+def test_unexpected_maintenance_unit_replacement_is_refused_before_stop_or_delete(tmp_path: Path, replacement: str):
+    tasks = flatten_tasks(yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text()))
+    identity_names = [
+        "Remote logical backup | Inspect managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state type",
+        "Remote logical backup | Read managed maintenance state",
+        "Remote logical backup | Decode managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state",
+        "Remote logical backup | Reject simultaneous maintenance unit identity changes",
+        "Remote logical backup | Inspect existing repository configuration",
+        "Remote logical backup | Inspect existing maintenance service unit",
+        "Remote logical backup | Require known maintenance unit identity before changing credentials",
+        "Remote logical backup | Select maintenance timers to pause",
+    ]
+    verification_names = [
+        "Remote logical backup | Inspect managed maintenance timer unit files",
+        "Remote logical backup | Inspect managed maintenance service unit files",
+        "Remote logical backup | Read managed maintenance timer unit files",
+        "Remote logical backup | Read managed maintenance service unit files",
+        "Remote logical backup | Verify managed maintenance unit ownership",
+    ]
+    execution_names = [
+        "Remote logical backup | Identify existing maintenance timers",
+        *verification_names,
+        "Remote logical backup | Stop and disable existing maintenance timers",
+        "Remote logical backup | Retire previous managed maintenance timer units",
+        "Remote logical backup | Retire previous managed maintenance service units",
+        "Remote logical backup | Reload systemd after retiring previous maintenance units",
+    ]
+    selected = [copy.deepcopy(task_named(tasks, name)) for name in [*identity_names, *execution_names]]
+    unit_dir = tmp_path / "systemd"
+    unit_dir.mkdir()
+    script_path = str(tmp_path / "postgres-logical-backup-remote")
+    old_service = unit_dir / "old-maintenance.service"
+    old_timer = unit_dir / "old-maintenance.timer"
+    exec_start = "/usr/bin/other-job" if replacement == "service" else script_path
+    timer_description = "Other host job" if replacement == "timer" else "Maintain PostgreSQL logical backup Restic snapshots"
+    old_service.write_text(f"[Service]\nExecStart={exec_start} maintenance\n")
+    old_timer.write_text(f"[Unit]\nDescription={timer_description}\n\n[Timer]\nOnCalendar=Sun *-*-* 05:00:00\n")
+    marker = tmp_path / "timer-stopped"
+    reload_marker = tmp_path / "daemon-reload"
+    timer_stop = task_named(selected, "Remote logical backup | Stop and disable existing maintenance timers")
+    timer_stop.pop("ansible.builtin.systemd_service")
+    timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(marker)]}
+    timer_stop["changed_when"] = True
+    for name in verification_names[:2]:
+        task = task_named(selected, name)
+        task["ansible.builtin.stat"]["path"] = task["ansible.builtin.stat"]["path"].replace("/etc/systemd/system", str(unit_dir))
+    for name in (
+        "Remote logical backup | Retire previous managed maintenance timer units",
+        "Remote logical backup | Retire previous managed maintenance service units",
+    ):
+        task = task_named(selected, name)
+        task["ansible.builtin.file"]["path"] = task["ansible.builtin.file"]["path"].replace("/etc/systemd/system", str(unit_dir))
+    reload_task = task_named(selected, "Remote logical backup | Reload systemd after retiring previous maintenance units")
+    reload_task.pop("ansible.builtin.systemd_service")
+    reload_task["ansible.builtin.command"] = {"argv": ["touch", str(reload_marker)]}
+    reload_task["changed_when"] = True
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(
+        '#!/bin/sh\ncase "$1:$2" in\n'
+        ' show:--property=LoadState) if test "$4" = new-maintenance.timer; then echo not-found; else echo loaded; fi ;;\n'
+        " *) exit 1 ;;\nesac\n"
+    )
+    systemctl.chmod(0o700)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(mode=0o700)
+    (config_dir / ".managed-maintenance-unit").write_text(json.dumps({"timer_name": "old-maintenance", "script_path": script_path}) + "\n")
+    playbook = tmp_path / "maintenance-replacement.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "environment": {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                    "vars": {
+                        "ansible_facts": {"effective_user_id": os.geteuid()},
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_maintenance_enabled": True,
+                        "postgres_backup_remote_maintenance_timer_name": "new-maintenance",
+                        "postgres_backup_remote_script_path": script_path,
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repository"),
+                    },
+                    "tasks": selected,
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "Refusing to stop or retire maintenance units" in result.stdout
+    assert not marker.exists()
+    assert not reload_marker.exists()
+    assert old_service.exists()
+    assert old_timer.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_simultaneous_maintenance_timer_and_runner_path_changes_are_rejected(tmp_path: Path):
+    tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
+    selected_names = [
+        "Remote logical backup | Inspect managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state type",
+        "Remote logical backup | Read managed maintenance state",
+        "Remote logical backup | Decode managed maintenance state",
+        "Remote logical backup | Validate managed maintenance state",
+        "Remote logical backup | Reject simultaneous maintenance unit identity changes",
+        "Remote logical backup | Inspect existing repository configuration",
+        "Remote logical backup | Inspect existing maintenance service unit",
+        "Remote logical backup | Require known maintenance unit identity before changing credentials",
+        "Remote logical backup | Select maintenance timers to pause",
+        "Remote logical backup | Identify existing maintenance timers",
+        "Remote logical backup | Stop and disable existing maintenance timers",
+    ]
+    selected = [copy.deepcopy(task_named(tasks, name)) for name in selected_names]
+    stop_marker = tmp_path / "timer-stopped"
+    timer_stop = task_named(selected, selected_names[-1])
+    timer_stop.pop("ansible.builtin.systemd_service")
+    timer_stop["ansible.builtin.command"] = {"argv": ["touch", str(stop_marker)]}
+    timer_stop["changed_when"] = True
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(mode=0o700)
+    old_script = str(tmp_path / "old-runner")
+    new_script = str(tmp_path / "new-runner")
+    (config_dir / ".managed-maintenance-unit").write_text(json.dumps({"timer_name": "old-maintenance", "script_path": old_script}) + "\n")
+    playbook = tmp_path / "simultaneous.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {
+                        "postgres_backup_remote_manage": True,
+                        "postgres_backup_remote_maintenance_enabled": True,
+                        "postgres_backup_remote_maintenance_timer_name": "new-maintenance",
+                        "postgres_backup_remote_script_path": new_script,
+                        "postgres_backup_remote_config_dir": str(config_dir),
+                        "postgres_backup_remote_repository_file": str(config_dir / "repository"),
+                    },
+                    "tasks": selected,
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "Change the maintenance timer name and runner path in separate setup" in result.stdout
+    assert not stop_marker.exists()
+
+
 def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():
     tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
     uploader = task_named(tasks, "Remote logical backup | Manage uploader systemd job")
@@ -804,6 +2597,7 @@ def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():
             maintenance_job["enabled"],
             postgres_backup_remote_manage=True,
             postgres_backup_remote_enabled=True,
+            postgres_backup_remote_maintenance_enabled=True,
             inventory_hostname=host,
             postgres_backup_remote_maintenance_host="pg95",
         )
@@ -814,6 +2608,7 @@ def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():
             maintenance_job["enabled"],
             postgres_backup_remote_manage=True,
             postgres_backup_remote_enabled=True,
+            postgres_backup_remote_maintenance_enabled=True,
             inventory_hostname=host,
             postgres_backup_remote_maintenance_host="pg96",
         )
@@ -821,6 +2616,17 @@ def test_systemd_jobs_converge_lifecycle_and_maintenance_host_transitions():
     }
     assert first_designation == {"pg95": True, "pg96": False}
     assert migrated_designation == {"pg95": False, "pg96": True}
+    assert (
+        render_value(
+            maintenance_job["enabled"],
+            postgres_backup_remote_manage=True,
+            postgres_backup_remote_enabled=True,
+            postgres_backup_remote_maintenance_enabled=False,
+            inventory_hostname="pg95",
+            postgres_backup_remote_maintenance_host="pg95",
+        )
+        is False
+    )
     assert (
         render_value(
             maintenance_job["enabled"],
@@ -1198,7 +3004,7 @@ def test_maintenance_is_scoped_and_uses_configured_retention_without_upload(tmp_
     assert result.returncode == 0, result.stdout + result.stderr
     assert "--prune" in forget
     assert "--host\tpg-cluster" in forget
-    assert "--tag\tpostgres-logical-backup" in forget
+    assert "--tag\tpostgres-logical-backup,cluster=pg-cluster" in forget
     assert "--group-by\thost" in forget
     assert "--keep-daily\t14" in forget
     assert "--keep-weekly\t8" in forget

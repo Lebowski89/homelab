@@ -23,6 +23,9 @@
       - postgres_backup_restore_validation_runuser_path is string
       - postgres_backup_restore_validation_runuser_path
         is match('^/[A-Za-z0-9_./-]+$')
+      - postgres_backup_restore_validation_unshare_path is string
+      - postgres_backup_restore_validation_unshare_path
+        is match('^/[A-Za-z0-9_./-]+\Z')
       - postgres_backup_restore_validation_work_root is string
       - postgres_backup_restore_validation_work_root
         is match('^/[A-Za-z0-9_./-]+$')
@@ -104,15 +107,301 @@
         or postgres_backup_remote_repository | trim | length > 0
     fail_msg: PostgreSQL backup restore-validation configuration is invalid.
 
-- name: Backup restore validation | Create protected work root
+- name: Backup restore validation | Inspect workspace before changing its owner group
   when:
     - postgres_backup_restore_validation_manage
     - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.stat:
+    path: "{{ postgres_backup_restore_validation_work_root }}"
+    follow: false
+  register: postgres_backup_restore_validation_work_root_stat
+
+- name: Backup restore validation | Reject a workspace alias or unexpected owner
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - postgres_backup_restore_validation_work_root_stat.stat.exists
+  ansible.builtin.assert:
+    that:
+      - postgres_backup_restore_validation_work_root_stat.stat.isdir
+      - postgres_backup_restore_validation_work_root_stat.stat.uid == 0
+
+- name: Backup restore validation | Inspect pending workspace transition marker
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.stat:
+    path: "{{ postgres_backup_restore_validation_work_root }}/.validation-transition"
+    follow: false
+  register: postgres_backup_restore_validation_transition_marker_stat
+
+- name: Backup restore validation | Inspect installed host-local runner
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.stat:
+    path: "{{ postgres_backup_restore_validation_script_path }}"
+    follow: false
+  register: postgres_backup_restore_validation_runner_stat
+
+- name: Backup restore validation | Read installed host-local runner
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - postgres_backup_restore_validation_runner_stat.stat.exists
+    - postgres_backup_restore_validation_runner_stat.stat.isreg
+  no_log: true
+  diff: false
+  ansible.builtin.slurp:
+    src: "{{ postgres_backup_restore_validation_script_path }}"
+  register: postgres_backup_restore_validation_runner_content
+
+- name: Backup restore validation | Determine whether workspace migration is required
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.set_fact:
+    postgres_backup_restore_validation_transition_required: >-
+      {{
+        (not postgres_backup_restore_validation_work_root_stat.stat.exists)
+        or (postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') != 'postgres-restore')
+        or (postgres_backup_restore_validation_transition_marker_stat.stat.exists | default(false))
+        or (not postgres_backup_restore_validation_runner_stat.stat.exists)
+        or (not postgres_backup_restore_validation_runner_stat.stat.isreg)
+        or (
+          postgres_backup_restore_validation_runner_stat.stat.isreg
+          and 'VALIDATION_USER=postgres-restore' not in (postgres_backup_restore_validation_runner_content.content | default('') | b64decode)
+        )
+      }}
+
+- name: Backup restore validation | Identify the existing validation timer
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - postgres_backup_restore_validation_transition_required | default(false)
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - --property=LoadState
+      - --value
+      - "{{ postgres_backup_restore_validation_timer_name }}.timer"
+  register: postgres_backup_restore_validation_timer_status
+  changed_when: false
+  check_mode: false
+
+- name: Backup restore validation | Guard validation timer during workspace transition
+  # checkov:skip=CKV2_ANSIBLE_3:Rescue restores the prior timer only when safe and explicitly re-fails the play.
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - postgres_backup_restore_validation_transition_required | default(false)
+  block:
+    - name: Backup restore validation | Read validation timer enablement
+      when:
+        - postgres_backup_restore_validation_timer_status.stdout | trim != 'not-found'
+        - not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-enabled
+          - "{{ postgres_backup_restore_validation_timer_name }}.timer"
+      register: postgres_backup_restore_validation_timer_enablement
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Backup restore validation | Stop and disable the existing validation timer
+      when:
+        - postgres_backup_restore_validation_timer_status.stdout | trim != 'not-found'
+      ansible.builtin.systemd_service:
+        name: "{{ postgres_backup_restore_validation_timer_name }}.timer"
+        enabled: false
+        state: stopped
+
+    - name: Backup restore validation | Read the validation timer and service activity
+      when:
+        - not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState
+          - --value
+          - "{{ postgres_backup_restore_validation_timer_name }}.timer"
+          - "{{ postgres_backup_restore_validation_timer_name }}.service"
+      register: postgres_backup_restore_validation_activity
+      changed_when: false
+
+    - name: Backup restore validation | Read pending validation unit jobs
+      when:
+        - not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - list-jobs
+          - --no-legend
+          - --plain
+          - "{{ postgres_backup_restore_validation_timer_name }}.timer"
+          - "{{ postgres_backup_restore_validation_timer_name }}.service"
+      register: postgres_backup_restore_validation_jobs
+      changed_when: false
+
+    - name: Backup restore validation | Require validation service to be idle before changing workspace
+      when:
+        - not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - postgres_backup_restore_validation_activity.stdout.split() | length == 2
+          - postgres_backup_restore_validation_activity.stdout.split() | difference(['inactive', 'failed']) | length == 0
+          - postgres_backup_restore_validation_jobs.stdout | trim | length == 0
+        fail_msg: >-
+          The validation timer must be stopped and any active or queued validation
+          service must finish before changing the workspace owner group.
+  rescue:
+    - name: Backup restore validation | Record safe validation timer recovery state
+      when:
+        - not ansible_check_mode
+        - >-
+          postgres_backup_restore_validation_timer_enablement.stdout
+          | default('')
+          | trim in ['enabled', 'enabled-runtime']
+        - not postgres_backup_restore_validation_transition_marker_stat.stat.exists | default(false)
+        - postgres_backup_restore_validation_work_root_stat.stat.exists | default(false)
+        - postgres_backup_restore_validation_runner_stat.stat.exists | default(false)
+        - postgres_backup_restore_validation_runner_stat.stat.isreg | default(false)
+        - >-
+          (
+            (postgres_backup_restore_validation_work_root_stat.stat.gr_name | default('') == 'postgres-restore')
+            == (
+              'VALIDATION_USER=postgres-restore'
+              in (postgres_backup_restore_validation_runner_content.content | default('') | b64decode)
+            )
+          )
+      ansible.builtin.set_fact:
+        postgres_backup_restore_validation_safe_timer_restore_state: >-
+          {{ postgres_backup_restore_validation_timer_enablement.stdout | default('') | trim }}
+
+    - name: Backup restore validation | Restore persistent validation timer after failed idle guard
+      when:
+        - postgres_backup_restore_validation_safe_timer_restore_state | default('') == 'enabled'
+      ansible.builtin.systemd_service:
+        name: "{{ postgres_backup_restore_validation_timer_name }}.timer"
+        enabled: true
+        state: started
+
+    - name: Backup restore validation | Restore runtime-only validation timer after failed idle guard
+      when:
+        - postgres_backup_restore_validation_safe_timer_restore_state | default('') == 'enabled-runtime'
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - enable
+          - --runtime
+          - --now
+          - "{{ postgres_backup_restore_validation_timer_name }}.timer"
+      changed_when: true
+
+    - name: Backup restore validation | Report workspace transition guard failure
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_task.name | default('Workspace transition guard') }} failed:
+          {{ ansible_failed_result.msg | default('see previous task output') }}
+
+- name: Backup restore validation | Create a private restore group
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+  ansible.builtin.group:
+    name: postgres-restore
+    system: true
+  register: postgres_backup_restore_validation_group
+
+- name: Backup restore validation | Create an isolated verification identity
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode or postgres_backup_restore_validation_group.gid is defined
+  ansible.builtin.user:
+    name: postgres-restore
+    group: postgres-restore
+    groups: []
+    append: false
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+    password_lock: true
+
+- name: Backup restore validation | Create missing work root for locked transition
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode
+    - not postgres_backup_restore_validation_work_root_stat.stat.exists
   ansible.builtin.file:
     path: "{{ postgres_backup_restore_validation_work_root }}"
     state: directory
     owner: root
-    group: postgres
+    group: root
+    mode: "0710"
+
+- name: Backup restore validation | Prepare private staged runner path
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode
+    - postgres_backup_restore_validation_transition_required | default(false)
+  ansible.builtin.tempfile:
+    state: file
+    path: "{{ postgres_backup_restore_validation_script_path | dirname }}"
+    prefix: "{{ postgres_backup_restore_validation_script_path | basename }}.transition-"
+  register: postgres_backup_restore_validation_staged_runner
+  changed_when: false
+
+- name: Backup restore validation | Stage host-local runner for locked transition
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode
+    - postgres_backup_restore_validation_transition_required | default(false)
+  ansible.builtin.template:
+    src: postgres-logical-backup-restore-validate.sh.j2
+    dest: "{{ postgres_backup_restore_validation_staged_runner.path }}"
+    owner: root
+    group: root
+    mode: "0755"
+    setype: _default
+
+- name: Backup restore validation | Transition workspace under runner lock
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode
+    - postgres_backup_restore_validation_transition_required | default(false)
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/transition_restore_validation_workspace.py
+      {{ postgres_backup_restore_validation_work_root }}
+      {{ postgres_backup_restore_validation_work_root }}/validation.lock
+      postgres-restore
+      {{ postgres_backup_restore_validation_staged_runner.path }}
+      {{ postgres_backup_restore_validation_script_path }}
+    executable: /usr/bin/python3
+  register: postgres_backup_restore_validation_transition
+  changed_when: >-
+    'POSTGRES_BACKUP_RESTORE_VALIDATION_TRANSITION=COMPLETE'
+    in (postgres_backup_restore_validation_transition.stdout_lines | default([]))
+
+- name: Backup restore validation | Create protected work root
+  when:
+    - postgres_backup_restore_validation_manage
+    - inventory_hostname == postgres_backup_restore_validation_host
+    - not ansible_check_mode or postgres_backup_restore_validation_group.gid is defined
+  ansible.builtin.file:
+    path: "{{ postgres_backup_restore_validation_work_root }}"
+    state: directory
+    owner: root
+    group: postgres-restore
     mode: "0710"
 
 - name: Backup restore validation | Ensure PostgreSQL metrics directory exists

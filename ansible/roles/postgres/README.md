@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/10 |
+| Readme update        | 2026/12/21 |
 
 
 
@@ -76,54 +76,56 @@
 | [postgres_backup_metrics_file](defaults/main.yml#L105)   | str | `/var/lib/node_exporter/textfile_collector_postgres/postgres_logical_backup.prom` |    
 | [postgres_backup_remote_manage](defaults/main.yml#L111)   | bool | `False` |    
 | [postgres_backup_remote_enabled](defaults/main.yml#L112)   | bool | `False` |    
-| [postgres_backup_remote_restic_path](defaults/main.yml#L113)   | str | `/usr/bin/restic` |    
-| [postgres_backup_remote_script_path](defaults/main.yml#L114)   | str | `/usr/local/sbin/postgres-logical-backup-remote` |    
-| [postgres_backup_remote_state_dir](defaults/main.yml#L115)   | str | `/var/lib/postgres-logical-backup-remote` |    
-| [postgres_backup_remote_repository](defaults/main.yml#L116)   | str |  |    
-| [postgres_backup_remote_config_dir](defaults/main.yml#L117)   | str | `/etc/restic/postgres-logical-backup` |    
-| [postgres_backup_remote_repository_file](defaults/main.yml#L118)   | str | `{{ postgres_backup_remote_config_dir }}/repository` |    
-| [postgres_backup_remote_password_file](defaults/main.yml#L119)   | str | `{{ postgres_backup_remote_config_dir }}/password` |    
-| [postgres_backup_remote_environment_file](defaults/main.yml#L120)   | str | `{{ postgres_backup_remote_config_dir }}/backend.env` |    
-| [postgres_backup_remote_managed_secret_files_manifest](defaults/main.yml#L121)   | str | `<multiline value: folded_strip>` |    
-| [postgres_backup_remote_password_secret](defaults/main.yml#L123)   | dict | `{}` |    
-| [postgres_backup_remote_password_secret.**path**](defaults/main.yml#L124)   | str | `/Restic/Postgres` |    
-| [postgres_backup_remote_password_secret.**name**](defaults/main.yml#L125)   | str | `PASSWORD` |    
-| [postgres_backup_remote_backend_environment](defaults/main.yml#L126)   | dict | `{}` |    
-| [postgres_backup_remote_backend_secrets](defaults/main.yml#L127)   | list | `[]` |    
-| [postgres_backup_remote_secret_files](defaults/main.yml#L128)   | list | `[]` |    
-| [postgres_backup_remote_options](defaults/main.yml#L129)   | list | `[]` |    
-| [postgres_backup_remote_retry_lock](defaults/main.yml#L130)   | str | `10m` |    
-| [postgres_backup_remote_timer_name](defaults/main.yml#L131)   | str | `postgres-logical-backup-remote` |    
-| [postgres_backup_remote_timer_on_calendar](defaults/main.yml#L132)   | str | `*-*-* 04:00:00` |    
-| [postgres_backup_remote_timer_randomized_delay_sec](defaults/main.yml#L133)   | str | `30m` |    
-| [postgres_backup_remote_maintenance_timer_name](defaults/main.yml#L134)   | str | `postgres-logical-backup-remote-maintenance` |    
-| [postgres_backup_remote_maintenance_timer_on_calendar](defaults/main.yml#L135)   | str | `Sun *-*-* 05:00:00` |    
-| [postgres_backup_remote_maintenance_timer_randomized_delay_sec](defaults/main.yml#L136)   | str | `30m` |    
-| [postgres_backup_remote_maintenance_host](defaults/main.yml#L137)   | str | `<multiline value: folded_strip>` |    
-| [postgres_backup_remote_snapshot_host](defaults/main.yml#L139)   | str | `{{ postgres_patroni_scope }}` |    
-| [postgres_backup_remote_keep_daily](defaults/main.yml#L140)   | int | `14` |    
-| [postgres_backup_remote_keep_weekly](defaults/main.yml#L141)   | int | `8` |    
-| [postgres_backup_remote_keep_monthly](defaults/main.yml#L142)   | int | `12` |    
-| [postgres_backup_remote_metrics_file](defaults/main.yml#L143)   | str | `<multiline value: folded_strip>` |    
-| [postgres_backup_restore_validation_manage](defaults/main.yml#L150)   | bool | `False` |    
-| [postgres_backup_restore_validation_enabled](defaults/main.yml#L151)   | bool | `False` |    
-| [postgres_backup_restore_validation_host](defaults/main.yml#L152)   | str | `{{ postgres_backup_remote_maintenance_host }}` |    
-| [postgres_backup_restore_validation_script_path](defaults/main.yml#L153)   | str | `/usr/local/sbin/postgres-logical-backup-restore-validate` |    
-| [postgres_backup_restore_validation_runuser_path](defaults/main.yml#L154)   | str | `/usr/sbin/runuser` |    
-| [postgres_backup_restore_validation_work_root](defaults/main.yml#L155)   | str | `/var/lib/postgres-logical-backup-restore-validation` |    
-| [postgres_backup_restore_validation_timer_name](defaults/main.yml#L156)   | str | `postgres-logical-backup-restore-validation` |    
-| [postgres_backup_restore_validation_timer_on_calendar](defaults/main.yml#L157)   | str | `Sun *-*-* 07:00:00` |    
-| [postgres_backup_restore_validation_timer_randomized_delay_sec](defaults/main.yml#L158)   | str | `30m` |    
-| [postgres_backup_restore_validation_port](defaults/main.yml#L159)   | int | `55432` |    
-| [postgres_backup_restore_validation_max_snapshot_age_hours](defaults/main.yml#L160)   | int | `48` |    
-| [postgres_backup_restore_validation_min_free_bytes](defaults/main.yml#L161)   | int | `5368709120` |    
-| [postgres_backup_restore_validation_encoding](defaults/main.yml#L162)   | str | `UTF8` |    
-| [postgres_backup_restore_validation_locale](defaults/main.yml#L163)   | str | `C.UTF-8` |    
-| [postgres_backup_restore_validation_metrics_file](defaults/main.yml#L164)   | str | `<multiline value: folded_strip>` |    
-| [postgres_restore_dbs_dir](defaults/main.yml#L171)   | str | `/tmp` |    
-| [postgres_restore_dbs_drop_existing](defaults/main.yml#L172)   | bool | `True` |    
-| [postgres_restore_dbs_map](defaults/main.yml#L177)   | list | `[]` |    
-| [postgres_fix_owner_map](defaults/main.yml#L192)   | list | `[]` |    
+| [postgres_backup_remote_maintenance_enabled](defaults/main.yml#L113)   | bool | `True` |    
+| [postgres_backup_remote_restic_path](defaults/main.yml#L114)   | str | `/usr/bin/restic` |    
+| [postgres_backup_remote_script_path](defaults/main.yml#L115)   | str | `/usr/local/sbin/postgres-logical-backup-remote` |    
+| [postgres_backup_remote_state_dir](defaults/main.yml#L116)   | str | `/var/lib/postgres-logical-backup-remote` |    
+| [postgres_backup_remote_repository](defaults/main.yml#L117)   | str |  |    
+| [postgres_backup_remote_config_dir](defaults/main.yml#L118)   | str | `/etc/restic/postgres-logical-backup` |    
+| [postgres_backup_remote_repository_file](defaults/main.yml#L119)   | str | `{{ postgres_backup_remote_config_dir }}/repository` |    
+| [postgres_backup_remote_password_file](defaults/main.yml#L120)   | str | `{{ postgres_backup_remote_config_dir }}/password` |    
+| [postgres_backup_remote_environment_file](defaults/main.yml#L121)   | str | `{{ postgres_backup_remote_config_dir }}/backend.env` |    
+| [postgres_backup_remote_managed_secret_files_manifest](defaults/main.yml#L122)   | str | `<multiline value: folded_strip>` |    
+| [postgres_backup_remote_password_secret](defaults/main.yml#L124)   | dict | `{}` |    
+| [postgres_backup_remote_password_secret.**path**](defaults/main.yml#L125)   | str | `/Restic/Postgres` |    
+| [postgres_backup_remote_password_secret.**name**](defaults/main.yml#L126)   | str | `PASSWORD` |    
+| [postgres_backup_remote_backend_environment](defaults/main.yml#L127)   | dict | `{}` |    
+| [postgres_backup_remote_backend_secrets](defaults/main.yml#L128)   | list | `[]` |    
+| [postgres_backup_remote_secret_files](defaults/main.yml#L129)   | list | `[]` |    
+| [postgres_backup_remote_options](defaults/main.yml#L130)   | list | `[]` |    
+| [postgres_backup_remote_retry_lock](defaults/main.yml#L131)   | str | `10m` |    
+| [postgres_backup_remote_timer_name](defaults/main.yml#L132)   | str | `postgres-logical-backup-remote` |    
+| [postgres_backup_remote_timer_on_calendar](defaults/main.yml#L133)   | str | `*-*-* 04:00:00` |    
+| [postgres_backup_remote_timer_randomized_delay_sec](defaults/main.yml#L134)   | str | `30m` |    
+| [postgres_backup_remote_maintenance_timer_name](defaults/main.yml#L135)   | str | `postgres-logical-backup-remote-maintenance` |    
+| [postgres_backup_remote_maintenance_timer_on_calendar](defaults/main.yml#L136)   | str | `Sun *-*-* 05:00:00` |    
+| [postgres_backup_remote_maintenance_timer_randomized_delay_sec](defaults/main.yml#L137)   | str | `30m` |    
+| [postgres_backup_remote_maintenance_host](defaults/main.yml#L138)   | str | `<multiline value: folded_strip>` |    
+| [postgres_backup_remote_snapshot_host](defaults/main.yml#L140)   | str | `{{ postgres_patroni_scope }}` |    
+| [postgres_backup_remote_keep_daily](defaults/main.yml#L141)   | int | `14` |    
+| [postgres_backup_remote_keep_weekly](defaults/main.yml#L142)   | int | `8` |    
+| [postgres_backup_remote_keep_monthly](defaults/main.yml#L143)   | int | `12` |    
+| [postgres_backup_remote_metrics_file](defaults/main.yml#L144)   | str | `<multiline value: folded_strip>` |    
+| [postgres_backup_restore_validation_manage](defaults/main.yml#L151)   | bool | `False` |    
+| [postgres_backup_restore_validation_enabled](defaults/main.yml#L152)   | bool | `False` |    
+| [postgres_backup_restore_validation_host](defaults/main.yml#L153)   | str | `{{ postgres_backup_remote_maintenance_host }}` |    
+| [postgres_backup_restore_validation_script_path](defaults/main.yml#L154)   | str | `/usr/local/sbin/postgres-logical-backup-restore-validate` |    
+| [postgres_backup_restore_validation_runuser_path](defaults/main.yml#L155)   | str | `/usr/sbin/runuser` |    
+| [postgres_backup_restore_validation_unshare_path](defaults/main.yml#L156)   | str | `/usr/bin/unshare` |    
+| [postgres_backup_restore_validation_work_root](defaults/main.yml#L157)   | str | `/var/lib/postgres-logical-backup-restore-validation` |    
+| [postgres_backup_restore_validation_timer_name](defaults/main.yml#L158)   | str | `postgres-logical-backup-restore-validation` |    
+| [postgres_backup_restore_validation_timer_on_calendar](defaults/main.yml#L159)   | str | `Sun *-*-* 07:00:00` |    
+| [postgres_backup_restore_validation_timer_randomized_delay_sec](defaults/main.yml#L160)   | str | `30m` |    
+| [postgres_backup_restore_validation_port](defaults/main.yml#L161)   | int | `55432` |    
+| [postgres_backup_restore_validation_max_snapshot_age_hours](defaults/main.yml#L162)   | int | `48` |    
+| [postgres_backup_restore_validation_min_free_bytes](defaults/main.yml#L163)   | int | `5368709120` |    
+| [postgres_backup_restore_validation_encoding](defaults/main.yml#L164)   | str | `UTF8` |    
+| [postgres_backup_restore_validation_locale](defaults/main.yml#L165)   | str | `C.UTF-8` |    
+| [postgres_backup_restore_validation_metrics_file](defaults/main.yml#L166)   | str | `<multiline value: folded_strip>` |    
+| [postgres_restore_dbs_dir](defaults/main.yml#L173)   | str | `/tmp` |    
+| [postgres_restore_dbs_drop_existing](defaults/main.yml#L174)   | bool | `True` |    
+| [postgres_restore_dbs_map](defaults/main.yml#L179)   | list | `[]` |    
+| [postgres_fix_owner_map](defaults/main.yml#L194)   | list | `[]` |    
 
 
 ### Vars
@@ -333,58 +335,93 @@
 | Remote logical backup action ¦ Invoke host-local runner | ansible.builtin.command | False |
 | Remote logical backup action ¦ Report result | ansible.builtin.debug | False |
 
-#### File: tasks/sub_tasks/backup_remote_secret_reconcile.yml
+#### File: tasks/sub_tasks/backup_remote_secret_manifest_validate.yml
 
 | Name | Module | Has Conditions |
 | ---- | ------ | -------------- |
 | Remote logical backup secret reconciliation ¦ Inspect managed-file manifest | ansible.builtin.stat | False |
 | Remote logical backup secret reconciliation ¦ Validate managed-file manifest type | ansible.builtin.assert | False |
 | Remote logical backup secret reconciliation ¦ Read managed-file manifest | ansible.builtin.slurp | True |
+| Remote logical backup secret reconciliation ¦ Validate and decode previous paths | block | False |
+| Remote logical backup secret reconciliation ¦ Validate raw manifest line endings | ansible.builtin.assert | False |
 | Remote logical backup secret reconciliation ¦ Decode previously managed paths | ansible.builtin.set_fact | False |
 | Remote logical backup secret reconciliation ¦ Validate previous managed paths | ansible.builtin.assert | False |
 | Remote logical backup secret reconciliation ¦ Validate unique previous managed paths | ansible.builtin.assert | False |
-| Remote logical backup secret reconciliation ¦ Remove obsolete managed secret files | ansible.builtin.file | False |
-| Remote logical backup secret reconciliation ¦ Publish managed-file manifest atomically | ansible.builtin.copy | False |
 
 #### File: tasks/sub_tasks/backup_remote_setup.yml
 
-| Name | Module | Has Conditions | Tags |
-| ---- | ------ | -------------- | -----|
-| Remote logical backup ¦ Validate configuration | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate backend environment entries | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate backend secret declarations | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate unique backend secret environment names | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate secret file declarations | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate unique secret file paths | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Validate additional Restic options | ansible.builtin.assert | False |  |
-| Remote logical backup ¦ Install Restic package | ansible.builtin.apt | True |  |
-| Remote logical backup ¦ Install RPM Restic package | ansible.builtin.dnf | True |  |
-| Remote logical backup ¦ Explain deferred Restic installation | ansible.builtin.debug | True |  |
-| Remote logical backup ¦ Query installed Restic version | ansible.builtin.command | True |  |
-| Remote logical backup ¦ Require supported Restic version | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Create protected configuration directory | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Create protected state directories | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Ensure PostgreSQL metrics directory exists | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Pre-create remote metrics file | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Reset resolved credential state | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Resolve repository password through controller Infisical parameters | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Resolve backend environment secrets through controller | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Resolve backend secret files through controller | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Build deterministic check-mode credentials | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Build deterministic check-mode backend secrets | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Build deterministic check-mode secret files | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Validate resolved credentials | ansible.builtin.assert | True |  |
-| Remote logical backup ¦ Write repository location | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Write repository password | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Write protected backend environment | ansible.builtin.template | True |  |
-| Remote logical backup ¦ Write protected backend secret files | ansible.builtin.copy | True |  |
-| Remote logical backup ¦ Remove inactive core credential files | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Remove declared inactive secret files | ansible.builtin.file | True |  |
-| Remote logical backup ¦ Build desired managed secret-file paths | ansible.builtin.set_fact | True |  |
-| Remote logical backup ¦ Reconcile managed secret files | ansible.builtin.include_tasks | True |  |
-| Remote logical backup ¦ Install host-local runner | ansible.builtin.template | True |  |
-| Remote logical backup ¦ Manage uploader systemd job | ansible.builtin.include_role | False |  |
-| Remote logical backup ¦ Manage maintenance systemd job | ansible.builtin.include_role | False |  |
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Remote logical backup ¦ Validate configuration | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate backend environment entries | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate backend secret declarations | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate unique backend secret environment names | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate secret file declarations | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate unique secret file paths | ansible.builtin.assert | False |
+| Remote logical backup ¦ Reject configuration paths overlapping setup exclusion | ansible.builtin.assert | False |
+| Remote logical backup ¦ Validate additional Restic options | ansible.builtin.assert | False |
+| Remote logical backup ¦ Build desired managed secret-file paths | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Create protected state directories | ansible.builtin.file | True |
+| Remote logical backup ¦ Serialize configuration setup per host | block | False |
+| Remote logical backup ¦ Acquire configuration setup exclusion | ansible.builtin.command | True |
+| Remote logical backup ¦ Validate existing managed secret manifest | ansible.builtin.include_tasks | True |
+| Remote logical backup ¦ Install Restic package | ansible.builtin.apt | True |
+| Remote logical backup ¦ Install RPM Restic package | ansible.builtin.dnf | True |
+| Remote logical backup ¦ Explain deferred Restic installation | ansible.builtin.debug | True |
+| Remote logical backup ¦ Query installed Restic version | ansible.builtin.command | True |
+| Remote logical backup ¦ Require supported Restic version | ansible.builtin.assert | True |
+| Remote logical backup ¦ Create protected configuration directory | ansible.builtin.file | True |
+| Remote logical backup ¦ Ensure PostgreSQL metrics directory exists | ansible.builtin.file | True |
+| Remote logical backup ¦ Pre-create remote metrics file | ansible.builtin.file | True |
+| Remote logical backup ¦ Reset resolved credential state | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Resolve repository password through controller Infisical parameters | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Resolve backend environment secrets through controller | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Resolve backend secret files through controller | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Build deterministic check-mode credentials | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Build deterministic check-mode backend secrets | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Build deterministic check-mode secret files | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Validate resolved credentials | ansible.builtin.assert | True |
+| Remote logical backup ¦ Inspect managed maintenance state | ansible.builtin.stat | True |
+| Remote logical backup ¦ Validate managed maintenance state type | ansible.builtin.assert | True |
+| Remote logical backup ¦ Read managed maintenance state | ansible.builtin.slurp | True |
+| Remote logical backup ¦ Decode managed maintenance state | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Validate managed maintenance state | ansible.builtin.assert | True |
+| Remote logical backup ¦ Reject simultaneous maintenance unit identity changes | ansible.builtin.assert | True |
+| Remote logical backup ¦ Inspect existing repository configuration | ansible.builtin.stat | True |
+| Remote logical backup ¦ Inspect existing maintenance service unit | ansible.builtin.stat | True |
+| Remote logical backup ¦ Read existing maintenance service unit | ansible.builtin.slurp | True |
+| Remote logical backup ¦ Require known maintenance unit identity before changing credentials | ansible.builtin.assert | True |
+| Remote logical backup ¦ Select maintenance timers to pause | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Identify existing maintenance timers | ansible.builtin.command | True |
+| Remote logical backup ¦ Inspect managed maintenance timer unit files | ansible.builtin.stat | True |
+| Remote logical backup ¦ Inspect managed maintenance service unit files | ansible.builtin.stat | True |
+| Remote logical backup ¦ Read managed maintenance timer unit files | ansible.builtin.slurp | True |
+| Remote logical backup ¦ Read managed maintenance service unit files | ansible.builtin.slurp | True |
+| Remote logical backup ¦ Verify managed maintenance unit ownership | ansible.builtin.assert | True |
+| Remote logical backup ¦ Stop and disable existing maintenance timers | ansible.builtin.systemd_service | True |
+| Remote logical backup ¦ Read maintenance timer and service activity | ansible.builtin.command | True |
+| Remote logical backup ¦ Read pending maintenance unit jobs | ansible.builtin.command | True |
+| Remote logical backup ¦ Require maintenance timers to be idle | ansible.builtin.assert | True |
+| Remote logical backup ¦ Require maintenance unit jobs to be idle | ansible.builtin.assert | True |
+| Remote logical backup ¦ Retire previous managed maintenance timer units | ansible.builtin.file | True |
+| Remote logical backup ¦ Retire previous managed maintenance service units | ansible.builtin.file | True |
+| Remote logical backup ¦ Reload systemd after retiring previous maintenance units | ansible.builtin.systemd_service | True |
+| Remote logical backup ¦ Stage and apply configuration transaction | block | True |
+| Remote logical backup ¦ Prepare locked configuration transition staging | ansible.builtin.tempfile | True |
+| Remote logical backup ¦ Record private transition staging paths | ansible.builtin.set_fact | True |
+| Remote logical backup ¦ Stage repository location | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage repository password | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage protected backend environment | ansible.builtin.template | True |
+| Remote logical backup ¦ Stage protected backend secret files | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage managed-file manifest | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage managed maintenance unit identity | ansible.builtin.copy | True |
+| Remote logical backup ¦ Stage host-local runner for locked configuration | ansible.builtin.template | True |
+| Remote logical backup ¦ Build locked configuration transition plan | ansible.builtin.template | True |
+| Remote logical backup ¦ Apply staged configuration under remote runner lock | ansible.builtin.script | True |
+| Remote logical backup ¦ Report deferred locked configuration transition | ansible.builtin.debug | True |
+| Remote logical backup ¦ Install host-local runner | ansible.builtin.template | True |
+| Remote logical backup ¦ Manage uploader systemd job | ansible.builtin.include_role | False |
+| Remote logical backup ¦ Manage maintenance systemd job | ansible.builtin.include_role | False |
 
 #### File: tasks/sub_tasks/backup_restore_validation_action.yml
 
@@ -399,6 +436,25 @@
 | Name | Module | Has Conditions | Tags |
 | ---- | ------ | -------------- | -----|
 | Backup restore validation ¦ Validate configuration | ansible.builtin.assert | False |  |
+| Backup restore validation ¦ Inspect workspace before changing its owner group | ansible.builtin.stat | True |  |
+| Backup restore validation ¦ Reject a workspace alias or unexpected owner | ansible.builtin.assert | True |  |
+| Backup restore validation ¦ Inspect pending workspace transition marker | ansible.builtin.stat | True |  |
+| Backup restore validation ¦ Inspect installed host-local runner | ansible.builtin.stat | True |  |
+| Backup restore validation ¦ Read installed host-local runner | ansible.builtin.slurp | True |  |
+| Backup restore validation ¦ Determine whether workspace migration is required | ansible.builtin.set_fact | True |  |
+| Backup restore validation ¦ Identify the existing validation timer | ansible.builtin.command | True |  |
+| Backup restore validation ¦ Guard validation timer during workspace transition | block | True |  |
+| Backup restore validation ¦ Read validation timer enablement | ansible.builtin.command | True |  |
+| Backup restore validation ¦ Stop and disable the existing validation timer | ansible.builtin.systemd_service | True |  |
+| Backup restore validation ¦ Read the validation timer and service activity | ansible.builtin.command | True |  |
+| Backup restore validation ¦ Read pending validation unit jobs | ansible.builtin.command | True |  |
+| Backup restore validation ¦ Require validation service to be idle before changing workspace | ansible.builtin.assert | True |  |
+| Backup restore validation ¦ Create a private restore group | ansible.builtin.group | True |  |
+| Backup restore validation ¦ Create an isolated verification identity | ansible.builtin.user | True |  |
+| Backup restore validation ¦ Create missing work root for locked transition | ansible.builtin.file | True |  |
+| Backup restore validation ¦ Prepare private staged runner path | ansible.builtin.tempfile | True |  |
+| Backup restore validation ¦ Stage host-local runner for locked transition | ansible.builtin.template | True |  |
+| Backup restore validation ¦ Transition workspace under runner lock | ansible.builtin.script | True |  |
 | Backup restore validation ¦ Create protected work root | ansible.builtin.file | True |  |
 | Backup restore validation ¦ Ensure PostgreSQL metrics directory exists | ansible.builtin.file | True |  |
 | Backup restore validation ¦ Pre-create metrics file | ansible.builtin.file | True |  |

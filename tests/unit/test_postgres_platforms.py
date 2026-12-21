@@ -288,7 +288,8 @@ def test_remote_backup_package_setup_does_not_require_a_repository_or_credential
     packages = [call for call in calls if call["module"] in {"apt", "dnf"}]
     assert len(packages) == 1 and packages[0]["options"]["name"] == "restic"
     assert packages[0]["module"] == ("apt" if backend == "apt" else "dnf")
-    assert all(call["options"]["argv"][-1] == "version" for call in calls if call["module"] == "command")
+    commands = [call["options"]["argv"] for call in calls if call["module"] == "command"]
+    assert all(argv[-1] == "version" or argv[:2] == ["mkdir", "--mode=0700"] or argv[:2] == ["rmdir", "--"] for argv in commands)
 
 
 def test_skynet_package_install_and_legacy_alias_keep_inventory_limit(tmp_path):

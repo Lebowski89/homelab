@@ -21,8 +21,11 @@ readonly VALIDATION_LOCALE='{{ postgres_backup_restore_validation_locale | strin
 readonly VALIDATION_DATABASE="postgres_restore_validation"
 readonly PYTHON_BIN="/usr/bin/python3"
 readonly RUNUSER_BIN='{{ postgres_backup_restore_validation_runuser_path | string | replace("'", "'\"'\"'") }}'
+readonly UNSHARE_BIN='{{ postgres_backup_restore_validation_unshare_path | string | replace("'", "'\"'\"'") }}'
+readonly VALIDATION_USER=postgres-restore
 readonly PROC_ROOT="${POSTGRES_BACKUP_RESTORE_VALIDATION_PROC_ROOT:-/proc}"
 readonly LOCK_FILE="$WORK_ROOT/validation.lock"
+readonly TRANSITION_MARKER="$WORK_ROOT/.validation-transition"
 readonly INITDB="$POSTGRES_BIN_DIR/initdb"
 readonly PG_CTL="$POSTGRES_BIN_DIR/pg_ctl"
 readonly CREATEDB="$POSTGRES_BIN_DIR/createdb"
@@ -51,7 +54,7 @@ CLUSTER_DIR=""
 PGDATA=""
 SOCKET_DIR=""
 CLUSTER_START_ATTEMPTED=0
-POSTGRES_UID=""
+VALIDATION_UID=""
 STALE_POSTMASTER_PID=""
 STALE_POSTMASTER_DATA_DIR=""
 
@@ -118,6 +121,11 @@ run_restic() {
   "$RESTIC_BIN" "${RESTIC_OPTIONS[@]}" --retry-lock "$RETRY_LOCK" "$@"
 }
 
+run_validation() {
+  "$UNSHARE_BIN" --net -- "$RUNUSER_BIN" -u "$VALIDATION_USER" -- \
+    /usr/bin/env -i PATH=/usr/bin:/bin PGPASSFILE=/dev/null "$@" 9>&-
+}
+
 valid_run_directory() {
   local candidate="$1"
   local candidate_name
@@ -133,7 +141,7 @@ cleanup_current_run() {
   local cluster_stopped=1
 
   if (( CLUSTER_START_ATTEMPTED == 1 )) && [[ -n "$PGDATA" && -f "$PGDATA/postmaster.pid" ]]; then
-    if ! "$RUNUSER_BIN" -u postgres -- \
+    if ! run_validation \
       "$PG_CTL" -D "$PGDATA" -m fast -w -t 60 stop; then
       log "ERROR: Failed to stop the temporary PostgreSQL validation cluster." >&2
       cleanup_status=1
@@ -239,7 +247,7 @@ process_belongs_to_validator_pgdata() {
       break
     fi
   done < "$process_dir/status"
-  [[ "$process_uid" == "$POSTGRES_UID" ]] || {
+  [[ "$process_uid" == "$VALIDATION_UID" ]] || {
     process_is_alive "$pid" || return 1
     return 2
   }
@@ -348,7 +356,7 @@ cleanup_stale_workspace() {
       ;;
   esac
 
-  if ! "$RUNUSER_BIN" -u postgres -- \
+  if ! run_validation \
     "$PG_CTL" -D "$stale_pgdata" -m fast -w -t 60 stop; then
     if ! process_is_alive "$STALE_POSTMASTER_PID"; then
       log "Stale PostgreSQL PID $STALE_POSTMASTER_PID exited during cleanup; no further stop is required."
@@ -511,6 +519,8 @@ def reject(message):
 
 
 artifact = pathlib.Path(sys.argv[1])
+if not stat.S_ISDIR(artifact.lstat().st_mode):
+    reject("artifact root is not a directory")
 
 
 def require_regular(relative_path, nonempty=False):
@@ -603,7 +613,7 @@ psql_value() {
   local database="$1"
   local query="$2"
 
-  "$PSQL" \
+  run_validation "$PSQL" \
     --host="$SOCKET_DIR" \
     --port="$VALIDATION_PORT" \
     --username=postgres \
@@ -661,6 +671,13 @@ if ! flock --nonblock 9; then
   exit 0
 fi
 
+if [[ -e "$TRANSITION_MARKER" || -L "$TRANSITION_MARKER" ]]; then
+  trap - EXIT INT TERM
+  log "ERROR: Restore-validation workspace transition is incomplete; refusing to validate." >&2
+  log "POSTGRES_BACKUP_RESTORE_VALIDATION_RESULT=INCOMPLETE_TRANSITION"
+  exit 1
+fi
+
 ATTEMPT_EPOCH="$(date +%s)"
 RUN_START_EPOCH="$ATTEMPT_EPOCH"
 LAST_SUCCESS_EPOCH="$(
@@ -685,6 +702,7 @@ for required_binary in \
   "$RESTIC_BIN" \
   "$PYTHON_BIN" \
   "$RUNUSER_BIN" \
+  "$UNSHARE_BIN" \
   "$INITDB" \
   "$PG_CTL" \
   "$CREATEDB" \
@@ -693,9 +711,10 @@ for required_binary in \
   "$PSQL"; do
   [[ -x "$required_binary" ]] || fail "Required executable is missing: $required_binary"
 done
-POSTGRES_UID="$(id -u postgres)" || fail "Unable to resolve the PostgreSQL OS user."
-[[ "$POSTGRES_UID" =~ ^[1-9][0-9]*$ ]] ||
-  fail "PostgreSQL OS user must resolve to a non-root numeric UID."
+VALIDATION_UID="$(id -u "$VALIDATION_USER")" || fail "Unable to resolve the restore-validation OS user."
+live_postgres_uid="$(id -u postgres)" || fail "Unable to resolve the production PostgreSQL OS user."
+[[ "$VALIDATION_UID" =~ ^[1-9][0-9]*$ && "$VALIDATION_UID" != "$live_postgres_uid" ]] ||
+  fail "Restore validation requires a dedicated non-root OS user."
 [[ -s "$REPOSITORY_FILE" ]] || fail "Restic repository file is missing or empty."
 [[ -s "$PASSWORD_FILE" ]] || fail "Restic password file is missing or empty."
 
@@ -713,8 +732,6 @@ require_repository
 
 run_timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_DIR="$(mktemp -d "$WORK_ROOT/run-$run_timestamp-$$-XXXXXX")"
-chown root:postgres "$RUN_DIR"
-chmod 0710 "$RUN_DIR"
 
 snapshots_file="$RUN_DIR/snapshots.json"
 selected_file="$RUN_DIR/selected-snapshot"
@@ -762,13 +779,25 @@ validate_restored_artifact "$artifact_dir" "$database_list_file"
 )
 mapfile -t DATABASES < "$database_list_file"
 (( ${{ '{' }}#DATABASES[@]} > 0 )) || fail "Validated manifest contains no databases."
+dump_paths=()
+for source_database in "${DATABASES[@]}"; do
+  [[ "$source_database" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "Manifest database name is unsafe."
+  dump_paths+=("$artifact_dir/databases/$source_database.dump")
+done
+
+# Restic can restore source UID/GID values. Hold the private parent closed
+# until all validated input paths are root-owned and read-only to the runner.
+chown --no-dereference -- "root:$VALIDATION_USER" "$artifact_dir" "$artifact_dir/databases" "${dump_paths[@]}" "$RUN_DIR"
+chmod 0710 -- "$artifact_dir" "$artifact_dir/databases"
+chmod 0640 -- "${dump_paths[@]}"
+chmod 0710 -- "$RUN_DIR"
 
 CLUSTER_DIR="$RUN_DIR/cluster"
 PGDATA="$CLUSTER_DIR/data"
 SOCKET_DIR="$CLUSTER_DIR/socket"
-install -d -o postgres -g postgres -m 0700 "$CLUSTER_DIR" "$PGDATA" "$SOCKET_DIR"
+install -d -o "$VALIDATION_USER" -g "$VALIDATION_USER" -m 0700 "$CLUSTER_DIR" "$PGDATA" "$SOCKET_DIR"
 
-"$RUNUSER_BIN" -u postgres -- \
+run_validation \
   "$INITDB" \
   -D "$PGDATA" \
   --username=postgres \
@@ -782,11 +811,10 @@ install -d -o postgres -g postgres -m 0700 "$CLUSTER_DIR" "$PGDATA" "$SOCKET_DIR
   printf "unix_socket_directories = '%s'\n" "$SOCKET_DIR"
   printf "unix_socket_permissions = 0700\n"
   printf "port = %s\n" "$VALIDATION_PORT"
-} >> "$PGDATA/postgresql.conf"
-chown postgres:postgres "$PGDATA/postgresql.conf"
+} | run_validation /usr/bin/tee -a -- "$PGDATA/postgresql.conf" > /dev/null
 
 CLUSTER_START_ATTEMPTED=1
-"$RUNUSER_BIN" -u postgres -- \
+run_validation \
   "$PG_CTL" \
   -D "$PGDATA" \
   -l "$CLUSTER_DIR/postgresql.log" \
@@ -808,18 +836,16 @@ actual_port="$(psql_value postgres 'SHOW port;')"
   fail "Temporary PostgreSQL safety check found an unexpected port."
 
 validated_database_count=0
-for source_database in "${DATABASES[@]}"; do
-  [[ "$source_database" =~ ^[A-Za-z0-9_.-]+$ ]] ||
-    fail "Manifest database name is unsafe."
-  dump_path="$artifact_dir/databases/$source_database.dump"
-  log "Validating restore of source database $source_database."
-  "$CREATEDB" \
+for dump_path in "${dump_paths[@]}"; do
+  source_database="${dump_path##*/}"
+  log "Validating restore of source database ${source_database%.dump}."
+  run_validation "$CREATEDB" \
     --host="$SOCKET_DIR" \
     --port="$VALIDATION_PORT" \
     --username=postgres \
     --template=template0 \
     "$VALIDATION_DATABASE"
-  "$PG_RESTORE" \
+  run_validation "$PG_RESTORE" \
     --host="$SOCKET_DIR" \
     --port="$VALIDATION_PORT" \
     --username=postgres \
@@ -833,7 +859,7 @@ for source_database in "${DATABASES[@]}"; do
     "$VALIDATION_DATABASE" \
     'SELECT 1; SELECT count(*) FROM pg_catalog.pg_class WHERE relkind IN ('"'"'r'"'"', '"'"'p'"'"', '"'"'v'"'"', '"'"'m'"'"');' \
     > /dev/null
-  "$DROPDB" \
+  run_validation "$DROPDB" \
     --host="$SOCKET_DIR" \
     --port="$VALIDATION_PORT" \
     --username=postgres \
