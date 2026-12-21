@@ -14,8 +14,8 @@
       - postgres_backup_remote_script_path is match('^/[A-Za-z0-9_./-]+$')
       - postgres_backup_remote_script_path != postgres_backup_script_path
       - postgres_backup_remote_state_dir is string
-      - postgres_backup_remote_state_dir is match('^/[A-Za-z0-9_./-]+$')
-      - postgres_backup_remote_state_dir != '/'
+      - postgres_backup_remote_state_dir is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+      - postgres_backup_remote_state_dir.split('/') | intersect(['.', '..']) | length == 0
       - postgres_backup_remote_config_dir is string
       - postgres_backup_remote_config_dir is match('^/[A-Za-z0-9_./-]+$')
       - postgres_backup_remote_config_dir != '/'
@@ -275,6 +275,8 @@
 - name: Remote logical backup | Reject configuration paths overlapping setup exclusion
   ansible.builtin.assert:
     that:
+      - postgres_backup_remote_configuration_path is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+      - postgres_backup_remote_configuration_path.split('/') | intersect(['.', '..']) | length == 0
       - >-
         not (
           postgres_backup_remote_configuration_path
@@ -287,8 +289,8 @@
           )
         )
     fail_msg: >-
-      PostgreSQL remote backup configuration paths must not overlap the setup
-      exclusion directory {{ postgres_backup_remote_setup_exclusion_path }}.
+      PostgreSQL remote backup configuration paths must be canonical absolute paths
+      and must not overlap the setup exclusion directory {{ postgres_backup_remote_setup_exclusion_path }}.
   vars:
     postgres_backup_remote_setup_exclusion_path: >-
       {{ postgres_backup_remote_state_dir }}/configuration-setup.lock

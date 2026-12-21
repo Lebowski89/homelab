@@ -13,10 +13,17 @@ import stat
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
-Snapshot = tuple[bytes, int] | None
 SecretSource = re.compile(r"^secret-(?:0|[1-9][0-9]*)$")
 InternalSources = {"repository", "password", "environment", "maintenance-state"}
+
+
+class FileSnapshot(NamedTuple):
+    payload: bytes
+    mode: int
+    uid: int
+    gid: int
 
 
 def fail(message: str) -> None:
@@ -57,14 +64,15 @@ def validate_destination(config_dir: Path, raw: object) -> Path:
     return destination
 
 
-def atomic_write(directory: Path, destination: Path, payload: bytes, mode: int = 0o600) -> None:
+def atomic_write(directory: Path, destination: Path, contents: FileSnapshot) -> None:
     fd, temporary_name = tempfile.mkstemp(prefix=".apply-", dir=directory)
     temporary = Path(temporary_name)
     try:
-        os.fchmod(fd, mode)
+        os.fchown(fd, contents.uid, contents.gid)
+        os.fchmod(fd, contents.mode)
         with os.fdopen(fd, "wb") as stream:
             fd = -1
-            stream.write(payload)
+            stream.write(contents.payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
@@ -80,7 +88,7 @@ def atomic_write(directory: Path, destination: Path, payload: bytes, mode: int =
         raise
 
 
-def snapshot(path: Path, label: str) -> Snapshot:
+def snapshot(path: Path, label: str) -> FileSnapshot | None:
     try:
         path_stat = os.lstat(path)
     except FileNotFoundError:
@@ -89,17 +97,19 @@ def snapshot(path: Path, label: str) -> Snapshot:
         fail(f"Unable to inspect {label}: {error.strerror}.")
     if not stat.S_ISREG(path_stat.st_mode):
         fail(f"{label} exists but is not a regular file.")
-    return path.read_bytes(), stat.S_IMODE(path_stat.st_mode)
+    return FileSnapshot(path.read_bytes(), stat.S_IMODE(path_stat.st_mode), path_stat.st_uid, path_stat.st_gid)
 
 
-def snapshot_staged_file(path: Path, label: str) -> tuple[bytes, int]:
+def snapshot_staged_file(path: Path, label: str) -> FileSnapshot:
     try:
         source_stat = os.lstat(path)
     except OSError as error:
         fail(f"Unable to inspect {label}: {error.strerror}.")
     if not stat.S_ISREG(source_stat.st_mode) or source_stat.st_uid != os.geteuid():
         fail(f"{label} has an unexpected type or owner.")
-    return path.read_bytes(), stat.S_IMODE(source_stat.st_mode)
+    if source_stat.st_uid == 0 and source_stat.st_gid != 0:
+        fail(f"{label} must be owned by root:root.")
+    return FileSnapshot(path.read_bytes(), stat.S_IMODE(source_stat.st_mode), source_stat.st_uid, source_stat.st_gid)
 
 
 def cleanup_owned_staging(
@@ -254,7 +264,7 @@ def main() -> None:
 
         seen_sources: set[Path] = set()
         write_destinations: set[Path] = set()
-        write_operations: list[tuple[Path, Path, bytes]] = []
+        write_operations: list[tuple[Path, FileSnapshot]] = []
         for entry in writes:
             if not isinstance(entry, dict) or set(entry) != {"source", "dest"}:
                 fail("Remote configuration write entry is invalid.")
@@ -262,20 +272,20 @@ def main() -> None:
             destination = validate_destination(config_dir, entry["dest"])
             if entry["source"] == "maintenance-state" and destination.name != ".managed-maintenance-unit":
                 fail("Remote configuration plan maps the managed maintenance state to an unexpected destination.")
-            payload, _ = snapshot_staged_file(source, "Staged remote configuration file")
+            contents = snapshot_staged_file(source, "Staged remote configuration file")._replace(mode=0o600)
             if source in seen_sources:
                 fail("Remote configuration plan maps one staged input to multiple destinations.")
             if destination in write_destinations:
                 fail("Remote configuration plan contains duplicate write destinations.")
             seen_sources.add(source)
             write_destinations.add(destination)
-            write_operations.append((source, destination, payload))
+            write_operations.append((destination, contents))
 
         if not isinstance(manifest_entry, dict) or set(manifest_entry) != {"source", "dest"}:
             fail("Remote configuration plan manifest entry is invalid.")
         manifest_source = validate_source(staging_dir, manifest_entry["source"], allow_manifest=True)
         manifest_destination = validate_destination(config_dir, manifest_entry["dest"])
-        manifest_payload, _ = snapshot_staged_file(manifest_source, "Staged manifest file")
+        manifest_contents = snapshot_staged_file(manifest_source, "Staged manifest file")._replace(mode=0o600)
         if manifest_source in seen_sources:
             fail("Remote configuration plan maps one staged input to multiple destinations.")
         seen_sources.add(manifest_source)
@@ -294,29 +304,22 @@ def main() -> None:
             seen_removals.add(destination)
             removal_destinations.append(destination)
 
-        staged_runner_payload, staged_runner_mode = snapshot_staged_file(staged_runner, "Staged PostgreSQL remote runner")
-        if not staged_runner_mode & 0o111:
+        staged_runner_contents = snapshot_staged_file(staged_runner, "Staged PostgreSQL remote runner")
+        if not staged_runner_contents.mode & 0o111:
             fail("Staged PostgreSQL remote runner is not executable.")
 
-        snapshots: dict[Path, Snapshot] = {}
-        for _, destination, _ in write_operations:
+        snapshots: dict[Path, FileSnapshot | None] = {}
+        for destination, _ in write_operations:
             snapshots[destination] = snapshot(destination, f"remote configuration target {destination.name}")
         snapshots[manifest_destination] = snapshot(manifest_destination, "managed-secret manifest")
         for destination in removal_destinations:
             snapshots[destination] = snapshot(destination, f"obsolete configuration target {destination.name}")
         snapshots[runner_path] = snapshot(runner_path, "installed PostgreSQL remote runner")
 
-        config_writes: list[tuple[Path, bytes]] = []
-        for _, destination, payload in write_operations:
-            existing = snapshots[destination]
-            if existing is not None and existing[0] == payload and existing[1] == 0o600:
-                continue
-            config_writes.append((destination, payload))
-        manifest_existing = snapshots[manifest_destination]
-        manifest_changed = manifest_existing is None or manifest_existing[0] != manifest_payload or manifest_existing[1] != 0o600
+        config_writes = [(destination, contents) for destination, contents in write_operations if snapshots[destination] != contents]
+        manifest_changed = snapshots[manifest_destination] != manifest_contents
         removal_changes = [destination for destination in removal_destinations if snapshots[destination] is not None]
-        runner_existing = snapshots[runner_path]
-        runner_changed = runner_existing is None or runner_existing[0] != staged_runner_payload or runner_existing[1] != staged_runner_mode
+        runner_changed = snapshots[runner_path] != staged_runner_contents
 
         if not config_writes and not manifest_changed and not removal_changes and not runner_changed:
             print("POSTGRES_BACKUP_REMOTE_CONFIGURATION=UNCHANGED")
@@ -333,22 +336,22 @@ def main() -> None:
                         with contextlib.suppress(FileNotFoundError):
                             os.unlink(path)
                     else:
-                        atomic_write(path.parent, path, original[0], original[1])
+                        atomic_write(path.parent, path, original)
                 except OSError as rollback_error:
                     detail = rollback_error.strerror or str(rollback_error)
                     errors.append(f"{path.name}: {detail}")
             return errors
 
         try:
-            for destination, payload in config_writes:
+            for destination, contents in config_writes:
                 modified.append(destination)
-                atomic_write(config_dir, destination, payload, 0o600)
+                atomic_write(config_dir, destination, contents)
             for destination in removal_changes:
                 modified.append(destination)
                 os.unlink(destination)
             if manifest_changed:
                 modified.append(manifest_destination)
-                atomic_write(config_dir, manifest_destination, manifest_payload, 0o600)
+                atomic_write(config_dir, manifest_destination, manifest_contents)
             if runner_changed:
                 modified.append(runner_path)
                 os.replace(staged_runner, runner_path)

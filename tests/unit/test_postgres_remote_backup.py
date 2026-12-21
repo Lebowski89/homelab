@@ -865,6 +865,11 @@ def test_remote_configuration_helper_rolls_back_configuration_and_keeps_manifest
         removals=[obsolete],
     )
     manifest = config_dir / ".managed-secret-files"
+    credential = config_dir / "pw"
+    nondefault_gid = 65534 if os.geteuid() == 0 else next((gid for gid in os.getgroups() if gid != os.getegid()), os.getegid())
+    os.chown(credential, 65534 if os.geteuid() == 0 else -1, nondefault_gid)
+    credential.chmod(0o640)
+    before = credential.stat()
     real_os = helper.os
     written: list[str] = []
 
@@ -879,9 +884,9 @@ def test_remote_configuration_helper_rolls_back_configuration_and_keeps_manifest
 
     original_atomic_write = helper.atomic_write
 
-    def recording_atomic_write(directory, destination, payload, mode=0o600):
+    def recording_atomic_write(directory, destination, contents):
         written.append(Path(destination).name)
-        return original_atomic_write(directory, destination, payload, mode)
+        return original_atomic_write(directory, destination, contents)
 
     monkeypatch.setattr(helper, "os", OsProxy())
     monkeypatch.setattr(helper, "atomic_write", recording_atomic_write)
@@ -913,7 +918,9 @@ def test_remote_configuration_helper_rolls_back_configuration_and_keeps_manifest
     assert obsolete.exists()
     assert obsolete.read_text() == "obsolete"
     assert (config_dir / "repo").read_text() == "local:old\n"
-    assert (config_dir / "pw").read_text() == "old-password"
+    assert credential.read_text() == "old-password"
+    after = credential.stat()
+    assert (after.st_uid, after.st_gid, after.st_mode) == (before.st_uid, before.st_gid, before.st_mode)
     assert (config_dir / "backend.env").read_text() == "OLD='old'\n"
     assert (config_dir / "environment").read_text() == "old-provider-secret"
     assert json.loads((config_dir / ".managed-maintenance-unit").read_text())["timer_name"] == "old"
@@ -965,10 +972,10 @@ def test_remote_configuration_helper_surfaces_rollback_failures(
 
     original_atomic_write = helper.atomic_write
 
-    def failing_rollback_write(directory, destination, payload, mode=0o600):
-        if Path(destination) == config_dir / "pw" and payload == b"old-password":
+    def failing_rollback_write(directory, destination, contents):
+        if Path(destination) == config_dir / "pw" and contents.payload == b"old-password":
             raise OSError(errno.EIO, "injected rollback failure")
-        return original_atomic_write(directory, destination, payload, mode)
+        return original_atomic_write(directory, destination, contents)
 
     monkeypatch.setattr(helper, "os", OsProxy())
     monkeypatch.setattr(helper, "atomic_write", failing_rollback_write)
@@ -1002,7 +1009,8 @@ def test_remote_configuration_helper_surfaces_rollback_failures(
 
 
 @pytest.mark.integration
-def test_remote_configuration_helper_noop_converges_without_changing_managed_state(tmp_path: Path):
+@pytest.mark.parametrize("ownership_drift", [False, True], ids=["correct-ownership", "ownership-drift"])
+def test_remote_configuration_helper_reconciles_ownership_and_then_converges(tmp_path: Path, ownership_drift: bool):
     existing = {
         "repo": "local:new\n",
         "pw": "new-password",
@@ -1031,7 +1039,17 @@ def test_remote_configuration_helper_noop_converges_without_changing_managed_sta
     runner.write_text("#!/bin/sh\necho new\n")
     runner.chmod(0o755)
     tracked = [*config_dir.iterdir(), runner]
-    before = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in tracked}
+    if ownership_drift:
+        if os.geteuid() == 0:
+            os.chown(config_dir / "pw", 65534, -1)
+            os.chown(config_dir / ".managed-secret-files", -1, 65534)
+        else:
+            other_gid = next((gid for gid in os.getgroups() if gid != os.getegid()), None)
+            if other_gid is None:
+                pytest.skip("real ownership drift needs root or a supplementary group")
+            for name in ("pw", ".managed-secret-files"):
+                os.chown(config_dir / name, -1, other_gid)
+    before = {path.name: path.stat().st_mtime_ns for path in tracked}
     for index in range(2):
         _, _, staging_dir, staged_runner, _ = _prepare_configuration_transition(
             tmp_path,
@@ -1054,11 +1072,19 @@ def test_remote_configuration_helper_noop_converges_without_changing_managed_sta
             text=True,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "POSTGRES_BACKUP_REMOTE_CONFIGURATION=UNCHANGED" in result.stdout
+        expected_result = "APPLIED" if ownership_drift and index == 0 else "UNCHANGED"
+        assert f"POSTGRES_BACKUP_REMOTE_CONFIGURATION={expected_result}" in result.stdout
         assert not staging_dir.exists()
         assert not staged_runner.exists()
-    after = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in tracked}
-    assert after == before
+        for path in tracked:
+            expected_content = "#!/bin/sh\necho new\n" if path == runner else existing[path.name]
+            assert path.read_text() == expected_content
+            info = path.stat()
+            assert (info.st_uid, info.st_gid) == (os.geteuid(), os.getegid())
+            assert info.st_mode & 0o777 == (0o755 if path == runner else 0o600)
+            if expected_result == "UNCHANGED" or path.name not in {"pw", ".managed-secret-files"}:
+                assert info.st_mtime_ns == before[path.name]
+            before[path.name] = info.st_mtime_ns
     tasks = yaml.safe_load(REMOTE_SETUP_TASKS_PATH.read_text())
     for name in (
         "Remote logical backup | Prepare locked configuration transition staging",
@@ -1304,6 +1330,35 @@ def test_configuration_paths_overlapping_setup_exclusion_are_rejected_before_mut
     assert not state_dir.exists()
     if overlap_case != "runner-path-equals-lock":
         assert not config_dir.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize(
+    ("setting", "suffix"),
+    [
+        ("state_dir", "/state/"),
+        ("state_dir", "//state"),
+        ("state_dir", "/./state"),
+        ("script_path", "/state/../state/configuration-setup.lock"),
+        ("metrics_file", "/state//configuration-setup.lock"),
+    ],
+)
+def test_noncanonical_paths_are_rejected_before_setup_preparation(tmp_path: Path, setting: str, suffix: str):
+    state_dir = tmp_path / "state"
+    config_dir = state_dir / "configuration-setup.lock" if setting == "state_dir" else tmp_path / "config"
+    result = run_setup_check(
+        tmp_path,
+        remote_manage=True,
+        repository="local:check-mode-repository",
+        config_dir=config_dir,
+        extra_vars={"postgres_backup_remote_state_dir": str(state_dir), f"postgres_backup_remote_{setting}": f"{tmp_path}{suffix}"},
+    )
+    assert result.returncode != 0
+    assert ("configuration is invalid" if setting == "state_dir" else "canonical absolute paths") in result.stdout
+    assert "Create protected state directories" not in result.stdout
+    assert not state_dir.exists()
+    assert not config_dir.exists()
 
 
 @pytest.mark.integration
