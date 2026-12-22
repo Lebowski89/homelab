@@ -7,7 +7,7 @@ tautulli:
     - plex
     - tautulli
   name: tautulli
-  image: ghcr.io/hotio/tautulli:release-v2.18.2@sha256:006f9e84505131e00b572964d3f89bbfbfa0dbc62b079a83cb07244e389432b2
+  image: ghcr.io/hotio/tautulli:release-v2.19.2@sha256:a0732cf1e4158e81aee321e7746e6d97a0669b231fd98acf4ef382bef924c32e
   user: 0:0
   environment:
     TZ: '{{ timezone }}'

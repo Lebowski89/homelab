@@ -9,7 +9,7 @@ sportarr:
   runtime: podman
   tags: [arrs, sportarr]
   name: sportarr
-  image: docker.io/sportarr/sportarr:4.1.11.1121@sha256:5747ba701adac29fdf3c5139e4a9437c4b9d4f61ce8cddfe7a8b8194bd8fc46a
+  image: docker.io/sportarr/sportarr:4.1.15.1125@sha256:d02b617b77e18972eb09980d7c3ad17994d9172b637773ac961bdb01398d8bc5
   ################################
   # ENVIRONMENT/SECRETS
   ################################
