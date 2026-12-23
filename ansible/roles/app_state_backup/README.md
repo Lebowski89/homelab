@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/18 |
+| Readme update        | 2026/12/23 |
 
 
 
@@ -82,6 +82,7 @@
 | Install backup controller | ansible.builtin.copy | False |
 | Install Fedora capture and restore tools | ansible.builtin.copy | True |
 | Install the Rocky ZFS capture and restore adapter | ansible.builtin.copy | True |
+| Install reviewed Rocky native configuration export hook | ansible.builtin.copy | True |
 | Install the scoped Rocky dataset and database export selections | ansible.builtin.copy | True |
 | Install credential and transport files from the offline backup bundle | ansible.builtin.copy | True |
 | Write non-secret backup job configuration | ansible.builtin.copy | True |
