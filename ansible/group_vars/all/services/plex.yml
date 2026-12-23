@@ -7,7 +7,7 @@ plex:
     - plex
     - plex_server
   name: plex
-  image: lscr.io/linuxserver/plex:1.43.5@sha256:e9a7eb6f771e25099d09a6f8fbdbcc6fe0a1366287236685f3256c2e9304d73f
+  image: lscr.io/linuxserver/plex:1.43.6@sha256:67a0607a3f48c68bc88d6be7973b23cda4ee83abea72b62e9a234c9e14d6b0df
   environment:
     PUID: '{{ hostvars[services_plex_host].container_host_puid | string }}'
     PGID: '{{ hostvars[services_plex_host].container_host_pgid | string }}'
