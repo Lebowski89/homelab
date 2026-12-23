@@ -70,10 +70,12 @@ def service_storage_plan(service, runtime, deployment="container"):
             )
             if overlap and mount["selinux"] != other["selinux"] and "private" in {mount["selinux"], other["selinux"]}:
                 raise AnsibleFilterError("Private bind labeling cannot overlap another mount with a different SELinux policy")
+    modes = {mount["selinux"] for mount in mounts if mount["selinux"] != "preserve"}
+    persistent = (runtime == "docker" and deployment == "swarm") or (runtime == "podman" and "shared" in modes and "private" not in modes)
     return {
         "mounts": mounts,
         "paths": [path for index, path in enumerate(paths) if path not in paths[:index]],
-        "persistent": runtime == "docker" and deployment == "swarm",
+        "persistent": persistent,
     }
 
 

@@ -107,6 +107,7 @@ qbittorrent:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/qbittorrent"
       target: /config
       read_only: false
+      selinux: shared
     media:
       type: bind
       source: "{{ hostvars['rocky'].container_host_data_root }}/torrents"

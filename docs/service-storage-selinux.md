@@ -19,7 +19,7 @@ volumes:
 | `selinux` | Podman / standalone Docker | Docker Swarm |
 | --- | --- | --- |
 | `preserve` (default) | Leave the source's existing labels unchanged. | Leave operator-managed host labels unchanged. |
-| `shared` | Use runtime `:z` relabeling. | Persist `container_file_t:s0` on the declared host path and restore its policy labels. |
+| `shared` | Use runtime `:z` sharing and persist `container_file_t:s0` on the owned host path, restoring its policy labels. | Persist `container_file_t:s0` on the declared host path and restore its policy labels. |
 | `private` | Use runtime `:Z` relabeling for one container. | Rejected: Swarm cannot apply private bind-mount relabeling. |
 
 The behavior follows [Podman's volume labeling](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
@@ -42,14 +42,18 @@ shared data roots and filesystem-specific policies such as NFS. Arrange and
 verify their access policy explicitly before migration. Declaring `preserve`
 does not verify that the existing policy permits container access.
 
-For Swarm, the Docker adapter requests generic filesystem contexts from
-`service_common` on every declared filesystem host, after publication protection
-is staged. Only Fedora/Rocky with known enabled SELinux state installs the RPM
-policy tools, updates the exact `sefcontext` mapping and restores the owned path.
-New files are reconciled after filesystem preparation and before deployment.
-Restoration does not cross nested filesystems. Policy mappings and labels are
-retained on application removal with the persistent data; retiring them requires
-an explicit storage maintenance decision.
+For Swarm and for Podman `shared` labeled binds, the selected runtime adapter
+requests generic filesystem contexts from `service_common` on every declared
+filesystem host, after publication protection is staged. Only Fedora/Rocky with
+known enabled SELinux state installs the RPM policy tools, updates the exact
+`sefcontext` mapping and restores the owned path. New files are reconciled after
+filesystem preparation and before deployment. Restoration does not cross nested
+filesystems. Policy mappings and labels are retained on application removal
+with the persistent data; retiring them requires an explicit storage maintenance
+decision. Podman `private` binds and mixed shared/private declarations retain
+runtime-only relabeling because a single host context cannot encode each
+container's exclusive MCS categories. Shared media/NFS and externally managed
+roots remain `preserve`.
 
 Temporary preparation containers inherit shared labeling from their current
 service's bind declarations. Private binds are rejected for shared preparation:

@@ -135,8 +135,60 @@ def test_real_haproxy_target_storage_preserves_policy_across_the_effective_merge
     bind["selinux"] = "shared"
     for runtime, deployment in [("podman", "container"), ("docker", "swarm")]:
         plan = STORAGE.service_storage_plan(cfg, runtime, deployment)
-        assert plan["paths"] and plan["persistent"] == (runtime == "docker")
+        assert plan["paths"] and plan["persistent"] is True
         assert any(path["path"] == bind["source"] for path in plan["paths"])
+
+
+def test_podman_shared_labels_request_persistent_host_policy_while_private_and_mixed_stay_runtime_only():
+    shared = STORAGE.service_storage_plan(service("shared"), "podman")
+    assert shared["persistent"] is True
+    assert shared["paths"] == [{"path": "/opt/appdata/demo", "recurse": True, "setype": "container_file_t", "selevel": "s0"}]
+    private = STORAGE.service_storage_plan(service("private"), "podman")
+    assert private["persistent"] is False
+    mixed = service("shared")
+    mixed["volumes"]["other"] = {
+        "type": "bind",
+        "source": "/opt/appdata/private",
+        "target": "/private",
+        "selinux": "private",
+    }
+    mixed["paths"].append({"path": "/opt/appdata/private", "state": "directory"})
+    assert STORAGE.service_storage_plan(mixed, "podman")["persistent"] is False
+
+
+def test_rocky_cutover_owned_appdata_binds_request_persistent_podman_policy_and_preserve_media():
+    variables = {
+        "playbook_dir": str(ROOT / "ansible"),
+        "timezone": "UTC",
+        "rocky_opencloud_mountpoint": "/mnt/firecuda/opencloud",
+        "local_ip": "192.0.2.46",
+        "hostvars": {
+            "rocky": {
+                "container_host_appdata_root": "/opt/appdata",
+                "container_host_data_root": "/mnt/matrix/data",
+                "local_ip": "192.0.2.46",
+            }
+        },
+    }
+    for path in sorted((ROOT / "ansible/cutover/rocky/services").glob("*.yml")):
+        raw = yaml.safe_load(path.read_text())
+        name = next(iter(raw))
+        for target in [None, *raw[name].get("targets", {})]:
+            cfg = CATALOG.service_catalog_merge_target(raw[name], target)
+            for key in ("volumes", "paths", "templates"):
+                if key in cfg:
+                    cfg[key] = render_structure(cfg[key], variables)
+            plan = STORAGE.service_storage_plan(cfg, "podman")
+            bound = [volume for volume in cfg.get("volumes", {}).values() if volume.get("type", "bind") == "bind"]
+            shared = [volume for volume in bound if volume.get("selinux") == "shared"]
+            assert plan["persistent"] is bool(shared), (path.name, target)
+            labeled = {context["path"] for context in plan["paths"]}
+            for volume in bound:
+                source = volume["source"]
+                if volume.get("selinux") == "preserve":
+                    assert source not in labeled
+                else:
+                    assert source in labeled
 
 
 def run_contexts(system_run, **kwargs):

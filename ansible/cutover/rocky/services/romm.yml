@@ -115,21 +115,25 @@ romm:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/persistent"
       target: /romm
       read_only: false
+      selinux: shared
     resources:
       type: bind
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/resources"
       target: /romm/resources
       read_only: false
+      selinux: shared
     redis_data:
       type: bind
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/redis-data"
       target: /redis-data
       read_only: false
+      selinux: shared
     config:
       type: bind
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/config"
       target: /romm/config
       read_only: false
+      selinux: shared
     library:
       type: bind
       source: "{{ hostvars['rocky'].container_host_data_root }}/games/romm/library"

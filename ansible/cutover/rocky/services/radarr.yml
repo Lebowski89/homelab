@@ -135,6 +135,7 @@ radarr:
           source: "{{ hostvars['rocky'].container_host_appdata_root }}/radarr"
           target: /config
           read_only: false
+          selinux: shared
       ################################
       # HEALTH
       ################################
@@ -209,6 +210,7 @@ radarr:
           source: "{{ hostvars['rocky'].container_host_appdata_root }}/radarr-4k"
           target: /config
           read_only: false
+          selinux: shared
       ################################
       # HEALTH
       ################################

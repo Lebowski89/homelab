@@ -82,6 +82,7 @@ opencloud:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/config"
       target: /etc/opencloud
       read_only: false
+      selinux: shared
     opencloud_data:
       type: bind
       source: '{{ rocky_opencloud_mountpoint }}/data'
@@ -93,6 +94,7 @@ opencloud:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/apps"
       target: /var/lib/opencloud/web/assets/apps
       read_only: false
+      selinux: shared
   ################################
   # INTEGRATIONS
   ################################

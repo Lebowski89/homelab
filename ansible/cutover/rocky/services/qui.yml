@@ -73,6 +73,7 @@ qui:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/qui"
       target: /config
       read_only: false
+      selinux: shared
 
   ################################
   # INTEGRATIONS
