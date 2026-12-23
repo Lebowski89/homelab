@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,11 @@ from pathlib import Path
 
 CONFIG_DEFAULT = "/etc/skynet-storage-boot.json"
 MAX_WAIT_SECONDS = 60
+FORBIDDEN_POOLS = {"skynet", "phase1rocky"}
+_VDEV_NAME = re.compile(
+    r"^(?:mirror|raidz[123]?|draid\d*(?::\d+[dcs])*|replacing|spare|removed|"
+    r"indirect|logs?|cache|spares?|special|dedup)(?:-\d+)?$"
+)
 
 
 def fail(message):
@@ -139,10 +145,85 @@ def verify_pool(name, guid):
         raise RuntimeError(f"zpool status did not confirm healthy pool {name}")
 
 
+def discover_importable_pools():
+    output = run(["zpool", "import", "-d", "/dev/disk/by-id"])
+    blocks = []
+    current = None
+    in_config = False
+    for raw in output.splitlines():
+        stripped = raw.strip()
+        pool_match = re.match(r"^pool:\s+(\S+)$", stripped)
+        if pool_match:
+            current = {"name": pool_match.group(1), "guid": None, "state": None, "devices": set()}
+            blocks.append(current)
+            in_config = False
+            continue
+        if current is None:
+            continue
+        id_match = re.match(r"^id:\s+(\d+)$", stripped)
+        if id_match and current["guid"] is None:
+            current["guid"] = id_match.group(1)
+            continue
+        state_match = re.match(r"^state:\s+(\S+)$", stripped)
+        if state_match and current["state"] is None:
+            current["state"] = state_match.group(1)
+            continue
+        if re.match(r"^config:\s*$", stripped):
+            in_config = True
+            continue
+        if not in_config or not stripped:
+            continue
+        fields = stripped.split()
+        if len(fields) < 2 or fields[0].endswith(":"):
+            continue
+        name = fields[0]
+        if name == current["name"] or _VDEV_NAME.match(name):
+            continue
+        normalized = name if name.startswith("/dev/") else f"/dev/disk/by-id/{name}"
+        current["devices"].add(normalized)
+    discovered = {}
+    for block in blocks:
+        if block["guid"] is None:
+            raise RuntimeError(f"Discovered pool {block['name']} has no numeric ID")
+        if block["guid"] in discovered:
+            raise RuntimeError(f"Duplicate discovered pool ID {block['guid']}")
+        discovered[block["guid"]] = block
+    return discovered
+
+
+def validate_discovered_pool(pool, discovered):
+    name, guid, expected_devices = pool["name"], pool["guid"], set(pool["devices"])
+    if name in FORBIDDEN_POOLS:
+        raise RuntimeError(f"Pool {name} is forbidden from automatic boot import")
+    for other_guid, other in discovered.items():
+        if other["name"] in FORBIDDEN_POOLS and other_guid == guid:
+            raise RuntimeError(f"GUID {guid} resolves to forbidden pool {other['name']}")
+        if other_guid != guid and other["name"] == name:
+            raise RuntimeError(f"Discovered pool {name} has unexpected GUID {other_guid}; expected {guid}")
+    block = discovered.get(guid)
+    if block is None:
+        raise RuntimeError(f"Pool {name} with GUID {guid} was not discovered with approved by-id devices")
+    if block["name"] != name:
+        raise RuntimeError(f"GUID {guid} resolves to pool {block['name']}; expected {name}")
+    if block["name"] in FORBIDDEN_POOLS:
+        raise RuntimeError(f"Pool {block['name']} is forbidden from automatic boot import")
+    if block["state"] != "ONLINE":
+        raise RuntimeError(f"Discovered pool {name} is not ONLINE: {block['state'] or 'unknown'}")
+    actual_devices = set(block["devices"])
+    if actual_devices != expected_devices:
+        missing = sorted(expected_devices - actual_devices)
+        unexpected = sorted(actual_devices - expected_devices)
+        raise RuntimeError(
+            f"Discovered pool {name} device identities do not match the approved declaration"
+            f" (missing: {missing or 'none'}; unexpected: {unexpected or 'none'})"
+        )
+
+
 def ensure_pools(pools):
     current = imported_pools()
+    pending = []
     for pool in pools:
-        name, guid, devices = pool["name"], pool["guid"], pool["devices"]
+        name, guid = pool["name"], pool["guid"]
         if name in current:
             if current[name] != guid:
                 raise RuntimeError(f"Pool {name} is already imported with GUID {current[name]}; expected {guid}")
@@ -151,10 +232,18 @@ def ensure_pools(pools):
         for imported_name, imported_guid in current.items():
             if imported_guid == guid:
                 raise RuntimeError(f"Pool GUID {guid} is already imported as {imported_name}; expected {name}")
-        for device in devices:
+        pending.append(pool)
+    if not pending:
+        return
+    discovered = discover_importable_pools()
+    for pool in pending:
+        validate_discovered_pool(pool, discovered)
+    for pool in pending:
+        name, guid = pool["name"], pool["guid"]
+        for device in pool["devices"]:
             if not os.path.exists(device):
                 raise RuntimeError(f"Expected ZFS by-id device disappeared: {device}")
-        run(["zpool", "import", "-N", "-d", "/dev/disk/by-id", guid])
+        run(["zpool", "import", "-N", "-o", "cachefile=none", "-d", "/dev/disk/by-id", guid])
         verify_pool(name, guid)
         current = imported_pools()
 

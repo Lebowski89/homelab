@@ -1,0 +1,98 @@
+---
+
+- name: Storage backup receiver | Validate the declared receiver list
+  ansible.builtin.assert:
+    that:
+      - system_storage_sftp_receivers is sequence
+      - system_storage_sftp_receivers is not string
+      - system_storage_sftp_receivers is not mapping
+      - system_storage_sftp_receivers | length > 0
+      - system_storage_boot_enabled is boolean
+      - system_storage_boot_enabled
+      - system_storage_boot_before_units is sequence
+      - system_storage_boot_before_units is not string
+      - system_storage_boot_before_units is not mapping
+      - system_storage_sftp_receivers_state_path is string
+      - system_storage_sftp_receivers_state_path is match('^/etc/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$')
+    fail_msg: Restricted backup SFTP receivers require declared boot sequencing, a confined state marker path and a non-empty receiver list.
+
+- name: Storage backup receiver | Validate every receiver security boundary
+  ansible.builtin.assert:
+    that:
+      - system_storage_sftp_receiver is mapping
+      - system_storage_sftp_receiver.keys() | list | sort == ['allowed_sources', 'authorized_key', 'dataset', 'firewall_zone', 'group', 'listen_address', 'mountpoint', 'name', 'port', 'user']
+      - system_storage_sftp_receiver.name is string
+      - system_storage_sftp_receiver.name is match('^[a-z][a-z0-9-]{1,30}$')
+      - system_storage_sftp_receiver.listen_address is string
+      - system_storage_sftp_receiver.listen_address is match('^(?:' ~ system_storage_sftp_ipv4_octet ~ '[.]){3}' ~ system_storage_sftp_ipv4_octet ~ '$')
+      - system_storage_sftp_receiver.port is integer
+      - system_storage_sftp_receiver.port >= 1024
+      - system_storage_sftp_receiver.port <= 65535
+      - system_storage_sftp_receiver.port != 22
+      - system_storage_sftp_receiver.user is string
+      - system_storage_sftp_receiver.user is match('^restic-[a-z0-9-]+$')
+      - system_storage_sftp_receiver.group is string
+      - system_storage_sftp_receiver.group is match('^restic-[a-z0-9-]+$')
+      - system_storage_sftp_receiver.dataset is string
+      - system_storage_sftp_receiver.dataset is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+$')
+      - "'skynet' not in system_storage_sftp_receiver.dataset"
+      - system_storage_sftp_receiver.mountpoint is string
+      - "'skynet' not in system_storage_sftp_receiver.mountpoint"
+      - system_storage_sftp_receiver.mountpoint is match('^/mnt/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$')
+      - >-
+        system_storage_boot_mounts | selectattr('dataset', 'equalto', system_storage_sftp_receiver.dataset)
+        | selectattr('mountpoint', 'equalto', system_storage_sftp_receiver.mountpoint)
+        | selectattr('read_only', 'equalto', false) | list | length == 1
+      - (system_storage_sftp_receiver.name ~ '-sftp.service') in system_storage_boot_before_units
+      - system_storage_sftp_receiver.allowed_sources is sequence
+      - system_storage_sftp_receiver.allowed_sources is not string
+      - system_storage_sftp_receiver.allowed_sources is not mapping
+      - system_storage_sftp_receiver.allowed_sources | length > 0
+      - >-
+        system_storage_sftp_receiver.allowed_sources
+        | select('match', '^(?:' ~ system_storage_sftp_ipv4_octet ~ '[.]){3}' ~ system_storage_sftp_ipv4_octet ~ '$')
+        | list | length == system_storage_sftp_receiver.allowed_sources | length
+      - system_storage_sftp_receiver.listen_address not in system_storage_sftp_receiver.allowed_sources
+      - "'0.0.0.0' not in system_storage_sftp_receiver.allowed_sources"
+      - system_storage_sftp_receiver.allowed_sources | unique | length == system_storage_sftp_receiver.allowed_sources | length
+      - system_storage_sftp_receiver.authorized_key is string
+      - "system_storage_sftp_receiver.authorized_key is match('^ssh-ed25519 [A-Za-z0-9+/]+={0,3}( [^\\r\\n]+)?$')"
+      - "'\\n' not in system_storage_sftp_receiver.authorized_key"
+      - "'\\r' not in system_storage_sftp_receiver.authorized_key"
+      - system_storage_sftp_receiver.firewall_zone is string
+      - system_storage_sftp_receiver.firewall_zone is match('^[A-Za-z0-9_-]+$')
+    fail_msg: Each receiver must use a dedicated account, an approved mounted dataset, constrained source addresses and a single OpenSSH public key.
+  vars:
+    system_storage_sftp_ipv4_octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+  loop: "{{ system_storage_sftp_receivers }}"
+  loop_control:
+    loop_var: system_storage_sftp_receiver
+    label: "{{ system_storage_sftp_receiver.name | default('invalid') }}"
+
+- name: Storage backup receiver | Reject duplicate receivers and ports
+  ansible.builtin.assert:
+    that:
+      - system_storage_sftp_receivers | map(attribute='name') | unique | length == system_storage_sftp_receivers | length
+      - system_storage_sftp_receivers | map(attribute='port') | unique | length == system_storage_sftp_receivers | length
+      - system_storage_sftp_receivers | map(attribute='user') | unique | length == system_storage_sftp_receivers | length
+      - system_storage_sftp_receivers | map(attribute='mountpoint') | unique | length == system_storage_sftp_receivers | length
+      - system_storage_sftp_receivers | map(attribute='dataset') | unique | length == system_storage_sftp_receivers | length
+    fail_msg: Receiver names, ports, accounts, datasets and mountpoints must be unique.
+
+- name: Storage backup receiver | Inspect the shared /mnt ancestor before receiver provisioning
+  ansible.builtin.stat:
+    path: /mnt
+    follow: false
+  register: system_storage_sftp_mnt_stat
+
+- name: Storage backup receiver | Require a root-owned non-writable /mnt ancestor
+  ansible.builtin.assert:
+    that:
+      - system_storage_sftp_mnt_stat.stat.exists | default(false)
+      - system_storage_sftp_mnt_stat.stat.isdir | default(false)
+      - not (system_storage_sftp_mnt_stat.stat.islnk | default(false))
+      - system_storage_sftp_mnt_stat.stat.uid | default(-1) == 0
+      - system_storage_sftp_mnt_stat.stat.gid | default(-1) == 0
+      - not (system_storage_sftp_mnt_stat.stat.wgrp | default(true))
+      - not (system_storage_sftp_mnt_stat.stat.woth | default(true))
+    fail_msg: OpenSSH chroot requires /mnt and every managed ancestor to be root-owned and closed to group/world writes.

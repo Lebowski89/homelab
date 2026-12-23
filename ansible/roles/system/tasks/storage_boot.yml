@@ -1,76 +1,5 @@
 ---
 
-- name: Storage boot | Validate exact pool and dataset selections before changes
-  ansible.builtin.assert:
-    that:
-      - system_storage_boot_enabled is boolean
-      - system_storage_boot_pools is sequence and system_storage_boot_pools is not string and system_storage_boot_pools is not mapping
-      - system_storage_boot_pools | length > 0
-      - system_storage_boot_mounts is sequence and system_storage_boot_mounts is not string and system_storage_boot_mounts is not mapping
-      - system_storage_boot_mounts | length > 0
-      - system_storage_boot_before_units is sequence and system_storage_boot_before_units is not string and system_storage_boot_before_units is not mapping
-      - system_storage_boot_device_wait_seconds is integer and 0 <= system_storage_boot_device_wait_seconds <= 60
-      - system_storage_boot_helper_path is string and system_storage_boot_helper_path is match('^/[^\r\n]+$')
-      - system_storage_boot_config_path is string and system_storage_boot_config_path is match('^/[^\r\n]+$')
-      - system_storage_boot_unit_name is string and system_storage_boot_unit_name is match('^[A-Za-z0-9_.@-]+\.service$')
-    fail_msg: "Storage boot inputs are incomplete or invalid; no boot unit was installed."
-
-- name: Storage boot | Validate declared exact GUID pools
-  ansible.builtin.assert:
-    that:
-      - system_storage_boot_pool.keys() | list | sort == ['devices', 'guid', 'name']
-      - system_storage_boot_pool.name is string
-      - system_storage_boot_pool.name is match('^[A-Za-z][A-Za-z0-9_.-]*$')
-      - system_storage_boot_pool.name not in ['skynet', 'phase1rocky']
-      - system_storage_boot_pool.guid is string
-      - system_storage_boot_pool.guid is match('^[0-9]{1,20}$')
-      - system_storage_boot_pool.devices is sequence and system_storage_boot_pool.devices is not string and system_storage_boot_pool.devices is not mapping
-      - system_storage_boot_pool.devices | length > 0
-      - system_storage_boot_pool.devices | reject('match', '^/dev/disk/by-id/[A-Za-z0-9_.:-]+$') | list | length == 0
-      - system_storage_boot_pool.devices | unique | length == system_storage_boot_pool.devices | length
-    fail_msg: "Each boot pool requires an explicit name, decimal GUID and stable /dev/disk/by-id devices; skynet and rehearsal pools are forbidden."
-  loop: "{{ system_storage_boot_pools }}"
-  loop_control:
-    loop_var: system_storage_boot_pool
-    label: "{{ system_storage_boot_pool.name | default('invalid') }}"
-
-- name: Storage boot | Reject duplicate pool and device selections
-  ansible.builtin.assert:
-    that:
-      - system_storage_boot_pools | map(attribute='name') | unique | length == system_storage_boot_pools | length
-      - system_storage_boot_pools | map(attribute='guid') | unique | length == system_storage_boot_pools | length
-      - (system_storage_boot_pools | map(attribute='devices') | flatten | list) | unique | length == (system_storage_boot_pools | map(attribute='devices') | flatten | list) | length
-    fail_msg: "Boot pools, GUIDs and by-id devices must be unique."
-
-- name: Storage boot | Validate declared exact dataset mounts
-  ansible.builtin.assert:
-    that:
-      - system_storage_boot_mount.keys() | list | sort == ['dataset', 'mountpoint', 'read_only']
-      - system_storage_boot_mount.dataset is string
-      - system_storage_boot_mount.dataset.split('/') | first in (system_storage_boot_pools | map(attribute='name') | list)
-      - system_storage_boot_mount.mountpoint is string
-      - system_storage_boot_mount.mountpoint is match('^/mnt(/[A-Za-z0-9_-]+)+$')
-      - system_storage_boot_mount.read_only is boolean
-    fail_msg: "Each boot mount must name a declared pool dataset, a normalized /mnt mountpoint and a strict read_only boolean."
-  loop: "{{ system_storage_boot_mounts }}"
-  loop_control:
-    loop_var: system_storage_boot_mount
-    label: "{{ system_storage_boot_mount.dataset | default('invalid') }}"
-
-- name: Storage boot | Reject duplicate dataset mounts
-  ansible.builtin.assert:
-    that:
-      - system_storage_boot_mounts | map(attribute='dataset') | unique | length == system_storage_boot_mounts | length
-      - system_storage_boot_mounts | map(attribute='mountpoint') | unique | length == system_storage_boot_mounts | length
-    fail_msg: "Boot datasets and mountpoints must be unique."
-
-- name: Storage boot | Validate explicit startup ordering units
-  ansible.builtin.assert:
-    that:
-      - system_storage_boot_before_units | reject('match', '^[A-Za-z0-9_.@-]+\.(service|target|socket)$') | list | length == 0
-      - system_storage_boot_unit_name not in system_storage_boot_before_units
-    fail_msg: "Startup ordering must contain explicit systemd service, target or socket unit names and must not reference itself."
-
 - name: Storage boot | Preview the managed boot sequence in check mode
   when: ansible_check_mode
   ansible.builtin.debug:
@@ -134,3 +63,11 @@
         name: "{{ system_storage_boot_unit_name }}"
         enabled: true
         state: "{{ 'restarted' if (system_storage_boot_helper.changed or system_storage_boot_config.changed or system_storage_boot_unit.changed) else 'started' }}"
+
+  rescue:
+    - name: Storage boot | Report incomplete boot sequencing installation
+      ansible.builtin.fail:
+        msg: >-
+          The exact-GUID storage boot sequencing installation failed. Inspect the preceding task
+          error and the installed helper/config/unit before retrying; no pool export, destructive
+          rollback or automatic import of an unapproved pool was attempted.

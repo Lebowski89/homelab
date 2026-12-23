@@ -40,8 +40,8 @@
   ansible.builtin.include_tasks:
     file: storage_boot.yml
     apply:
-      tags: [system, system_storage_boot]
-  tags: [system, system_storage_boot]
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
 
 - name: System | Correct the nfsd configuration location when declared
   when: system_storage_nfsd_settings | length > 0
@@ -50,6 +50,13 @@
     apply:
       tags: [system, system_storage]
   tags: [system, system_storage]
+
+- name: System | Retire removed restricted ZFS backup SFTP receivers
+  ansible.builtin.include_tasks:
+    file: storage_backup_receiver_retire.yml
+    apply:
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
 
 - name: System | Configure restricted ZFS backup SFTP receivers
   when: system_storage_sftp_receivers | length > 0

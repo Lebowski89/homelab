@@ -57,8 +57,17 @@ source addresses, pins its own host key, validates the exact dataset mount
 with `/usr/local/bin/skynet-require-zfs` before starting, and is ordered
 after the storage boot unit. Keep every parent component of a chroot path
 root-owned and closed to group/other writes: OpenSSH rejects a chroot below
-a writable parent such as the legacy `0777` FireCuda root. Persist the
-`var_t` and `skynet_recovery_repo_t` SELinux contexts and the scoped CIL
+a writable parent such as the legacy `0777` FireCuda root. Receiver chroot
+layouts are intentionally restricted to `/mnt/<pool>/<receiver>` so `/mnt`
+must be a root-owned, non-group/world-writable ancestor and the immediate
+`/mnt/<pool>` parent is managed `root:root 0755`; do not use deeper layouts
+without revisiting ancestor validation. The receiver role records installed
+declarations for safe retirement and reconciles the running listener against
+installed configuration on retry rather than trusting files on disk alone.
+Because this receiver unit requires the complete storage-boot unit, a Matrix
+bootstrap failure also blocks FireCuda receiver activation; that fail-closed
+coupling is accepted for this rollout pending any reviewed dependency redesign.
+Persist the `var_t` and `skynet_recovery_repo_t` SELinux contexts and the scoped CIL
 allowance through the role rather than manual `chcon`. A missing dataset
 leaves the receiver unit failed and `/repo` unwritable. The legacy Unraid
 repository and `skynet`/`skynetz1` remain untouched and are never auto-imported

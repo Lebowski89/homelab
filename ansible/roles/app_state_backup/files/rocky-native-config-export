@@ -42,7 +42,11 @@ add_path() {
     fi
 }
 
-# Reviewed native configuration and host identity state. Bulk container image
+# Reviewed native configuration and host identity state, including boot,
+# NFS, firewall, SELinux policy context, and receiver host-key material. The
+# resulting archive contains private host key material and is written only into
+# the private export directory for storage in encrypted Restic repositories.
+# Never print archive contents or secret values to output. Bulk container image
 # stores and reproducible caches remain outside this export.
 for path in \
     etc/dns \
@@ -51,6 +55,12 @@ for path in \
     etc/skynet-rocky-traefik \
     etc/skynet-rocky-infisical \
     etc/skynet-mgt-firewall \
+    etc/firewalld \
+    etc/nfs.conf \
+    etc/nfs.conf.d \
+    etc/exports.d \
+    etc/skynet-storage-boot.json \
+    etc/skynet-fedora-protected \
     etc/systemd/system \
     etc/systemd/resolved.conf.d \
     etc/containers \
@@ -66,8 +76,15 @@ for path in \
     etc/NetworkManager/system-connections \
     etc/cloud \
     etc/selinux/config \
+    etc/selinux/skynet_recovery_sftp.cil \
+    etc/selinux/targeted/contexts/files/file_contexts.local \
+    etc/selinux/targeted/contexts/files/file_contexts.subs \
+    etc/modules-load.d/99-skynet-zfs.conf \
+    etc/modprobe.d/99-skynet-zfs.conf \
     usr/local/sbin/check-technitium-dns.sh \
     usr/local/libexec/skynet-host-listeners \
+    usr/local/libexec/skynet-storage-boot \
+    usr/local/bin/skynet-require-zfs \
     var/lib/native_services \
     var/lib/podman-services
 do

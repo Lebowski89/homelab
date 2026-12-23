@@ -24,13 +24,3 @@
   when: not ansible_check_mode
   ansible.builtin.systemd_service:
     daemon_reload: true
-
-- name: System | Restart storage SFTP receivers after configuration change
-  when: not ansible_check_mode
-  ansible.builtin.systemd_service:
-    name: "{{ system_storage_sftp_receiver.name }}-sftp.service"
-    state: restarted
-  loop: "{{ system_storage_sftp_receivers }}"
-  loop_control:
-    loop_var: system_storage_sftp_receiver
-    label: "{{ system_storage_sftp_receiver.name }}"

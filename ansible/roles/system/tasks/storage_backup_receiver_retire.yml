@@ -1,0 +1,208 @@
+---
+
+- name: Storage backup receiver retirement | Validate retirement inputs before inspection
+  ansible.builtin.assert:
+    that:
+      - system_storage_sftp_receivers is sequence
+      - system_storage_sftp_receivers is not string
+      - system_storage_sftp_receivers is not mapping
+      - system_storage_sftp_receivers_state_path is string
+      - system_storage_sftp_receivers_state_path is match('^/etc/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$')
+    fail_msg: Receiver retirement requires a sequence of declarations and a confined state marker path.
+
+- name: Storage backup receiver retirement | Inspect the receiver state marker
+  ansible.builtin.stat:
+    path: "{{ system_storage_sftp_receivers_state_path }}"
+    follow: false
+  register: system_storage_sftp_previous_state_file
+
+- name: Storage backup receiver retirement | Preview obsolete receiver retirement
+  when:
+    - ansible_check_mode
+    - system_storage_sftp_previous_state_file.stat.exists
+    - system_storage_sftp_previous_state_file.stat.isreg | default(false)
+    - not (system_storage_sftp_previous_state_file.stat.islnk | default(false))
+  ansible.builtin.debug:
+    msg: >-
+      Would compare the recorded receiver declarations in
+      {{ system_storage_sftp_receivers_state_path }} with the desired list and retire
+      removed receiver access without deleting repository data.
+
+- name: Storage backup receiver retirement | Retire obsolete receiver access safely
+  when:
+    - not ansible_check_mode
+    - system_storage_sftp_previous_state_file.stat.exists
+  block:
+    - name: Storage backup receiver retirement | Require a root-owned regular state marker
+      ansible.builtin.assert:
+        that:
+          - system_storage_sftp_previous_state_file.stat.isreg | default(false)
+          - not (system_storage_sftp_previous_state_file.stat.islnk | default(false))
+          - system_storage_sftp_previous_state_file.stat.uid | default(-1) == 0
+          - system_storage_sftp_previous_state_file.stat.gid | default(-1) == 0
+          - not (system_storage_sftp_previous_state_file.stat.wgrp | default(true))
+          - not (system_storage_sftp_previous_state_file.stat.woth | default(true))
+        fail_msg: The recorded receiver state marker must be a root-owned regular file closed to group/world writes.
+
+    - name: Storage backup receiver retirement | Read previously recorded receiver declarations
+      ansible.builtin.slurp:
+        src: "{{ system_storage_sftp_receivers_state_path }}"
+      register: system_storage_sftp_previous_state
+
+    - name: Storage backup receiver retirement | Decode the recorded receiver declarations
+      ansible.builtin.set_fact:
+        system_storage_sftp_previous_receivers: "{{ system_storage_sftp_previous_state.content | b64decode | from_json }}"
+
+    - name: Storage backup receiver retirement | Validate the recorded receiver declarations before changes
+      ansible.builtin.assert:
+        that:
+          - system_storage_sftp_previous_receivers is sequence
+          - system_storage_sftp_previous_receivers is not string
+          - system_storage_sftp_previous_receivers is not mapping
+          - system_storage_sftp_retired_receiver is mapping
+          - "'name' in system_storage_sftp_retired_receiver"
+          - "'port' in system_storage_sftp_retired_receiver"
+          - "'mountpoint' in system_storage_sftp_retired_receiver"
+          - "'dataset' in system_storage_sftp_retired_receiver"
+          - "'allowed_sources' in system_storage_sftp_retired_receiver"
+          - "'firewall_zone' in system_storage_sftp_retired_receiver"
+          - system_storage_sftp_retired_receiver.name is string
+          - system_storage_sftp_retired_receiver.name is match('^[a-z][a-z0-9-]{1,30}$')
+          - system_storage_sftp_retired_receiver.port is integer
+          - system_storage_sftp_retired_receiver.port >= 1024
+          - system_storage_sftp_retired_receiver.port <= 65535
+          - system_storage_sftp_retired_receiver.port != 22
+          - system_storage_sftp_retired_receiver.mountpoint is string
+          - "'skynet' not in system_storage_sftp_retired_receiver.mountpoint"
+          - system_storage_sftp_retired_receiver.mountpoint is match('^/mnt/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$')
+          - system_storage_sftp_retired_receiver.dataset is string
+          - "'skynet' not in system_storage_sftp_retired_receiver.dataset"
+          - system_storage_sftp_retired_receiver.dataset is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)+$')
+          - system_storage_sftp_retired_receiver.allowed_sources is sequence
+          - system_storage_sftp_retired_receiver.allowed_sources is not string
+          - system_storage_sftp_retired_receiver.allowed_sources is not mapping
+          - system_storage_sftp_retired_receiver.allowed_sources | length > 0
+          - >-
+            system_storage_sftp_retired_receiver.allowed_sources
+            | select('match', '^(?:' ~ system_storage_sftp_ipv4_octet ~ '[.]){3}' ~ system_storage_sftp_ipv4_octet ~ '$')
+            | list | length == system_storage_sftp_retired_receiver.allowed_sources | length
+          - "'0.0.0.0' not in system_storage_sftp_retired_receiver.allowed_sources"
+          - system_storage_sftp_retired_receiver.firewall_zone is string
+          - system_storage_sftp_retired_receiver.firewall_zone is match('^[A-Za-z0-9_-]+$')
+        fail_msg: The recorded receiver state marker contains an invalid declaration; no access, policy or repository data was changed.
+      vars:
+        system_storage_sftp_ipv4_octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+      loop: "{{ system_storage_sftp_previous_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_retired_receiver
+        label: "{{ system_storage_sftp_retired_receiver.name | default('invalid') }}"
+
+    - name: Storage backup receiver retirement | Compute removed receivers
+      ansible.builtin.set_fact:
+        system_storage_sftp_desired_names: "{{ system_storage_sftp_receivers | map(attribute='name') | list }}"
+        system_storage_sftp_desired_ports: "{{ system_storage_sftp_receivers | map(attribute='port') | list }}"
+        system_storage_sftp_retired_receivers: >-
+          {%- set desired = system_storage_sftp_receivers | map(attribute='name') | list -%}
+          {%- set retired = [] -%}
+          {%- for receiver in system_storage_sftp_previous_receivers if receiver.name not in desired -%}
+          {%- set _ = retired.append(receiver) -%}
+          {%- endfor -%}
+          {{ retired }}
+
+    - name: Storage backup receiver retirement | Stop and disable each retired receiver unit
+      ansible.builtin.systemd_service:
+        name: "{{ system_storage_sftp_retire.name }}-sftp.service"
+        state: stopped
+        enabled: false
+      loop: "{{ system_storage_sftp_retired_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire
+        label: "{{ system_storage_sftp_retire.name }}"
+
+    - name: Storage backup receiver retirement | Remove retired receiver unit config and keys
+      ansible.builtin.file:
+        path: "{{ system_storage_sftp_retire_file.path }}"
+        state: absent
+      loop: >-
+        {%- set files = [] -%}
+        {%- for receiver in system_storage_sftp_retired_receivers -%}
+        {%- set _ = files.extend([
+              {'path': '/etc/systemd/system/' ~ receiver.name ~ '-sftp.service'},
+              {'path': '/etc/ssh/' ~ receiver.name ~ '.conf'},
+              {'path': '/etc/skynet-' ~ receiver.name ~ '/authorized_keys'},
+              {'path': '/etc/skynet-' ~ receiver.name ~ '/host_ed25519'},
+              {'path': '/etc/skynet-' ~ receiver.name ~ '/host_ed25519.pub'},
+              {'path': '/etc/skynet-' ~ receiver.name ~ '/deployed.sha256'}
+            ]) -%}
+        {%- endfor -%}
+        {{ files }}
+      loop_control:
+        loop_var: system_storage_sftp_retire_file
+        label: "{{ system_storage_sftp_retire_file.path }}"
+
+    - name: Storage backup receiver retirement | Remove retired repository SELinux mappings
+      community.general.sefcontext:
+        target: "{{ (system_storage_sftp_retire.mountpoint ~ '/repo') | regex_escape }}(/.*)?"
+        setype: skynet_recovery_repo_t
+        state: absent
+      loop: "{{ system_storage_sftp_retired_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire
+        label: "{{ system_storage_sftp_retire.name }}"
+
+    - name: Storage backup receiver retirement | Remove retired sshd port labels when unused
+      community.general.seport:
+        ports: "{{ system_storage_sftp_retire.port }}"
+        proto: tcp
+        setype: ssh_port_t
+        state: absent
+      when: system_storage_sftp_retire.port not in system_storage_sftp_desired_ports
+      loop: "{{ system_storage_sftp_retired_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire
+        label: "{{ system_storage_sftp_retire.name }}"
+
+    - name: Storage backup receiver retirement | Withdraw retired receiver firewalld allowances
+      ansible.posix.firewalld:
+        zone: "{{ system_storage_sftp_retire_firewall.0.firewall_zone }}"
+        rich_rule: >-
+          rule family="ipv4" source address="{{ system_storage_sftp_retire_firewall.1 }}/32"
+          port port="{{ system_storage_sftp_retire_firewall.0.port }}" protocol="tcp" accept
+        state: disabled
+        permanent: true
+        immediate: true
+      loop: "{{ system_storage_sftp_retired_receivers | subelements('allowed_sources') }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire_firewall
+        label: "{{ system_storage_sftp_retire_firewall.0.name }} from {{ system_storage_sftp_retire_firewall.1 }}"
+
+    - name: Storage backup receiver retirement | Reload systemd after removing retired receiver units
+      when: system_storage_sftp_retired_receivers | length > 0
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Storage backup receiver retirement | Update the receiver state marker after retirement
+      when:
+        - system_storage_sftp_retired_receivers | length > 0
+        - system_storage_sftp_receivers | length > 0
+      ansible.builtin.copy:
+        content: "{{ system_storage_sftp_receivers | to_nice_json }}\n"
+        dest: "{{ system_storage_sftp_receivers_state_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Storage backup receiver retirement | Remove the receiver state marker when none remain
+      when:
+        - system_storage_sftp_retired_receivers | length > 0
+        - system_storage_sftp_receivers | length == 0
+      ansible.builtin.file:
+        path: "{{ system_storage_sftp_receivers_state_path }}"
+        state: absent
+  rescue:
+    - name: Storage backup receiver retirement | Report incomplete receiver retirement
+      ansible.builtin.fail:
+        msg: >-
+          Retiring a removed restricted backup SFTP receiver failed before access was fully
+          withdrawn. Inspect the preceding error; the repository data and mount remain intact
+          and must not be deleted while completing retirement.

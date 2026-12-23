@@ -203,14 +203,20 @@ def test_former_public_application_urls_use_private_inventory_topology():
     assert router["rule"] == "Host(`authelia.private.example.internal`)"
 
 
-def test_authelia_env_uses_effective_postgres_provider_endpoint():
-    rendered = render_template(
-        "authelia",
-        "proxy/authelia/authelia.env.j2",
-        service_common_postgres_config={"host": "192.0.2.77", "port": 15432},
-    )
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"host": "192.0.2.77", "port": 15432}, "tcp://192.0.2.77:15432"),
+        ({"host_inventory": "rocky", "port": 15432}, "tcp://haproxy.private.example.internal:15432"),
+        ({"enable": False, "port": 15432}, "tcp://haproxy.private.example.internal:15432"),
+        ({}, "tcp://haproxy.private.example.internal:5432"),
+        (None, "tcp://haproxy.private.example.internal:5432"),
+    ],
+)
+def test_authelia_env_uses_effective_postgres_provider_endpoint_or_preserves_fallback(config, expected):
+    rendered = render_template("authelia", "proxy/authelia/authelia.env.j2", service_common_postgres_config=config)
     environment = dict(line.split("=", 1) for line in rendered.splitlines() if line and not line.startswith("#") and "=" in line)
-    assert environment["AUTHELIA_STORAGE_POSTGRES_ADDRESS"] == "tcp://192.0.2.77:15432"
+    assert environment["AUTHELIA_STORAGE_POSTGRES_ADDRESS"] == expected
 
 
 def test_authelia_explicit_tls_keeps_a_configured_acme_resolver():

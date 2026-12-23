@@ -1,0 +1,14 @@
+---
+
+- name: Storage NFS configuration | Validate nfsd settings and target paths
+  ansible.builtin.assert:
+    that:
+      - system_storage_nfsd_settings is mapping
+      - system_storage_nfsd_settings | length > 0
+      - system_storage_nfsd_settings.keys() | reject('match', '^[a-z][a-z0-9]*$') | list | length == 0
+      - system_storage_nfsd_settings.values() | list | reject('match', '^[A-Za-z0-9._-]+$') | list | length == 0
+      - system_storage_nfsd_config_path is string
+      - system_storage_nfsd_config_path is match('^/etc/nfs\.conf\.d/[A-Za-z0-9_.-]+\.conf$')
+      - system_storage_nfsd_legacy_dropin_path is string
+      - system_storage_nfsd_legacy_dropin_path is match('^/etc/systemd/system/nfs-server\.service\.d/[A-Za-z0-9_.-]+\.conf$')
+    fail_msg: "The nfsd configuration requires a non-empty scalar mapping and confined /etc/nfs.conf.d and systemd drop-in paths."

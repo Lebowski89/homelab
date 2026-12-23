@@ -33,6 +33,7 @@ system_storage_boot_unit_name: skynet-storage-boot.service
 
 # Explicit restricted SFTP receivers for backed-up ZFS datasets.
 system_storage_sftp_receivers: []
+system_storage_sftp_receivers_state_path: /etc/skynet-storage-sftp-receivers.json
 
 # Optional managed /etc/nfs.conf.d settings and retirement of the former
 # incorrectly placed systemd drop-in.

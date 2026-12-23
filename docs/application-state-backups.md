@@ -9,11 +9,12 @@ stream.
 
 ## Prepare the destinations
 
-Use dedicated new directories for the Blacktop primary and the Unraid
-secondary inside the previously verified backup dataset. Keep the existing
-N100 archives and private receipts. Verify the target filesystem and available
-space before explicitly initialising either repository. Keep working space for
-the first seed, retention maintenance and a complete restore.
+Use dedicated new directories for the Blacktop primary and the protected
+receiver repository inside the previously verified backup datasets. Keep the
+existing archives and private receipts. Verify the target filesystem and
+available space before explicitly initialising a new repository. Keep working
+space for the first seed, retention maintenance and a complete restore. The
+historical Unraid receiver procedure is not current and must not be reused.
 
 Use a dedicated key and an SFTP-only account for each repository. On each
 SSH receiver restrict the account to public-key authentication and its own
@@ -25,20 +26,21 @@ Validate sshd configuration and verify host-key fingerprints through trusted
 management before first use. Keep existing SSH access and unrelated accounts
 intact. An SFTP start directory by itself provides no filesystem confinement.
 
-The Unraid backup parent may already have production ownership. Use a separate
-root-owned chroot with a managed bind mount of only the new backup directory
-when needed. Leave the underlying chroot mountpoint unwritable if the dataset
-is absent. Verify that the chroot, mount and dedicated account survive a
-normal host boot before enabling unattended copies. Preserve the same
-separation when Rocky takes over the dataset and update both the endpoint and
-the verified host key at that handover.
+The current Fedora-media protected receiver is the dedicated Rocky FireCuda
+`/mnt/firecuda/fedora-media-protected` dataset. Use a root-owned chroot with
+only `/repo` writable by the dedicated account and leave the underlying
+mountpoint unwritable if the dataset is absent. Verify that the chroot,
+mount and dedicated account survive a normal host boot before enabling
+unattended copies. The historical Unraid receiver and its dataset are not
+reused or accessed.
 
 Blacktop accesses its primary repository directly for copying and maintenance.
-Its secondary key and password stay on Blacktop. Fedora receives no access
-to Unraid's copy. Restricted SFTP still lets the Fedora credential modify or
-delete its own primary repository. Restic's `copy` reads selected snapshot
-objects through the repository protocol. It is safe alongside the primary
-uploader's shared repository lock and does not mirror mutable repository files.
+Its protected-receiver key and password stay on Blacktop. Fedora receives no
+access to the protected copy. Restricted SFTP still lets the Fedora credential
+modify or delete its own primary repository. Restic's `copy` reads selected
+snapshot objects through the repository protocol. It is safe alongside the
+primary uploader's shared repository lock and does not mirror mutable
+repository files.
 
 Keep two mode-0700 offline bundles on the control workstation, one for Fedora
 and one for Blacktop. Each contains the following files. The password, SSH
@@ -51,8 +53,8 @@ of the recovery material outside the source and destination hosts.
 | `primary` | `sftp:fedora-primary:/repo` | Local absolute repository path |
 | `primary.password` | Primary Restic password | Same primary Restic password |
 | `secondary` and `secondary.password` | Absent | `sftp:fedora-secondary:/repo` and independent Restic password |
-| `ssh-backup` | Dedicated Blacktop SFTP private key | Dedicated Unraid SFTP private key |
-| `ssh_config`, `known_hosts` | Exact Blacktop alias and host key | Exact Unraid alias and host key |
+| `ssh-backup` | Dedicated Blacktop SFTP private key | Dedicated protected-receiver SFTP private key (Rocky FireCuda) |
+| `ssh_config`, `known_hosts` | Exact Blacktop alias and host key | Exact protected-receiver alias and host key |
 
 In each SSH alias use a numeric host address, dedicated user and
 `IdentityFile /etc/app-state-backup/ssh-backup`. Set
@@ -70,6 +72,7 @@ Blacktop after staging its bundle with the play:
 ```bash
 sudo restic --repository-file /etc/app-state-backup/primary \
   --password-file /etc/app-state-backup/primary.password init
+# For a new protected receiver repository only; never re-initialise an existing one.
 sudo restic --repository-file /etc/app-state-backup/secondary \
   --password-file /etc/app-state-backup/secondary.password \
   -o 'sftp.args=-F /etc/app-state-backup/ssh_config' init
@@ -173,9 +176,10 @@ their later staggered Sunday/monthly windows so they do not compete with
 either daily backup window. On Blacktop, verify the actual `NextElapseUSecRealtime`,
 the 10-minute jitter, the 06:15 `WakeSystem=true` timer, the Cinnamon/lid/suspend
 policy and the `systemd-inhibit` ownership during the first unattended cycle.
-After a successful replacement receiver endpoint is verified, remove only the
-obsolete protected-receiver silence; retain capacity and accepted-warning
-silences until their own review.
+After a successful replacement receiver endpoint is verified and commissioned,
+remove only the obsolete protected-receiver silence; do not declare recurring
+commissioning complete until the first unattended cycle succeeds. Retain
+capacity and accepted-warning silences until their own review.
 
 Each destination job holds a logind inhibitor during work and for another
 65 seconds so the 30-second scrape can collect its result. The existing
@@ -312,10 +316,11 @@ Use separate SFTP identities, host-key pins and repository passwords for
 each stream. Set the SSH alias's `IdentityFile` to its own scoped credential
 file. The source receives no protected-copy credentials. Place both Rocky
 repositories on independent storage outside all Rocky production pools.
-The protected Fedora repository remains a distinct repository during its
-Unraid-to-Rocky handover. Confirm its current repository ID, snapshot
-history, mount identity and restricted access before pointing Blacktop at
-the moved endpoint.
+The protected Fedora repository remains a distinct repository from the
+primary. Confirm its current repository ID, snapshot history, mount identity
+and restricted access before pointing Blacktop at the endpoint; the historical
+Unraid-to-Rocky handover is superseded by the independent FireCuda receiver
+procedure below.
 
 Use `app_state_backup_profile: rocky-zfs` with explicit dataset and directory
 selections in the private source inventory. For example, the following
@@ -381,7 +386,14 @@ backup role. The role can install the reviewed
 `/usr/local/sbin/rocky-native-config-export` hook when it is declared as the
 source export command; that hook captures reviewed Rocky native configuration
 and rootless generated configuration trees without the reproducible container
-image stores. Keep timers disabled until initial capture, protected
+image stores. The reviewed export includes storage-boot configuration and
+helper files, managed nfsd/export configuration, firewalld configuration,
+SELinux local fcontext/equivalence policy and the restricted receiver's host
+key and SSH configuration. Because that archive contains private host-key
+material, it is written only into the private encrypted Restic repositories;
+never print, log, or copy its contents into repository files. Keep recovery
+credentials and an encrypted emergency copy of private keys in separately
+verified offline escrow. Keep timers disabled until initial capture, protected
 replication, isolated restore validation and monitoring acceptance pass.
 
 On the destination list `receipt.json`, selected `zfs/<label>/<directory>`
@@ -443,9 +455,8 @@ mount. The existing `rocky-apps` capture selection must never include this
 dataset.
 
 Use a dedicated system account and primary group (the receiver's
-`restic-...` namespace), a dedicated Ed25519 client key and verifier key,
-a separately generated receiver host key, a separate Restic password and a
-new empty repository ID. The Rocky `system` role renders the restricted
+`restic-...` namespace), a dedicated Ed25519 client key, a separately generated
+receiver host key, a separate Restic password and a new empty repository ID. The Rocky `system` role renders the restricted
 sshd configuration and unit: public-key-only authentication, no root login,
 no TTY, forwarding or user RC, `ChrootDirectory` at the approved dataset
 mountpoint, `ForceCommand internal-sftp -d /repo`, the exact
@@ -468,6 +479,14 @@ Fedora media validator before switching Blacktop's protected endpoint.
 Preserve the old endpoint bundle privately and leave the old Unraid
 repository and all history untouched. Change only Blacktop's protected
 alias/key pin/password files after acceptance, then run the normal mirror
-through the switched endpoint and confirm a successful cycle. Remove the
-obsolete protected-receiver alert silence only after successful unattended
-cycles.
+through the switched endpoint and confirm a successful cycle. After the
+replacement receiver endpoint is verified and commissioned, remove only the
+obsolete protected-receiver alert silence; do not declare recurring recovery
+commissioning complete until the first unattended cycle succeeds.
+
+During this rollout the FireCuda protected receiver requires the single
+complete `skynet-storage-boot.service`, which imports and mounts both FireCuda
+and Matrix. A Matrix device or mount failure therefore also blocks access to
+the FireCuda protected repository even when FireCuda data is intact. This
+fail-closed availability coupling is accepted for this rollout; a more
+elaborate independent storage dependency design is deferred.
