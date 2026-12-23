@@ -2,6 +2,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,16 @@ BOOT_SCRIPT = REPO_ROOT / "ansible/roles/system/files/skynet-storage-boot"
 
 def load_boot_module():
     loader = importlib.machinery.SourceFileLoader("skynet_storage_boot", str(BOOT_SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_system_storage_filter():
+    path = REPO_ROOT / "ansible/roles/system/filter_plugins/system_storage.py"
+    loader = importlib.machinery.SourceFileLoader("system_storage_filter", str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -61,6 +72,7 @@ def fake_backend(
     pool_devices=None,
     discovered=None,
     strip_cachefile_override=False,
+    device_identities=None,
 ):
     imported = dict(imported or {})
     mounts = dict(mounts or {})
@@ -96,6 +108,12 @@ def fake_backend(
     cachefiles = {name: "none" for name in imported}
     commands = []
     default_import_cachefile = "/etc/zfs/zpool.cache"
+    identities = {
+        "/dev/disk/by-id/nvme-eui.6479a792bf01d0ec-part1": (259, 1),
+        "/dev/disk/by-id/wwn-0x5000cca2b0d94c51-part1": (8, 1),
+        "/dev/disk/by-id/wwn-0x5000c500dc6fe056-part1": (8, 2),
+        **(device_identities or {}),
+    }
 
     def default_discovery():
         blocks = []
@@ -130,7 +148,12 @@ def fake_backend(
                 lines.append(f"\t  {device}  ONLINE")
         return "\n".join(lines)
 
-    def fake_run(argv):
+    def fake_identity(path):
+        if not path.startswith("/dev/disk/by-id/"):
+            raise RuntimeError(f"fixture device is not under /dev/disk/by-id: {path}")
+        return identities.get(path, (255, path))
+
+    def fake_run(argv, env=None):
         argv = list(argv)
         if strip_cachefile_override and argv[:3] == ["zpool", "import", "-N"]:
             cleaned = []
@@ -199,6 +222,7 @@ def fake_backend(
         raise AssertionError(f"unexpected command: {argv}")
 
     monkeypatch.setattr(module, "run", fake_run)
+    monkeypatch.setattr(module, "device_identity", fake_identity)
     monkeypatch.setattr(module.shutil, "which", lambda name: f"/usr/sbin/{name}")
     monkeypatch.setattr(module.os.path, "exists", lambda value: True)
     monkeypatch.setattr(module.os.path, "realpath", lambda value: value)
@@ -216,6 +240,7 @@ def run_boot(
     fail_import=None,
     discovered=None,
     strip_cachefile_override=False,
+    device_identities=None,
 ):
     config_file = tmp_path / "storage.json"
     config_file.write_text(json.dumps(config))
@@ -229,6 +254,7 @@ def run_boot(
         pool_devices=pool_devices,
         discovered=discovered,
         strip_cachefile_override=strip_cachefile_override,
+        device_identities=device_identities,
     )
     monkeypatch.setattr(sys, "argv", ["skynet-storage-boot", str(config_file)])
     return module.main(), *state
@@ -357,7 +383,7 @@ def test_storage_boot_discovery_ignores_raidz_and_draid_vdev_names_and_reads_lea
 	  draid1:4d:12c:0s-0        ONLINE
 	    wwn-0x5000c500c72e15d3-part1  ONLINE
 """
-    monkeypatch.setattr(module, "run", lambda argv: output)
+    monkeypatch.setattr(module, "run", lambda argv, env=None: output)
     discovered = module.discover_importable_pools()
     assert discovered["7448601789742091833"]["devices"] == {
         "/dev/disk/by-id/wwn-0x5000cca2b0d94c51-part1",
@@ -367,6 +393,140 @@ def test_storage_boot_discovery_ignores_raidz_and_draid_vdev_names_and_reads_lea
     }
     assert "raidz1-0" not in discovered["7448601789742091833"]["devices"]
     assert "draid1:4d:12c:0s-0" not in discovered["7448601789742091833"]["devices"]
+
+
+def test_storage_boot_discovers_full_partition_paths_with_required_env(monkeypatch):
+    module = load_boot_module()
+    captured = {}
+
+    class Completed:
+        returncode = 0
+        stderr = ""
+        stdout = """   pool: matrix
+     id: 7448601789742091833
+  state: ONLINE
+ config:
+
+	matrix                       ONLINE
+	  raidz1-0                   ONLINE
+	    /dev/disk/by-id/wwn-0x5000cca2b0d94c51-part1  ONLINE
+	    /dev/disk/by-id/wwn-0x5000c500dc6fe056-part1  ONLINE
+"""
+
+    def fake_subprocess(argv, **kwargs):
+        captured["argv"] = argv
+        captured["env"] = kwargs.get("env")
+        return Completed()
+
+    monkeypatch.setattr(module.subprocess, "run", fake_subprocess)
+    discovered = module.discover_importable_pools()
+    assert captured["env"]["ZPOOL_VDEV_NAME_PATH"] == "1"
+    assert captured["argv"] == ["zpool", "import", "-d", "/dev/disk/by-id"]
+    assert discovered["7448601789742091833"]["devices"] == {
+        "/dev/disk/by-id/wwn-0x5000cca2b0d94c51-part1",
+        "/dev/disk/by-id/wwn-0x5000c500dc6fe056-part1",
+    }
+
+
+def test_storage_boot_accepts_equivalent_aliases_for_the_same_partition(tmp_path, monkeypatch):
+    module = load_boot_module()
+    declared = "/dev/disk/by-id/wwn-0x1111111111111111-part1"
+    alias = "/dev/disk/by-id/ata-WDC-WD40EFRX-68N32N0_WD-EXAMPLE-part1"
+    config = boot_config(tmp_path)
+    config["pools"][0]["devices"] = [declared]
+    discovered = [
+        {"name": "firecuda", "guid": "14463941933007251993", "state": "ONLINE", "devices": [alias]},
+        {
+            "name": "matrix",
+            "guid": "7448601789742091833",
+            "state": "ONLINE",
+            "devices": [
+                "/dev/disk/by-id/wwn-0x5000cca2b0d94c51-part1",
+                "/dev/disk/by-id/wwn-0x5000c500dc6fe056-part1",
+            ],
+        },
+    ]
+    rc, imported, _, commands = run_boot(
+        module,
+        monkeypatch,
+        tmp_path,
+        config,
+        discovered=discovered,
+        device_identities={declared: (259, 1), alias: (259, 1)},
+    )
+    assert rc == 0
+    assert imported == {"firecuda": "14463941933007251993", "matrix": "7448601789742091833"}
+    assert any(cmd[:3] == ["zpool", "import", "-N"] for cmd in commands)
+
+
+def test_storage_boot_rejects_shortened_whole_disk_vdev_identity_before_import(tmp_path, monkeypatch, capsys):
+    module = load_boot_module()
+    declared = "/dev/disk/by-id/wwn-0x1111111111111111-part1"
+    shortened = "/dev/disk/by-id/wwn-0x1111111111111111"
+    config = boot_config(tmp_path)
+    config["pools"][0]["devices"] = [declared]
+    discovered = [
+        {"name": "firecuda", "guid": "14463941933007251993", "state": "ONLINE", "devices": [shortened]},
+        {
+            "name": "matrix",
+            "guid": "7448601789742091833",
+            "state": "ONLINE",
+            "devices": [
+                "/dev/disk/by-id/wwn-0x5000cca2b0d94c51-part1",
+                "/dev/disk/by-id/wwn-0x5000c500dc6fe056-part1",
+            ],
+        },
+    ]
+    rc, imported, _, commands = run_boot(
+        module,
+        monkeypatch,
+        tmp_path,
+        config,
+        discovered=discovered,
+        device_identities={declared: (259, 1), shortened: (259, 0)},
+    )
+    assert rc == 1
+    assert imported == {}
+    assert not any(cmd[:3] == ["zpool", "import", "-N"] for cmd in commands)
+    assert "device identities do not match" in capsys.readouterr().err
+
+
+def test_storage_boot_rejects_duplicate_approved_aliases_for_one_block_device(tmp_path, monkeypatch, capsys):
+    module = load_boot_module()
+    first = "/dev/disk/by-id/wwn-0x1111111111111111-part1"
+    second = "/dev/disk/by-id/ata-WDC-WD40EFRX-68N32N0_WD-EXAMPLE-part1"
+    config = boot_config(tmp_path)
+    config["pools"][0]["devices"] = [first, second]
+    rc, imported, _, commands = run_boot(
+        module,
+        monkeypatch,
+        tmp_path,
+        config,
+        device_identities={first: (259, 1), second: (259, 1)},
+    )
+    assert rc == 1
+    assert imported == {}
+    assert not any(cmd[:3] == ["zpool", "import", "-N"] for cmd in commands)
+    assert "multiple aliases" in capsys.readouterr().err
+
+
+def test_device_identity_requires_a_real_block_device(monkeypatch):
+    module = load_boot_module()
+    monkeypatch.setattr(module.os.path, "exists", lambda value: True)
+    monkeypatch.setattr(module.os.path, "realpath", lambda value: "/dev/sda1")
+    monkeypatch.setattr(
+        module.os,
+        "stat",
+        lambda value: type("Stat", (), {"st_mode": stat.S_IFBLK | 0o600, "st_rdev": os.makedev(8, 1)})(),
+    )
+    assert module.device_identity("/dev/disk/by-id/wwn-example-part1") == (8, 1)
+    monkeypatch.setattr(
+        module.os,
+        "stat",
+        lambda value: type("Stat", (), {"st_mode": stat.S_IFREG | 0o600, "st_rdev": 0})(),
+    )
+    with pytest.raises(RuntimeError, match="block device"):
+        module.device_identity("/dev/disk/by-id/wwn-example-part1")
 
 
 def test_storage_boot_is_idempotent_when_pools_and_exact_mounts_already_exist(tmp_path, monkeypatch):
@@ -570,53 +730,144 @@ def test_receiver_validation_retirement_and_retry_convergence_are_fail_closed():
     assert mnt_stat_index < mnt_assert_index
 
     retire = list(flatten(yaml.safe_load((REPO_ROOT / "ansible/roles/system/tasks/storage_backup_receiver_retire.yml").read_text())))
-    state_assert_index = next(
-        i for i, task in enumerate(retire) if task.get("name", "").endswith("Require a root-owned regular state marker")
-    )
+    names = [task.get("name", "") for task in retire]
+    state_assert_index = next(i for i, name in enumerate(names) if name.endswith("Require a root-owned regular state marker"))
     declaration_assert_index = next(
-        i for i, task in enumerate(retire) if task.get("name", "").endswith("Validate the recorded receiver declarations before changes")
+        i for i, name in enumerate(names) if name.endswith("Validate the recorded receiver declarations before changes")
     )
-    access_mutation_indexes = [
-        i
-        for i, task in enumerate(retire)
-        if (
-            "ansible.builtin.systemd_service" in task
-            or "community.general.sefcontext" in task
-            or "community.general.seport" in task
-            or "ansible.posix.firewalld" in task
-            or (
-                "ansible.builtin.file" in task
-                and task["ansible.builtin.file"].get("state") == "absent"
-                and "system_storage_sftp_retire_file" in str(task)
-            )
-        )
-    ]
-    marker_update_index = next(
-        i for i, task in enumerate(retire) if task.get("name", "").endswith("Update the receiver state marker after retirement")
+    cleanup_plan_index = next(i for i, name in enumerate(names) if name.endswith("Compute desired and retired receiver declarations"))
+    before_state_index = next(i for i, name in enumerate(names) if name.endswith("Inspect retired receiver unit state before stopping"))
+    stop_index = next(i for i, name in enumerate(names) if name.endswith("Stop and disable loaded retired receiver units"))
+    after_state_index = next(i for i, name in enumerate(names) if name.endswith("Inspect retired receiver unit state after stopping"))
+    inactive_assert_index = next(
+        i for i, name in enumerate(names) if name.endswith("Require no active or queued retired receiver listener")
     )
-    assert access_mutation_indexes
-    assert min(access_mutation_indexes) > max(state_assert_index, declaration_assert_index)
-    assert max(access_mutation_indexes) < marker_update_index
-    removed_files_task = next(task for task in retire if task.get("name", "").endswith("Remove retired receiver unit config and keys"))
-    removed_files_loop = str(removed_files_task.get("loop"))
+    file_removal_index = next(i for i, name in enumerate(names) if name.endswith("Remove retired receiver unit config and keys"))
+    firewall_index = next(i for i, name in enumerate(names) if name.endswith("Withdraw obsolete receiver firewalld allowances"))
+    marker_update_index = next(i for i, name in enumerate(names) if name.endswith("Update the receiver state marker after retirement"))
+    assert max(state_assert_index, declaration_assert_index) < cleanup_plan_index < before_state_index < stop_index
+    assert stop_index < after_state_index < inactive_assert_index < file_removal_index < firewall_index < marker_update_index
+    assert "system_storage_receiver_cleanup" in str(retire[cleanup_plan_index]["ansible.builtin.set_fact"])
+    stop_task = retire[stop_index]
+    assert "stat.exists" in str(stop_task["when"]) and "not-found" in str(stop_task["when"]) and "inactive" in str(stop_task["when"])
+    inactive_task = retire[inactive_assert_index]
+    assert "(system_storage_sftp_retire_state.stdout | system_storage_receiver_unit_state).inactive" in str(
+        inactive_task["ansible.builtin.assert"]["that"]
+    )
+    removed_files_loop = str(retire[file_removal_index].get("loop"))
     assert "/etc/systemd/system/" in removed_files_loop
     assert "/etc/ssh/" in removed_files_loop
     assert "/etc/skynet-" in removed_files_loop
     assert "/repo" not in removed_files_loop
     assert "mountpoint" not in removed_files_loop
+    assert "system_storage_sftp_cleanup.obsolete_firewall_rules" in str(retire[firewall_index].get("loop"))
+    assert not any("subelements('allowed_sources')" in str(task.get("loop", "")) for task in retire)
 
     receiver = list(flatten(yaml.safe_load((REPO_ROOT / "ansible/roles/system/tasks/storage_backup_receiver.yml").read_text())))
     names = [task.get("name", "") for task in receiver]
+    marker_index = next(i for i, name in enumerate(names) if name.endswith("Record validated receiver ownership before provisioning"))
+    first_mutation_index = next(
+        i
+        for i, task in enumerate(receiver)
+        if any(
+            module in task
+            for module in (
+                "ansible.builtin.dnf",
+                "ansible.builtin.copy",
+                "ansible.builtin.file",
+                "ansible.builtin.group",
+                "ansible.builtin.user",
+                "ansible.builtin.template",
+                "ansible.builtin.command",
+                "community.general.seport",
+                "community.general.sefcontext",
+                "community.general.serestorecon",
+                "ansible.posix.firewalld",
+                "ansible.builtin.systemd_service",
+            )
+        )
+        and i != marker_index
+        and not receiver[i].get("name", "").endswith("Ensure the receiver ownership marker directory exists")
+    )
     stat_index = next(i for i, name in enumerate(names) if name.endswith("Inspect installed receiver files for convergence"))
     start_index = next(
         i for i, name in enumerate(names) if name.endswith("Converge each running listener with its installed configuration")
     )
     fingerprint_index = next(i for i, name in enumerate(names) if name.endswith("Record converged receiver configuration fingerprints"))
-    marker_index = next(i for i, name in enumerate(names) if name.endswith("Record active receiver declarations for safe retirement"))
-    assert stat_index < start_index < fingerprint_index < marker_index
-    start_task = receiver[start_index]
-    assert "restarted" in str(start_task["ansible.builtin.systemd_service"]["state"])
+    assert marker_index < first_mutation_index < stat_index < start_index < fingerprint_index
+    assert "system_storage_sftp_receivers_state_path" in str(receiver[marker_index]["ansible.builtin.copy"]["dest"])
+    assert "restarted" in str(receiver[start_index]["ansible.builtin.systemd_service"]["state"])
     assert not any("Restart storage SFTP receivers" in str(task.get("notify", "")) for task in receiver)
+
+
+def test_receiver_cleanup_preserves_firewall_rules_shared_by_other_receivers():
+    module = load_system_storage_filter()
+    previous = [
+        {
+            "name": "left",
+            "port": 2227,
+            "firewall_zone": "public",
+            "allowed_sources": ["192.0.2.10", "192.0.2.11"],
+            "mountpoint": "/mnt/firecuda/left",
+        },
+        {
+            "name": "right",
+            "port": 2228,
+            "firewall_zone": "public",
+            "allowed_sources": ["192.0.2.20"],
+            "mountpoint": "/mnt/firecuda/right",
+        },
+    ]
+    desired = [
+        {
+            "name": "left",
+            "port": 2227,
+            "firewall_zone": "public",
+            "allowed_sources": ["192.0.2.11"],
+            "mountpoint": "/mnt/firecuda/left",
+        },
+        {
+            "name": "new",
+            "port": 2229,
+            "firewall_zone": "public",
+            "allowed_sources": ["192.0.2.20"],
+            "mountpoint": "/mnt/firecuda/new",
+        },
+    ]
+    plan = module.system_storage_receiver_cleanup(previous, desired)
+    assert plan["obsolete_firewall_rules"] == [
+        {"zone": "public", "source": "192.0.2.10", "port": 2227},
+        {"zone": "public", "source": "192.0.2.20", "port": 2228},
+    ]
+    assert plan["obsolete_ports"] == [2228]
+    shared = module.system_storage_receiver_cleanup(
+        [previous[0]],
+        [{"name": "other", "port": 2227, "firewall_zone": "public", "allowed_sources": ["192.0.2.10", "192.0.2.11"]}],
+    )
+    assert shared == {"obsolete_firewall_rules": [], "obsolete_ports": []}
+
+
+@pytest.mark.parametrize(
+    ("output", "inactive"),
+    [
+        ("ActiveState=inactive\nSubState=dead\nLoadState=loaded\nJob=\n", True),
+        ("ActiveState=failed\nSubState=failed\nLoadState=not-found\nJob=\n", True),
+        ("ActiveState=active\nSubState=running\nLoadState=loaded\nJob=\n", False),
+        ("ActiveState=inactive\nSubState=dead\nLoadState=loaded\nJob=start\n", False),
+        ("ActiveState=activating\nSubState=start\nLoadState=loaded\nJob=start\n", False),
+    ],
+)
+def test_receiver_unit_state_requires_no_active_or_queued_listener(output, inactive):
+    module = load_system_storage_filter()
+    state = module.system_storage_receiver_unit_state(output)
+    assert state["inactive"] is inactive
+    assert state["job"] in {"", "start"}
+
+
+def test_receiver_unit_state_rejects_missing_systemd_state():
+    module = load_system_storage_filter()
+    with pytest.raises(Exception, match="ActiveState"):
+        module.system_storage_receiver_unit_state("LoadState=not-found\n")
 
 
 def test_storage_nfs_unit_uses_boot_sequencer_or_restores_zfs_mount_fallback():

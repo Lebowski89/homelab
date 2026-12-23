@@ -131,6 +131,24 @@ def test_explicit_zone_override_wins_over_internal_zone():
     assert document["http"]["routers"]["app"]["rule"] == "Host(`app.override.example`)"
 
 
+@pytest.mark.parametrize("zone", [".", "  .  ", ".."])
+def test_dot_only_zone_override_is_rejected(zone):
+    with pytest.raises(service_common.AnsibleFilterError, match="dot-only"):
+        render(
+            {"traefik": {"enable": True, "exposure": "private", "zone": zone, "port": 8080}},
+            name="app",
+            internal_zone="internal.example",
+        )
+
+
+def test_explicit_zone_trailing_dot_uses_the_same_host_as_availability_discovery():
+    _, document = render(
+        {"traefik": {"enable": True, "exposure": "private", "zone": "override.example.", "port": 8080}},
+        name="app",
+    )
+    assert document["http"]["routers"]["app"]["rule"] == "Host(`app.override.example`)"
+
+
 def test_private_route_requires_internal_zone_without_override():
     with pytest.raises(service_common.AnsibleFilterError, match="service_common_traefik_internal_zone"):
         render(

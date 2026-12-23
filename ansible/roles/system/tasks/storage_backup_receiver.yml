@@ -12,6 +12,23 @@
 - name: Storage backup receiver | Apply restricted receiver configuration
   when: not ansible_check_mode
   block:
+    - name: Storage backup receiver | Ensure the receiver ownership marker directory exists
+      when: (system_storage_sftp_receivers_state_path | dirname) != '/etc'
+      ansible.builtin.file:
+        path: "{{ system_storage_sftp_receivers_state_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Storage backup receiver | Record validated receiver ownership before provisioning
+      ansible.builtin.copy:
+        content: "{{ system_storage_sftp_receivers | to_nice_json }}\n"
+        dest: "{{ system_storage_sftp_receivers_state_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+
     - name: Storage backup receiver | Ensure SELinux policy tooling is present
       ansible.builtin.dnf:
         name: [policycoreutils-python-utils, python3-libselinux]
@@ -399,13 +416,6 @@
         loop_var: system_storage_sftp_receiver
         label: "{{ system_storage_sftp_receiver.name }}"
 
-    - name: Storage backup receiver | Record active receiver declarations for safe retirement
-      ansible.builtin.copy:
-        content: "{{ system_storage_sftp_receivers | to_nice_json }}\n"
-        dest: "{{ system_storage_sftp_receivers_state_path }}"
-        owner: root
-        group: root
-        mode: "0600"
   rescue:
     - name: Storage backup receiver | Report incomplete receiver configuration
       ansible.builtin.fail:

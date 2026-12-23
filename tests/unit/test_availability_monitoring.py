@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ansible.errors import AnsibleFilterError
 from jinja2 import Environment, StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
@@ -101,9 +102,19 @@ def test_http_targets_follow_traefik_route_name_and_zone_overrides():
 
     services = load_services()
     services["alloy"]["targets"]["mgt"]["traefik"]["subdomain"] = "   "
-    services["alloy"]["targets"]["mgt"]["traefik"]["zone"] = "  .  "
+    services["alloy"]["targets"]["mgt"]["traefik"]["zone"] = "   "
     targets = by_monitor_id(availability_model(services)["http"])
     assert targets["http.alloy-mgt-private"]["targets"] == ["https://alloy-mgt.internal.example:8443"]
+
+    services = load_services()
+    services["alloy"]["targets"]["mgt"]["traefik"]["zone"] = "  .  "
+    with pytest.raises(AnsibleFilterError, match="dot-only"):
+        availability_model(services)
+
+    services = load_services()
+    services["alloy"]["targets"]["mgt"]["traefik"]["zone"] = "routes.example."
+    targets = by_monitor_id(availability_model(services)["http"])
+    assert targets["http.alloy-mgt-private"]["targets"] == ["https://alloy.routes.example:8443"]
 
 
 def test_catalogue_variants_special_urls_and_categories_are_preserved():

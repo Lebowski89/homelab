@@ -97,10 +97,14 @@
         loop_var: system_storage_sftp_retired_receiver
         label: "{{ system_storage_sftp_retired_receiver.name | default('invalid') }}"
 
-    - name: Storage backup receiver retirement | Compute removed receivers
+    - name: Storage backup receiver retirement | Compute desired and retired receiver declarations
       ansible.builtin.set_fact:
         system_storage_sftp_desired_names: "{{ system_storage_sftp_receivers | map(attribute='name') | list }}"
         system_storage_sftp_desired_ports: "{{ system_storage_sftp_receivers | map(attribute='port') | list }}"
+        system_storage_sftp_desired_mountpoints: "{{ system_storage_sftp_receivers | map(attribute='mountpoint') | list }}"
+        system_storage_sftp_cleanup: >-
+          {{ system_storage_sftp_previous_receivers
+             | system_storage_receiver_cleanup(system_storage_sftp_receivers) }}
         system_storage_sftp_retired_receivers: >-
           {%- set desired = system_storage_sftp_receivers | map(attribute='name') | list -%}
           {%- set retired = [] -%}
@@ -109,15 +113,99 @@
           {%- endfor -%}
           {{ retired }}
 
-    - name: Storage backup receiver retirement | Stop and disable each retired receiver unit
+    - name: Storage backup receiver retirement | Inspect retired receiver unit files before stopping
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ system_storage_sftp_retire.name }}-sftp.service"
+        follow: false
+      loop: "{{ system_storage_sftp_retired_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire
+        index_var: system_storage_sftp_retire_index
+        label: "{{ system_storage_sftp_retire.name }}"
+      register: system_storage_sftp_retired_unit_files
+
+    - name: Storage backup receiver retirement | Inspect retired receiver unit state before stopping
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState
+          - --property=SubState
+          - --property=LoadState
+          - --property=Job
+          - "{{ system_storage_sftp_retire.name }}-sftp.service"
+      loop: "{{ system_storage_sftp_retired_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire
+        index_var: system_storage_sftp_retire_index
+        label: "{{ system_storage_sftp_retire.name }}"
+      register: system_storage_sftp_retired_unit_states_before
+      changed_when: false
+      failed_when: false
+
+    - name: Storage backup receiver retirement | Require readable systemd state for retired receiver units
+      ansible.builtin.assert:
+        that:
+          - system_storage_sftp_retire_state.rc == 0
+        fail_msg: >-
+          Could not inspect the systemd state of
+          {{ system_storage_sftp_retire_state.item.name }}-sftp.service while retiring it.
+      loop: "{{ system_storage_sftp_retired_unit_states_before.results | default([]) }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire_state
+        label: "{{ system_storage_sftp_retire_state.item.name }}"
+
+    - name: Storage backup receiver retirement | Stop and disable loaded retired receiver units
       ansible.builtin.systemd_service:
         name: "{{ system_storage_sftp_retire.name }}-sftp.service"
         state: stopped
         enabled: false
+      when:
+        - system_storage_sftp_retired_unit_files.results[system_storage_sftp_retire_index].stat.exists | default(false)
+        - >-
+          ((system_storage_sftp_retired_unit_states_before.results[system_storage_sftp_retire_index].stdout
+            | system_storage_receiver_unit_state).load_state != 'not-found')
+          or not (system_storage_sftp_retired_unit_states_before.results[system_storage_sftp_retire_index].stdout
+            | system_storage_receiver_unit_state).inactive
       loop: "{{ system_storage_sftp_retired_receivers }}"
       loop_control:
         loop_var: system_storage_sftp_retire
+        index_var: system_storage_sftp_retire_index
         label: "{{ system_storage_sftp_retire.name }}"
+
+    - name: Storage backup receiver retirement | Inspect retired receiver unit state after stopping
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState
+          - --property=SubState
+          - --property=LoadState
+          - --property=Job
+          - "{{ system_storage_sftp_retire.name }}-sftp.service"
+      loop: "{{ system_storage_sftp_retired_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire
+        index_var: system_storage_sftp_retire_index
+        label: "{{ system_storage_sftp_retire.name }}"
+      register: system_storage_sftp_retired_unit_states_after
+      changed_when: false
+      failed_when: false
+
+    - name: Storage backup receiver retirement | Require no active or queued retired receiver listener
+      ansible.builtin.assert:
+        that:
+          - system_storage_sftp_retire_state.rc == 0
+          - (system_storage_sftp_retire_state.stdout | system_storage_receiver_unit_state).inactive
+        fail_msg: >-
+          Retired receiver unit {{ system_storage_sftp_retire_state.item.name }}-sftp.service reports
+          active state {{ (system_storage_sftp_retire_state.stdout | system_storage_receiver_unit_state).active_state | default('unknown') }}
+          and job {{ (system_storage_sftp_retire_state.stdout | system_storage_receiver_unit_state).job | default('unknown') }}.
+          Refusing to remove files or firewall rules while an active or queued listener may remain.
+      loop: "{{ system_storage_sftp_retired_unit_states_after.results | default([]) }}"
+      loop_control:
+        loop_var: system_storage_sftp_retire_state
+        label: "{{ system_storage_sftp_retire_state.item.name }}"
 
     - name: Storage backup receiver retirement | Remove retired receiver unit config and keys
       ansible.builtin.file:
@@ -145,36 +233,35 @@
         target: "{{ (system_storage_sftp_retire.mountpoint ~ '/repo') | regex_escape }}(/.*)?"
         setype: skynet_recovery_repo_t
         state: absent
+      when: system_storage_sftp_retire.mountpoint not in system_storage_sftp_desired_mountpoints
       loop: "{{ system_storage_sftp_retired_receivers }}"
       loop_control:
         loop_var: system_storage_sftp_retire
         label: "{{ system_storage_sftp_retire.name }}"
 
-    - name: Storage backup receiver retirement | Remove retired sshd port labels when unused
+    - name: Storage backup receiver retirement | Remove obsolete sshd port labels when unused
       community.general.seport:
-        ports: "{{ system_storage_sftp_retire.port }}"
+        ports: "{{ system_storage_sftp_obsolete_port }}"
         proto: tcp
         setype: ssh_port_t
         state: absent
-      when: system_storage_sftp_retire.port not in system_storage_sftp_desired_ports
-      loop: "{{ system_storage_sftp_retired_receivers }}"
+      loop: "{{ system_storage_sftp_cleanup.obsolete_ports }}"
       loop_control:
-        loop_var: system_storage_sftp_retire
-        label: "{{ system_storage_sftp_retire.name }}"
+        loop_var: system_storage_sftp_obsolete_port
 
-    - name: Storage backup receiver retirement | Withdraw retired receiver firewalld allowances
+    - name: Storage backup receiver retirement | Withdraw obsolete receiver firewalld allowances
       ansible.posix.firewalld:
-        zone: "{{ system_storage_sftp_retire_firewall.0.firewall_zone }}"
+        zone: "{{ system_storage_sftp_obsolete_firewall.zone }}"
         rich_rule: >-
-          rule family="ipv4" source address="{{ system_storage_sftp_retire_firewall.1 }}/32"
-          port port="{{ system_storage_sftp_retire_firewall.0.port }}" protocol="tcp" accept
+          rule family="ipv4" source address="{{ system_storage_sftp_obsolete_firewall.source }}/32"
+          port port="{{ system_storage_sftp_obsolete_firewall.port }}" protocol="tcp" accept
         state: disabled
         permanent: true
         immediate: true
-      loop: "{{ system_storage_sftp_retired_receivers | subelements('allowed_sources') }}"
+      loop: "{{ system_storage_sftp_cleanup.obsolete_firewall_rules }}"
       loop_control:
-        loop_var: system_storage_sftp_retire_firewall
-        label: "{{ system_storage_sftp_retire_firewall.0.name }} from {{ system_storage_sftp_retire_firewall.1 }}"
+        loop_var: system_storage_sftp_obsolete_firewall
+        label: "{{ system_storage_sftp_obsolete_firewall.zone }} {{ system_storage_sftp_obsolete_firewall.source }} {{ system_storage_sftp_obsolete_firewall.port }}"
 
     - name: Storage backup receiver retirement | Reload systemd after removing retired receiver units
       when: system_storage_sftp_retired_receivers | length > 0

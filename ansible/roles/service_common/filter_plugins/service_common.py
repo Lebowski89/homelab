@@ -654,8 +654,11 @@ def service_common_traefik_context(
     if "internal_api" in traefik or "internal_api_rules" in traefik:
         raise AnsibleFilterError("traefik.internal_api and traefik.internal_api_rules are no longer supported")
 
-    configured_zone = _text(traefik.get("zone"))
-    internal_zone = _text(internal_zone)
+    configured_zone_raw = _text(traefik.get("zone"))
+    if configured_zone_raw and not configured_zone_raw.strip("."):
+        raise AnsibleFilterError("service_common_service.traefik.zone must not be dot-only")
+    configured_zone = configured_zone_raw.rstrip(".")
+    internal_zone = _text(internal_zone).rstrip(".")
     if not configured_zone and not internal_zone:
         raise AnsibleFilterError("service_common_traefik_internal_zone or traefik.zone is required")
     zone = configured_zone or internal_zone

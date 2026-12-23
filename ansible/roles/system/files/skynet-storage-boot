@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -24,8 +25,11 @@ def fail(message):
     return 1
 
 
-def run(argv):
-    result = subprocess.run(argv, capture_output=True, text=True, check=False)
+def run(argv, env=None):
+    command_env = os.environ.copy()
+    if env:
+        command_env.update(env)
+    result = subprocess.run(argv, capture_output=True, text=True, check=False, env=command_env)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
         suffix = f": {detail[0]}" if detail else ""
@@ -99,6 +103,23 @@ def load_config(path):
     return pools, mounts, wait_seconds
 
 
+def device_identity(path):
+    if not isinstance(path, str) or not path.startswith("/dev/"):
+        raise RuntimeError(f"Expected device path under /dev: {path!r}")
+    if not os.path.exists(path):
+        raise RuntimeError(f"Expected ZFS device is missing: {path}")
+    resolved = os.path.realpath(path)
+    if not resolved.startswith("/dev/") or not os.path.exists(resolved):
+        raise RuntimeError(f"ZFS device {path} did not resolve to a device path under /dev")
+    try:
+        device_stat = os.stat(resolved)
+    except OSError as error:
+        raise RuntimeError(f"Could not inspect ZFS device {path}: {error}") from error
+    if not stat.S_ISBLK(device_stat.st_mode):
+        raise RuntimeError(f"ZFS device {path} did not resolve to a block device")
+    return os.major(device_stat.st_rdev), os.minor(device_stat.st_rdev)
+
+
 def wait_for_devices(pools, wait_seconds):
     expected = [device for pool in pools for device in pool["devices"]]
     deadline = time.monotonic() + wait_seconds
@@ -111,9 +132,7 @@ def wait_for_devices(pools, wait_seconds):
             raise RuntimeError(f"Expected ZFS by-id devices are missing: {', '.join(missing)}")
         time.sleep(min(1, remaining))
     for device in expected:
-        resolved = os.path.realpath(device)
-        if not resolved.startswith("/dev/") or not os.path.exists(resolved):
-            raise RuntimeError(f"Expected ZFS device did not resolve to a device path: {device}")
+        device_identity(device)
 
 
 def imported_pools():
@@ -146,7 +165,7 @@ def verify_pool(name, guid):
 
 
 def discover_importable_pools():
-    output = run(["zpool", "import", "-d", "/dev/disk/by-id"])
+    output = run(["zpool", "import", "-d", "/dev/disk/by-id"], env={"ZPOOL_VDEV_NAME_PATH": "1"})
     blocks = []
     current = None
     in_config = False
@@ -180,6 +199,8 @@ def discover_importable_pools():
         if name == current["name"] or _VDEV_NAME.match(name):
             continue
         normalized = name if name.startswith("/dev/") else f"/dev/disk/by-id/{name}"
+        if normalized != os.path.normpath(normalized):
+            raise RuntimeError(f"Discovered ZFS device path is not normalized: {normalized}")
         current["devices"].add(normalized)
     discovered = {}
     for block in blocks:
@@ -209,10 +230,24 @@ def validate_discovered_pool(pool, discovered):
         raise RuntimeError(f"Pool {block['name']} is forbidden from automatic boot import")
     if block["state"] != "ONLINE":
         raise RuntimeError(f"Discovered pool {name} is not ONLINE: {block['state'] or 'unknown'}")
-    actual_devices = set(block["devices"])
-    if actual_devices != expected_devices:
-        missing = sorted(expected_devices - actual_devices)
-        unexpected = sorted(actual_devices - expected_devices)
+    expected_identities = {}
+    for device in sorted(expected_devices):
+        identity = device_identity(device)
+        if identity in expected_identities:
+            raise RuntimeError(
+                f"Approved devices for pool {name} contain multiple aliases for one block device: "
+                f"{expected_identities[identity]} and {device}"
+            )
+        expected_identities[identity] = device
+    actual_identities = {}
+    for device in sorted(block["devices"]):
+        identity = device_identity(device)
+        actual_identities.setdefault(identity, []).append(device)
+    if set(actual_identities) != set(expected_identities):
+        missing = sorted(expected_identities[identity] for identity in set(expected_identities) - set(actual_identities))
+        unexpected = sorted(
+            device for identity in set(actual_identities) - set(expected_identities) for device in actual_identities[identity]
+        )
         raise RuntimeError(
             f"Discovered pool {name} device identities do not match the approved declaration"
             f" (missing: {missing or 'none'}; unexpected: {unexpected or 'none'})"

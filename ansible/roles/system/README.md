@@ -379,6 +379,8 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | ---- | ------ | -------------- |
 | Storage backup receiver ¦ Preview the restricted receiver changes | ansible.builtin.debug | True |
 | Storage backup receiver ¦ Apply restricted receiver configuration | block | True |
+| Storage backup receiver ¦ Ensure the receiver ownership marker directory exists | ansible.builtin.file | True |
+| Storage backup receiver ¦ Record validated receiver ownership before provisioning | ansible.builtin.copy | False |
 | Storage backup receiver ¦ Ensure SELinux policy tooling is present | ansible.builtin.dnf | False |
 | Storage backup receiver ¦ Install exact ZFS mount guard | ansible.builtin.copy | False |
 | Storage backup receiver ¦ Ensure SELinux directory exists | ansible.builtin.file | False |
@@ -413,7 +415,6 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage backup receiver ¦ Read each previously converged receiver fingerprint | ansible.builtin.command | False |
 | Storage backup receiver ¦ Converge each running listener with its installed configuration | ansible.builtin.systemd_service | False |
 | Storage backup receiver ¦ Record converged receiver configuration fingerprints | ansible.builtin.copy | False |
-| Storage backup receiver ¦ Record active receiver declarations for safe retirement | ansible.builtin.copy | False |
 
 #### File: tasks/storage_backup_receiver_retire.yml
 
@@ -427,12 +428,17 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage backup receiver retirement ¦ Read previously recorded receiver declarations | ansible.builtin.slurp | False |
 | Storage backup receiver retirement ¦ Decode the recorded receiver declarations | ansible.builtin.set_fact | False |
 | Storage backup receiver retirement ¦ Validate the recorded receiver declarations before changes | ansible.builtin.assert | False |
-| Storage backup receiver retirement ¦ Compute removed receivers | ansible.builtin.set_fact | False |
-| Storage backup receiver retirement ¦ Stop and disable each retired receiver unit | ansible.builtin.systemd_service | False |
+| Storage backup receiver retirement ¦ Compute desired and retired receiver declarations | ansible.builtin.set_fact | False |
+| Storage backup receiver retirement ¦ Inspect retired receiver unit files before stopping | ansible.builtin.stat | False |
+| Storage backup receiver retirement ¦ Inspect retired receiver unit state before stopping | ansible.builtin.command | False |
+| Storage backup receiver retirement ¦ Require readable systemd state for retired receiver units | ansible.builtin.assert | False |
+| Storage backup receiver retirement ¦ Stop and disable loaded retired receiver units | ansible.builtin.systemd_service | True |
+| Storage backup receiver retirement ¦ Inspect retired receiver unit state after stopping | ansible.builtin.command | False |
+| Storage backup receiver retirement ¦ Require no active or queued retired receiver listener | ansible.builtin.assert | False |
 | Storage backup receiver retirement ¦ Remove retired receiver unit config and keys | ansible.builtin.file | False |
-| Storage backup receiver retirement ¦ Remove retired repository SELinux mappings | community.general.sefcontext | False |
-| Storage backup receiver retirement ¦ Remove retired sshd port labels when unused | community.general.seport | True |
-| Storage backup receiver retirement ¦ Withdraw retired receiver firewalld allowances | ansible.posix.firewalld | False |
+| Storage backup receiver retirement ¦ Remove retired repository SELinux mappings | community.general.sefcontext | True |
+| Storage backup receiver retirement ¦ Remove obsolete sshd port labels when unused | community.general.seport | False |
+| Storage backup receiver retirement ¦ Withdraw obsolete receiver firewalld allowances | ansible.posix.firewalld | False |
 | Storage backup receiver retirement ¦ Reload systemd after removing retired receiver units | ansible.builtin.systemd_service | True |
 | Storage backup receiver retirement ¦ Update the receiver state marker after retirement | ansible.builtin.copy | True |
 | Storage backup receiver retirement ¦ Remove the receiver state marker when none remain | ansible.builtin.file | True |

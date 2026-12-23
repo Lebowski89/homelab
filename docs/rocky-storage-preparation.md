@@ -61,9 +61,12 @@ a writable parent such as the legacy `0777` FireCuda root. Receiver chroot
 layouts are intentionally restricted to `/mnt/<pool>/<receiver>` so `/mnt`
 must be a root-owned, non-group/world-writable ancestor and the immediate
 `/mnt/<pool>` parent is managed `root:root 0755`; do not use deeper layouts
-without revisiting ancestor validation. The receiver role records installed
-declarations for safe retirement and reconciles the running listener against
-installed configuration on retry rather than trusting files on disk alone.
+without revisiting ancestor validation. The receiver role records validated
+declarations before provisioning listeners, credentials or firewall rules for
+safe interrupted-setup and retirement recovery, reconciles obsolete firewall
+tuples while preserving allowances used by another receiver, verifies no active
+or queued listener remains before treating a missing unit as retired, and
+reconciles the running listener against installed configuration on retry.
 Because this receiver unit requires the complete storage-boot unit, a Matrix
 bootstrap failure also blocks FireCuda receiver activation; that fail-closed
 coupling is accepted for this rollout pending any reviewed dependency redesign.

@@ -207,8 +207,9 @@ def test_former_public_application_urls_use_private_inventory_topology():
     ("config", "expected"),
     [
         ({"host": "192.0.2.77", "port": 15432}, "tcp://192.0.2.77:15432"),
-        ({"host_inventory": "rocky", "port": 15432}, "tcp://haproxy.private.example.internal:15432"),
-        ({"enable": False, "port": 15432}, "tcp://haproxy.private.example.internal:15432"),
+        ({"host_inventory": "rocky", "port": 15432}, "tcp://haproxy.private.example.internal:5432"),
+        ({"enable": False, "port": 15432}, "tcp://haproxy.private.example.internal:5432"),
+        ({"host": "", "port": 15432}, "tcp://haproxy.private.example.internal:5432"),
         ({}, "tcp://haproxy.private.example.internal:5432"),
         (None, "tcp://haproxy.private.example.internal:5432"),
     ],
