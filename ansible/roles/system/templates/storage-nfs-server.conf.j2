@@ -1,6 +1,8 @@
 [Unit]
-Requires=zfs-mount.service
-After=zfs-mount.service
+After=network-online.target
+{% if system_storage_boot_enabled | default(false) %}
+After={{ system_storage_boot_unit_name | default('skynet-storage-boot.service') }}
+{% endif %}
 
 [Service]
 ExecStartPre=

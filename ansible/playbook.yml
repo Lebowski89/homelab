@@ -67,6 +67,7 @@
         - system_nic
         - system_logging
         - system_storage
+        - system_storage_boot
         - system_plex_media
 
     - name: Include shared system role

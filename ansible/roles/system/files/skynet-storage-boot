@@ -1,0 +1,223 @@
+#!/usr/bin/python3
+"""Import explicitly configured ZFS pools by GUID and mount reviewed datasets."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CONFIG_DEFAULT = "/etc/skynet-storage-boot.json"
+MAX_WAIT_SECONDS = 60
+
+
+def fail(message):
+    print(f"skynet-storage-boot: {message}", file=sys.stderr)
+    return 1
+
+
+def run(argv):
+    result = subprocess.run(argv, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        suffix = f": {detail[0]}" if detail else ""
+        raise RuntimeError(f"{' '.join(argv)} failed{suffix}")
+    return result.stdout.strip()
+
+
+def load_config(path):
+    config = json.loads(Path(path).read_text())
+    pools = config.get("pools")
+    mounts = config.get("mounts")
+    wait_seconds = config.get("device_wait_seconds", 30)
+    if not isinstance(pools, list) or not pools:
+        raise ValueError("At least one declared pool is required")
+    if not isinstance(mounts, list) or not mounts:
+        raise ValueError("At least one declared dataset mount is required")
+    if isinstance(wait_seconds, bool) or not isinstance(wait_seconds, int) or not 0 <= wait_seconds <= MAX_WAIT_SECONDS:
+        raise ValueError("device_wait_seconds must be an integer from 0 through 60")
+
+    seen_names, seen_guids, seen_devices = set(), set(), set()
+    for index, pool in enumerate(pools):
+        if not isinstance(pool, dict) or set(pool) != {"name", "guid", "devices"}:
+            raise ValueError(f"pools[{index}] must contain exactly name, guid and devices")
+        name, guid, devices = pool["name"], pool["guid"], pool["devices"]
+        if not isinstance(name, str) or not name or "/" in name or any(ch.isspace() for ch in name):
+            raise ValueError(f"pools[{index}].name is invalid")
+        if name in {"skynet", "phase1rocky"}:
+            raise ValueError(f"pools[{index}].name is forbidden from automatic boot import")
+        if not isinstance(guid, str) or not guid.isdecimal() or not 1 <= len(guid) <= 20:
+            raise ValueError(f"pools[{index}].guid must be a decimal ZFS GUID")
+        if not isinstance(devices, list) or not devices:
+            raise ValueError(f"pools[{index}].devices must be a non-empty list")
+        for device in devices:
+            if (
+                not isinstance(device, str)
+                or not device.startswith("/dev/disk/by-id/")
+                or device != os.path.normpath(device)
+                or device.count("/") != 4
+                or device in seen_devices
+            ):
+                raise ValueError(f"pools[{index}].devices requires unique normalized /dev/disk/by-id paths")
+            seen_devices.add(device)
+        if name in seen_names or guid in seen_guids:
+            raise ValueError("Pool names and GUIDs must be unique")
+        seen_names.add(name)
+        seen_guids.add(guid)
+
+    declared_names = {pool["name"] for pool in pools}
+    seen_mounts = set()
+    for index, mount in enumerate(mounts):
+        if not isinstance(mount, dict) or set(mount) != {"dataset", "mountpoint", "read_only"}:
+            raise ValueError(f"mounts[{index}] must contain exactly dataset, mountpoint and read_only")
+        dataset, mountpoint, read_only = mount["dataset"], mount["mountpoint"], mount["read_only"]
+        if not isinstance(dataset, str) or not dataset or not isinstance(mountpoint, str):
+            raise ValueError(f"mounts[{index}] dataset and mountpoint must be strings")
+        if not isinstance(read_only, bool):
+            raise ValueError(f"mounts[{index}].read_only must be a strict boolean")
+        root = dataset.split("/", 1)[0]
+        if root not in declared_names:
+            raise ValueError(f"mounts[{index}].dataset must belong to a declared pool")
+        if (
+            not mountpoint.startswith("/mnt/")
+            or mountpoint != os.path.normpath(mountpoint)
+            or "//" in mountpoint
+            or any(part in {".", ".."} for part in mountpoint.split("/"))
+        ):
+            raise ValueError(f"mounts[{index}].mountpoint must be a normalized path below /mnt")
+        if dataset in seen_mounts:
+            raise ValueError("Dataset mounts must be unique")
+        seen_mounts.add(dataset)
+    return pools, mounts, wait_seconds
+
+
+def wait_for_devices(pools, wait_seconds):
+    expected = [device for pool in pools for device in pool["devices"]]
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        missing = [device for device in expected if not os.path.exists(device)]
+        if not missing:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"Expected ZFS by-id devices are missing: {', '.join(missing)}")
+        time.sleep(min(1, remaining))
+    for device in expected:
+        resolved = os.path.realpath(device)
+        if not resolved.startswith("/dev/") or not os.path.exists(resolved):
+            raise RuntimeError(f"Expected ZFS device did not resolve to a device path: {device}")
+
+
+def imported_pools():
+    output = run(["zpool", "list", "-H", "-o", "name,guid"])
+    result = {}
+    for line in output.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 2:
+            result[fields[0]] = fields[1]
+    return result
+
+
+def verify_pool(name, guid):
+    pool_fields = run(["zpool", "list", "-H", "-o", "name,guid,health,readonly", name]).split("\t")
+    if len(pool_fields) != 4:
+        raise RuntimeError(f"Unexpected zpool list output for {name}")
+    actual_name, actual_guid, health, readonly = pool_fields
+    if actual_name != name or actual_guid != guid:
+        raise RuntimeError(f"Imported pool {name} has unexpected GUID {actual_guid}; expected {guid}")
+    if health != "ONLINE":
+        raise RuntimeError(f"Imported pool {name} is not healthy: {health}")
+    if readonly != "off":
+        raise RuntimeError(f"Imported pool {name} has unexpected readonly={readonly}")
+    cachefile = run(["zpool", "get", "-H", "-o", "value", "cachefile", name])
+    if cachefile != "none":
+        raise RuntimeError(f"Imported pool {name} has unexpected cachefile={cachefile}")
+    status = run(["zpool", "status", "-x", name])
+    if "pool" not in status or "healthy" not in status:
+        raise RuntimeError(f"zpool status did not confirm healthy pool {name}")
+
+
+def ensure_pools(pools):
+    current = imported_pools()
+    for pool in pools:
+        name, guid, devices = pool["name"], pool["guid"], pool["devices"]
+        if name in current:
+            if current[name] != guid:
+                raise RuntimeError(f"Pool {name} is already imported with GUID {current[name]}; expected {guid}")
+            verify_pool(name, guid)
+            continue
+        for imported_name, imported_guid in current.items():
+            if imported_guid == guid:
+                raise RuntimeError(f"Pool GUID {guid} is already imported as {imported_name}; expected {name}")
+        for device in devices:
+            if not os.path.exists(device):
+                raise RuntimeError(f"Expected ZFS by-id device disappeared: {device}")
+        run(["zpool", "import", "-N", "-d", "/dev/disk/by-id", guid])
+        verify_pool(name, guid)
+        current = imported_pools()
+
+
+def mount_options(mountpoint):
+    output = run(["findmnt", "-rn", "-o", "SOURCE,FSTYPE,OPTIONS", "--mountpoint", mountpoint])
+    lines = [line for line in output.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise RuntimeError(f"Expected one exact mount at {mountpoint}; found {len(lines)}")
+    fields = lines[0].split(None, 2)
+    if len(fields) != 3:
+        raise RuntimeError(f"Unexpected mount information at {mountpoint}")
+    return fields[0], fields[1], fields[2].split(",")
+
+
+def verify_mount(dataset, mountpoint, read_only):
+    source, fstype, options = mount_options(mountpoint)
+    if source != dataset or fstype != "zfs":
+        raise RuntimeError(f"{mountpoint} is mounted from {source} ({fstype}); expected ZFS dataset {dataset}")
+    has_ro = "ro" in options
+    if read_only and not has_ro:
+        raise RuntimeError(f"{mountpoint} must be mounted read-only for {dataset}")
+    if not read_only and has_ro:
+        raise RuntimeError(f"{mountpoint} must be mounted read-write for {dataset}")
+
+
+def ensure_mounts(mounts):
+    for mount in mounts:
+        dataset, mountpoint, read_only = mount["dataset"], mount["mountpoint"], mount["read_only"]
+        datasets = run(["zfs", "list", "-H", "-o", "name,mountpoint,readonly,mounted", dataset]).split("\t")
+        if len(datasets) != 4 or datasets[0] != dataset:
+            raise RuntimeError(f"ZFS dataset {dataset} is not available")
+        actual_mountpoint, readonly_property, mounted = datasets[1], datasets[2], datasets[3]
+        if actual_mountpoint != mountpoint:
+            raise RuntimeError(f"Dataset {dataset} has mountpoint {actual_mountpoint}; expected {mountpoint}")
+        expected_readonly = "on" if read_only else "off"
+        if readonly_property != expected_readonly:
+            raise RuntimeError(f"Dataset {dataset} has readonly={readonly_property}; expected {expected_readonly}")
+        if mounted == "yes":
+            verify_mount(dataset, mountpoint, read_only)
+            continue
+        if mounted != "no":
+            raise RuntimeError(f"Dataset {dataset} has unexpected mounted state {mounted}")
+        run(["zfs", "mount", dataset])
+        verify_mount(dataset, mountpoint, read_only)
+
+
+def main():
+    if len(sys.argv) > 2:
+        print("Usage: skynet-storage-boot [CONFIG]", file=sys.stderr)
+        return 2
+    config_path = sys.argv[1] if len(sys.argv) == 2 else CONFIG_DEFAULT
+    try:
+        pools, mounts, wait_seconds = load_config(config_path)
+        if not shutil.which("zpool") or not shutil.which("zfs") or not shutil.which("findmnt"):
+            raise RuntimeError("Required zpool, zfs and findmnt commands are unavailable")
+        wait_for_devices(pools, wait_seconds)
+        ensure_pools(pools)
+        ensure_mounts(mounts)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        return fail(str(error))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

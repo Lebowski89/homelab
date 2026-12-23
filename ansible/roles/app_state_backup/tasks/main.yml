@@ -147,6 +147,18 @@
     group: root
     mode: "0755"
 
+- name: Install reviewed Rocky native configuration export hook
+  when:
+    - app_state_backup_profile == 'rocky-zfs'
+    - app_state_backup_side == 'source'
+    - app_state_backup_zfs_export_command == '/usr/local/sbin/rocky-native-config-export'
+  ansible.builtin.copy:
+    src: rocky-native-config-export
+    dest: /usr/local/sbin/rocky-native-config-export
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Install the scoped Rocky dataset and database export selections
   when:
     - app_state_backup_profile == 'rocky-zfs'

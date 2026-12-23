@@ -18,19 +18,59 @@ the intended guest kernel before reboot or an EL minor release upgrade. The
 scratch ARC limit is 512 MiB. Set `system_storage_zfs_arc_max_mib` for the final
 guest allocation after measuring memory pressure.
 
-The role never selects disks or creates, imports or upgrades pools. Enable
-the vendor cache-based import and mount units only after an explicitly scoped
-pool import. Record pool GUIDs and compare all enabled and active features
-against the target version before giving the guest the controllers. Keep the
-old Proxmox kernel pin and the Samsung 840 EVO recovery disk.
+The role never selects disks, creates pools or changes pool feature flags.
+`system_storage_boot_enabled` installs a separate exact-GUID boot sequencer
+whose declared `system_storage_boot_pools` identify each reviewed pool by its
+decimal GUID and stable `/dev/disk/by-id` devices. It runs
+`zpool import -N -d /dev/disk/by-id <GUID>` only for the declared pools, never
+uses `zpool import -a`, and rejects `skynet` and the `phase1rocky` rehearsal
+pool. The sequencer mounts only the declared `system_storage_boot_mounts`,
+verifies each dataset mountpoint, read-only/read-write mode and ZFS source,
+and fails closed on an absent device, wrong GUID, degraded pool or mismatched
+mount. Containers, rootless user managers and NFS remain ordered after it and
+retain their exact `skynet-require-zfs` guards.
 
-Use persistent device identifiers for import and cache creation. The rehearsal
-reproduced a boot failure when the cached scratch vdev referred to a
-`/dev/sdX` name that was assigned to another disk on the next boot. The
-scratch pool was re-imported by its verified GUID through the VM's stable
-virtual SCSI path, which then appeared in the cache. Use physical disk
-identities such as WWNs for production, and check the populated cache before
-reboot.
+Keep the upstream `zfs-import-cache`, `zfs-import-scan`, `zfs-mount`,
+`zfs-mount@`, `zfs-share` units and the ZFS mount generator masked on the
+accepted Rocky host. The managed boot unit does not replace those units'
+automatic behavior; it is the only reviewed boot import/mount path. Record
+pool GUIDs and compare all enabled and active features against the target
+version before giving the guest the controllers. Keep the old Proxmox kernel
+pin and the Samsung 840 EVO recovery disk. Never reboot or exercise a
+production pool export merely to validate the sequence; use offline tests and
+an isolated synthetic rehearsal, then validate the generated unit and
+effective ordering with `systemd-analyze verify` and `systemctl show`.
+
+Use persistent `/dev/disk/by-id` device identifiers. The earlier rehearsal
+reproduced a boot failure when a cached scratch vdev referred to a `/dev/sdX`
+name assigned to another disk on the next boot. The accepted production pools
+use `cachefile=none`; do not reintroduce a mutable device-name cache. Use
+physical disk identities such as WWNs for production and verify them before
+every reboot acceptance window.
+
+The approved `firecuda/fedora-media-protected` child dataset is a separate
+`64 GiB`-quota protected-mirror store mounted read-write at
+`/mnt/firecuda/fedora-media-protected` and included in
+`system_storage_boot_mounts`. The managed restricted backup SFTP receiver
+(`system_storage_sftp_receivers`) accepts only its dedicated account and
+source addresses, pins its own host key, validates the exact dataset mount
+with `/usr/local/bin/skynet-require-zfs` before starting, and is ordered
+after the storage boot unit. Keep every parent component of a chroot path
+root-owned and closed to group/other writes: OpenSSH rejects a chroot below
+a writable parent such as the legacy `0777` FireCuda root. Persist the
+`var_t` and `skynet_recovery_repo_t` SELinux contexts and the scoped CIL
+allowance through the role rather than manual `chcon`. A missing dataset
+leaves the receiver unit failed and `/repo` unwritable. The legacy Unraid
+repository and `skynet`/`skynetz1` remain untouched and are never auto-imported
+or mounted.
+
+The nfsd settings `host`, `tcp`, `udp`, `vers3` and `vers4` belong in
+`/etc/nfs.conf.d/90-skynet-plex.conf`, not in a systemd
+`nfs-server.service.d` drop-in. The system role writes the supported NFS
+configuration, removes the misplaced drop-in and reloads only systemd so
+the `Unknown section 'nfsd'` warning disappears. It does not restart the
+active NFS server; the nfsd transport/version settings become effective on
+the next accepted NFS service restart or reboot.
 
 `system_storage_nfs_exports` declares exact dataset, mountpoint, export path
 and client IPv4 addresses. Exports are synchronous, read-only and root-squashed.

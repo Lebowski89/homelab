@@ -16,6 +16,7 @@
         - system_nic
         - system_logging
         - system_storage
+        - system_storage_boot
   tags: *system_feature_tags
 
 - name: System | Install baseline packages
@@ -33,6 +34,30 @@
     apply:
       tags: [system, system_storage]
   tags: [system, system_storage]
+
+- name: System | Configure exact-GUID ZFS boot import and mount sequencing
+  when: system_storage_boot_enabled
+  ansible.builtin.include_tasks:
+    file: storage_boot.yml
+    apply:
+      tags: [system, system_storage_boot]
+  tags: [system, system_storage_boot]
+
+- name: System | Correct the nfsd configuration location when declared
+  when: system_storage_nfsd_settings | length > 0
+  ansible.builtin.include_tasks:
+    file: storage_nfs_conf.yml
+    apply:
+      tags: [system, system_storage]
+  tags: [system, system_storage]
+
+- name: System | Configure restricted ZFS backup SFTP receivers
+  when: system_storage_sftp_receivers | length > 0
+  ansible.builtin.include_tasks:
+    file: storage_backup_receiver.yml
+    apply:
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
 
 - name: System | Configure kernel settings
   when: system_sysctl_enabled

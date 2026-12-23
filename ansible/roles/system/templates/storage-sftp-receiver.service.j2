@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Restricted {{ system_storage_sftp_receiver.name }} backup SFTP receiver
+After=network.target skynet-storage-boot.service
+Requires=skynet-storage-boot.service
+
+[Service]
+Type=simple
+RuntimeDirectory=sshd
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/usr/local/bin/skynet-require-zfs {{ system_storage_sftp_receiver.dataset }} {{ system_storage_sftp_receiver.mountpoint }} {{ system_storage_sftp_receiver.mountpoint }}
+ExecStartPre=/usr/sbin/sshd -t -f /etc/ssh/{{ system_storage_sftp_receiver.name }}.conf
+ExecStart=/usr/sbin/sshd -D -e -f /etc/ssh/{{ system_storage_sftp_receiver.name }}.conf
+Restart=on-failure
+RestartSec=15s
+IPAddressDeny=any
+IPAddressAllow={% for address in ([system_storage_sftp_receiver.listen_address] + system_storage_sftp_receiver.allowed_sources) | unique %}{{ address }}/32{% if not loop.last %} {% endif %}{% endfor %}
+
+[Install]
+WantedBy=multi-user.target

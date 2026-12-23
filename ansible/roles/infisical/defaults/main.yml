@@ -32,7 +32,7 @@ infisical_stack: infisical
 infisical_compose_file: infisical-compose.yml
 infisical_compose_path: "{{ infisical_base_path }}/{{ infisical_compose_file }}"
 
-infisical_image: docker.io/infisical/infisical:v0.167.29
+infisical_image: docker.io/infisical/infisical:v0.160.11@sha256:0282cbd5b5e91c45245ec2897845ac181de8308d862f4c1e3166e2605f3784c6
 infisical_timezone: "{{ timezone | default('Australia/Melbourne') }}"
 infisical_puid: "{{ container_host_puid | default('1000') }}"
 infisical_pgid: "{{ container_host_pgid | default('1000') }}"
@@ -63,7 +63,7 @@ infisical_restart_policy: unless-stopped
 ################################
 
 infisical_redis_name: infisical-redis
-infisical_redis_image: docker.io/valkey/valkey:9.2-alpine
+infisical_redis_image: docker.io/valkey/valkey@sha256:a35428eba9043cc0b79dbe54100f0c92784f2de00ad09b01182bfb1c5c83d1bd
 infisical_redis_puid: "{{ container_host_puid | default('1000') }}"
 infisical_redis_pgid: "{{ container_host_pgid | default('1000') }}"
 infisical_redis_path: "{{ infisical_base_path }}/redis"

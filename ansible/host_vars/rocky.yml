@@ -11,3 +11,106 @@ docker_swarm_join_availability: drain
 
 # Netavark owns scoped rules in the same nf_tables compatibility path as Docker.
 podman_docker_iptables_compatibility: true
+
+# Exact-GUID boot storage sequencing while upstream ZFS import/mount units stay
+# masked. skynet and the phase-1 rehearsal pool are intentionally excluded.
+system_storage_boot_enabled: true
+system_storage_boot_pools:
+  - name: firecuda
+    guid: "14463941933007251993"
+    devices:
+      - /dev/disk/by-id/nvme-eui.6479a792bf01d0ec-part1
+  - name: matrix
+    guid: "7448601789742091833"
+    devices:
+      - /dev/disk/by-id/wwn-0x5000cca2b0d94c51-part1
+      - /dev/disk/by-id/wwn-0x5000c500dc6fe056-part1
+      - /dev/disk/by-id/wwn-0x5000c500dcacd8d9-part1
+      - /dev/disk/by-id/wwn-0x5000c500c72e15d3-part1
+      - /dev/disk/by-id/wwn-0x5000c500b36c3d05-part1
+system_storage_boot_mounts:
+  - dataset: firecuda
+    mountpoint: /mnt/firecuda
+    read_only: false
+  - dataset: firecuda/data
+    mountpoint: /mnt/firecuda/data
+    read_only: true
+  - dataset: firecuda/opencloud
+    mountpoint: /mnt/firecuda/opencloud
+    read_only: true
+  - dataset: firecuda/fedora-media-protected
+    mountpoint: /mnt/firecuda/fedora-media-protected
+    read_only: false
+  - dataset: matrix/data
+    mountpoint: /mnt/matrix/data
+    read_only: false
+  - dataset: matrix/opencloud
+    mountpoint: /mnt/matrix/opencloud
+    read_only: false
+system_storage_boot_before_units:
+  - qbittorrent.service
+  - blackbox-exporter.service
+  - alloy-mgt.service
+  - nfs-server.service
+  - fedora-protected-sftp.service
+  - user@1001.service
+  - user@1004.service
+  - user@1005.service
+  - user@1006.service
+  - user@1007.service
+  - user@1009.service
+  - user@1010.service
+  - user@1012.service
+  - user@1013.service
+  - user@1014.service
+  - user@1015.service
+  - user@1018.service
+  - user@1021.service
+  - user@1022.service
+  - user@1023.service
+  - user@1024.service
+  - user@1025.service
+  - user@1026.service
+  - user@24111.service
+  - user@24112.service
+  - user@24113.service
+  - user@24114.service
+  - user@24115.service
+  - user@24116.service
+  - user@24117.service
+  - user@24118.service
+  - user@24119.service
+  - user@24120.service
+  - user@24121.service
+  - user@24122.service
+  - user@24123.service
+  - user@24131.service
+  - user@24132.service
+  - user@24134.service
+  - user@24135.service
+  - user@24136.service
+
+# Isolated receiver for Blacktop's Fedora-media protected mirror. It owns only
+# its approved FireCuda dataset and accepts only the dedicated Blacktop key.
+system_storage_sftp_receivers:
+  - name: fedora-protected
+    listen_address: 192.168.80.46
+    port: 2227
+    user: restic-fedora-protected
+    group: restic-fedora-protected
+    dataset: firecuda/fedora-media-protected
+    mountpoint: /mnt/firecuda/fedora-media-protected
+    allowed_sources:
+      - 192.168.80.23
+    firewall_zone: public
+    authorized_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTgo9f3IfDT033GarmvgOzDQ2JIbRwzfICYG29zwUa4 fedora-protected-rocky-20261223
+
+# Move the existing nfsd settings out of the systemd drop-in directory where
+# systemd warns on the [nfsd] section. The effective nfsd configuration is
+# applied on the next accepted NFS server restart or reboot.
+system_storage_nfsd_settings:
+  host: 192.168.80.46
+  tcp: "y"
+  udp: "n"
+  vers3: "n"
+  vers4: "y"

@@ -158,6 +158,25 @@ without touching either repository. systemd's stop-post hook covers service
 startup failures. Once the inhibited job has started, its result is final
 for that invocation.
 
+For the isolated `rocky-apps` stream, keep the Fedora-media wake and capture
+schedule unchanged. Schedule Rocky's source publication around 05:40
+Australia/Melbourne (an explicit timezone in `OnCalendar` because Rocky's
+clock remains UTC), so its 10-minute jitter completes before the 06:15
+Blacktop wake. Schedule the Fedora destination's Rocky protected replication
+around 06:50 Australia/Melbourne, after the 06:30 Fedora-media capture
+window. The `rocky-apps` source and destination locks live in separate
+`/var/lib/app-state-backup/rocky-apps` state directories, and its isolated
+units use their own runtime and cache directories; a slow Fedora-media
+capture cannot block the Rocky copy, and the separate protected repositories
+do not share Restic locks. Keep Rocky's maintenance and sampled restore on
+their later staggered Sunday/monthly windows so they do not compete with
+either daily backup window. On Blacktop, verify the actual `NextElapseUSecRealtime`,
+the 10-minute jitter, the 06:15 `WakeSystem=true` timer, the Cinnamon/lid/suspend
+policy and the `systemd-inhibit` ownership during the first unattended cycle.
+After a successful replacement receiver endpoint is verified, remove only the
+obsolete protected-receiver silence; retain capacity and accepted-warning
+silences until their own review.
+
 Each destination job holds a logind inhibitor during work and for another
 65 seconds so the 30-second scrape can collect its result. The existing
 maintenance and restore timers can wake the workstation separately if it
@@ -346,10 +365,11 @@ directory. A missing or conflicting mount, unexpected snapshot owner or
 unclean workspace fails the operation and preserves the previous verified
 recovery point. [OpenZFS snapshot command](https://openzfs.github.io/openzfs-docs/man/master/8/zfs-snapshot.8.html)
 
-For databases requiring an application-native export, configure
-`app_state_backup_zfs_export_command` to an audited, root-owned executable
-under `/usr/local/sbin`. It receives a private empty export directory.
-Declare the required relative artifact names in
+For databases requiring an application-native export, or for reviewed
+host-native configuration that lives outside the selected ZFS datasets,
+configure `app_state_backup_zfs_export_command` to an audited, root-owned
+executable under `/usr/local/sbin`. It receives a private empty export
+directory. Declare the required relative artifact names in
 `app_state_backup_zfs_required_exports`. The adapter verifies the files and
 records their SHA-256 hashes in the receipt. The export hook must enforce
 its own application consistency and health checks. The independently
@@ -357,7 +377,12 @@ timed exports and per-dataset snapshots have separate consistency points.
 Where an application needs an atomic recovery set, validate a coordinated
 capture or take a quiesced final backup before storage ownership changes.
 PostgreSQL on the independent HA cluster continues using its logical
-backup role.
+backup role. The role can install the reviewed
+`/usr/local/sbin/rocky-native-config-export` hook when it is declared as the
+source export command; that hook captures reviewed Rocky native configuration
+and rootless generated configuration trees without the reproducible container
+image stores. Keep timers disabled until initial capture, protected
+replication, isolated restore validation and monitoring acceptance pass.
 
 On the destination list `receipt.json`, selected `zfs/<label>/<directory>`
 paths and every required `exports/<artifact>` in
@@ -407,22 +432,42 @@ approved destination. Keep Fedora's existing RTC timers, credentials,
 snapshot history and monitoring intact. Record copied snapshot identity,
 restore proof and alert visibility before unattended operation.
 
-### Preserve Fedora's existing protected repository at handoff
+### Independent Fedora protected mirror on Rocky FireCuda
 
-Record the current protected repository ID, newest verified snapshot ID,
-restricted SSH account and original host-key pin from Blacktop. Review
-only the exact directory serving that repository. During the combined
-outage, pause the destination-side protected copy while switching its
-receiver. Import the skynet pool intact. Rebind the same repository
-directory into the Rocky role-owned root-owned SFTP chroot with the
-existing repository data permissions. Preserve all other skynetz1 paths,
-dataset properties, ACLs and archives. A missing dataset must leave the
-receiver path unwritable.
+The old Unraid protected receiver is historical and must not be reused or
+accessed. Serve the Fedora-media protected copy from a new independent
+repository on Rocky's approved `firecuda/fedora-media-protected` child
+dataset instead. Keep its `64 GiB` budget, separate from the active service
+bind roots, and include it in `firecuda` boot ordering as a read-write
+mount. The existing `rocky-apps` capture selection must never include this
+dataset.
 
-Verify the Rocky receiver's SSH host key independently and change only
-the protected endpoint alias and verified key pin in Blacktop's Fedora
-backup bundle. Confirm the same repository ID and a known verified
-snapshot using read-only Restic checks before re-enabling mirror writes.
-Keep the existing maintenance, retention, wake and freshness settings.
-If acceptance fails, keep writes blocked and return the endpoint to the
-prior owner through the coordinated storage rollback.
+Use a dedicated system account and primary group (the receiver's
+`restic-...` namespace), a dedicated Ed25519 client key and verifier key,
+a separately generated receiver host key, a separate Restic password and a
+new empty repository ID. The Rocky `system` role renders the restricted
+sshd configuration and unit: public-key-only authentication, no root login,
+no TTY, forwarding or user RC, `ChrootDirectory` at the approved dataset
+mountpoint, `ForceCommand internal-sftp -d /repo`, the exact
+`skynet-require-zfs` mount guard in `ExecStartPre`, `Requires`/`After` the
+managed storage boot unit, systemd address allowlisting and firewalld
+allowance limited to Blacktop's exact source address only. The chroot
+parent, chroot root and writable `/repo` are root-owned or account-owned
+as required; persistent SELinux fcontext labels and the scoped
+`skynet_recovery_repo_t` module allow only the sshd session domain to
+operate in the repository. Do not store the client private key or
+repository password in tracked configuration.
+
+Protect the source identity boundary: the Fedora source stream's SFTP
+identity, key and password remain scoped to the primary endpoint and cannot
+authenticate to or modify the new protected repository. Seed the new empty
+repository from Blacktop's existing primary with a separate copy run, then
+verify repository ID, complete snapshot set (times, runs, tags and tree
+identities), `restic check`, and a full isolated restore with the existing
+Fedora media validator before switching Blacktop's protected endpoint.
+Preserve the old endpoint bundle privately and leave the old Unraid
+repository and all history untouched. Change only Blacktop's protected
+alias/key pin/password files after acceptance, then run the normal mirror
+through the switched endpoint and confirm a successful cycle. Remove the
+obsolete protected-receiver alert silence only after successful unattended
+cycles.

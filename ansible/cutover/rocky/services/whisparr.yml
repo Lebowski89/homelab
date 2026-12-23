@@ -9,7 +9,7 @@ whisparr:
   runtime: podman
   tags: [arrs, pgsql, whisparr]
   name: whisparr
-  image: ghcr.io/hotio/whisparr:v3-3.6.5-release.1886@sha256:7b46488edc2e615c73fd9ed4cbecb19e1ae24c5a3947aea789dc867ef299ecb6
+  image: ghcr.io/hotio/whisparr:v3-3.6.5-release.1886@sha256:c21ee73285865bb89ccea37aa01bc403744bb2697898689aed03f24e85ff58cf
   ################################
   # ENVIRONMENT/SECRETS
   ################################

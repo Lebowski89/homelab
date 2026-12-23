@@ -9,7 +9,7 @@ bazarr:
   runtime: podman
   tags: [arrs, pgsql, bazarr]
   name: bazarr
-  image: ghcr.io/hotio/bazarr:release-v1.6.3@sha256:2aed9d6664cd0bd9da845b919346623cc1592883b937317a4922284e826ed331
+  image: ghcr.io/hotio/bazarr:release-v1.6.2@sha256:86b76c5c66a839ca6f6dd15ddb16b43f074dc71d41907b720e176bdede4b6562
   ################################
   # ENVIRONMENT/SECRETS
   ################################

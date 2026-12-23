@@ -90,6 +90,16 @@ def test_generated_http_targets_cover_catalogue_and_direct_sources():
         assert f"http.{excluded}-private" not in targets
 
 
+def test_http_targets_follow_traefik_route_name_and_zone_overrides():
+    targets = by_monitor_id(availability_model()["http"])
+    assert targets["http.alloy-mgt-private"]["targets"] == ["https://alloy.internal.example:8443"]
+
+    services = load_services()
+    services["alloy"]["targets"]["mgt"]["traefik"]["zone"] = "routes.example"
+    targets = by_monitor_id(availability_model(services)["http"])
+    assert targets["http.alloy-mgt-private"]["targets"] == ["https://alloy.routes.example:8443"]
+
+
 def test_catalogue_variants_special_urls_and_categories_are_preserved():
     targets = by_monitor_id(availability_model()["http"])
     for variant in (
