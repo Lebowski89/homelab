@@ -1,0 +1,4 @@
+(type skynet_recovery_repo_t)
+(typeattributeset file_type (skynet_recovery_repo_t))
+(allow sshd_session_t skynet_recovery_repo_t (dir (add_name create getattr open read remove_name rename reparent rmdir search setattr write)))
+(allow sshd_session_t skynet_recovery_repo_t (file (append create getattr ioctl lock open read rename setattr unlink write)))

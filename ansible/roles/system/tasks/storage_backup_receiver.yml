@@ -1,0 +1,425 @@
+---
+
+- name: Storage backup receiver | Preview the restricted receiver changes
+  when: ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      Would configure {{ system_storage_sftp_receivers | map(attribute='name') | list }} with
+      chroot {{ system_storage_sftp_receivers | map(attribute='mountpoint') | list }},
+      dedicated accounts, exact ZFS mount guards, restricted source addresses and
+      firewalld allowances. No accounts, policy, units or services are changed in check mode.
+
+- name: Storage backup receiver | Apply restricted receiver configuration
+  when: not ansible_check_mode
+  block:
+    - name: Storage backup receiver | Ensure the receiver ownership marker directory exists
+      when: (system_storage_sftp_receivers_state_path | dirname) != '/etc'
+      ansible.builtin.file:
+        path: "{{ system_storage_sftp_receivers_state_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Storage backup receiver | Record validated receiver ownership before provisioning
+      ansible.builtin.copy:
+        content: "{{ system_storage_sftp_receivers | to_nice_json }}\n"
+        dest: "{{ system_storage_sftp_receivers_state_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Storage backup receiver | Ensure SELinux policy tooling is present
+      ansible.builtin.dnf:
+        name: [policycoreutils-python-utils, python3-libselinux]
+        state: present
+        use_backend: "{{ 'dnf5' if ansible_facts.pkg_mgr == 'dnf5' else 'dnf4' }}"
+        disable_gpg_check: false
+        allowerasing: false
+
+    - name: Storage backup receiver | Install exact ZFS mount guard
+      ansible.builtin.copy:
+        src: skynet-require-zfs
+        dest: /usr/local/bin/skynet-require-zfs
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Storage backup receiver | Ensure SELinux directory exists
+      ansible.builtin.file:
+        path: /etc/selinux
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Storage backup receiver | Install scoped receiver SELinux policy source
+      ansible.builtin.copy:
+        src: skynet_recovery_sftp.cil
+        dest: /etc/selinux/skynet_recovery_sftp.cil
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Storage backup receiver | Inspect loaded SELinux policy modules
+      ansible.builtin.command:
+        argv: [semodule, -l]
+      register: system_storage_sftp_selinux_modules
+      changed_when: false
+
+    - name: Storage backup receiver | Load the scoped receiver SELinux type
+      when: >-
+        system_storage_sftp_selinux_modules.stdout_lines
+        | select('match', '^skynet_recovery_sftp( |$)') | list | length == 0
+      ansible.builtin.command:
+        argv: [semodule, -i, /etc/selinux/skynet_recovery_sftp.cil]
+      changed_when: true
+
+    - name: Storage backup receiver | Label each listening port for sshd
+      community.general.seport:
+        ports: "{{ system_storage_sftp_receiver.port }}"
+        proto: tcp
+        setype: ssh_port_t
+        state: present
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Verify the exact dataset is mounted
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/skynet-require-zfs
+          - "{{ system_storage_sftp_receiver.dataset }}"
+          - "{{ system_storage_sftp_receiver.mountpoint }}"
+          - "{{ system_storage_sftp_receiver.mountpoint }}"
+      changed_when: false
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.dataset }}"
+
+    - name: Storage backup receiver | Ensure each dedicated primary group exists
+      ansible.builtin.group:
+        name: "{{ system_storage_sftp_receiver.group }}"
+        state: present
+        system: true
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.group }}"
+
+    - name: Storage backup receiver | Ensure each dedicated SFTP account is locked and nologin
+      ansible.builtin.user:
+        name: "{{ system_storage_sftp_receiver.user }}"
+        group: "{{ system_storage_sftp_receiver.group }}"
+        groups: []
+        append: false
+        system: true
+        shell: /usr/sbin/nologin
+        home: /repo
+        create_home: false
+        password_lock: true
+        comment: "Restricted {{ system_storage_sftp_receiver.name }} backup SFTP receiver"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.user }}"
+
+    - name: Storage backup receiver | Keep each approved chroot ancestor root-owned and closed to group/world writes
+      ansible.builtin.file:
+        path: "{{ system_storage_sftp_receiver.mountpoint | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.mountpoint | dirname }}"
+
+    - name: Storage backup receiver | Keep each chroot root root-owned and closed to group/world writes
+      ansible.builtin.file:
+        path: "{{ system_storage_sftp_receiver.mountpoint }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.mountpoint }}"
+
+    - name: Storage backup receiver | Create only the dedicated writable repository directory
+      ansible.builtin.file:
+        path: "{{ system_storage_sftp_receiver.mountpoint }}/repo"
+        state: directory
+        owner: "{{ system_storage_sftp_receiver.user }}"
+        group: "{{ system_storage_sftp_receiver.group }}"
+        mode: "0700"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.mountpoint }}/repo"
+
+    - name: Storage backup receiver | Declare SELinux context for each chroot parent
+      community.general.sefcontext:
+        target: "{{ (system_storage_sftp_receiver.mountpoint | dirname) | regex_escape }}"
+        setype: var_t
+        state: present
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.mountpoint | dirname }}"
+
+    - name: Storage backup receiver | Declare SELinux context for each chroot root
+      community.general.sefcontext:
+        target: "{{ system_storage_sftp_receiver.mountpoint | regex_escape }}"
+        setype: var_t
+        state: present
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.mountpoint }}"
+
+    - name: Storage backup receiver | Declare SELinux context for each repository tree
+      community.general.sefcontext:
+        target: "{{ (system_storage_sftp_receiver.mountpoint ~ '/repo') | regex_escape }}(/.*)?"
+        setype: skynet_recovery_repo_t
+        state: present
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.mountpoint }}/repo"
+
+    - name: Storage backup receiver | Restore only the chroot parent label
+      community.general.serestorecon:
+        path: "{{ system_storage_sftp_receiver.mountpoint | dirname }}"
+        recurse: false
+        cross_filesystems: false
+        context: full
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.mountpoint | dirname }}"
+
+    - name: Storage backup receiver | Restore labels inside each isolated chroot
+      community.general.serestorecon:
+        path: "{{ system_storage_sftp_receiver.mountpoint }}"
+        recurse: true
+        cross_filesystems: false
+        context: full
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.mountpoint }}"
+
+    - name: Storage backup receiver | Ensure dedicated receiver configuration directories exist
+      ansible.builtin.file:
+        path: "/etc/skynet-{{ system_storage_sftp_receiver.name }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Generate an independent host key when absent
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ed25519
+          - -N
+          - ""
+          - -C
+          - "{{ system_storage_sftp_receiver.name }}-sftp"
+          - -f
+          - "/etc/skynet-{{ system_storage_sftp_receiver.name }}/host_ed25519"
+        creates: "/etc/skynet-{{ system_storage_sftp_receiver.name }}/host_ed25519"
+      no_log: true
+      diff: false
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Restrict host private key permissions
+      ansible.builtin.file:
+        path: "/etc/skynet-{{ system_storage_sftp_receiver.name }}/host_ed25519"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Keep host public key readable without exposing private material
+      ansible.builtin.file:
+        path: "/etc/skynet-{{ system_storage_sftp_receiver.name }}/host_ed25519.pub"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Install only the approved client public key
+      ansible.builtin.copy:
+        content: "{{ system_storage_sftp_receiver.authorized_key }}\n"
+        dest: "/etc/skynet-{{ system_storage_sftp_receiver.name }}/authorized_keys"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Install restricted sshd configuration
+      ansible.builtin.template:
+        src: storage-sftp-receiver.conf.j2
+        dest: "/etc/ssh/{{ system_storage_sftp_receiver.name }}.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Install isolated receiver units
+      ansible.builtin.template:
+        src: storage-sftp-receiver.service.j2
+        dest: "/etc/systemd/system/{{ system_storage_sftp_receiver.name }}-sftp.service"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+      notify: System | Reload systemd after storage SFTP receiver unit change
+
+    - name: Storage backup receiver | Validate effective sshd configuration before starting
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -t, -f, "/etc/ssh/{{ system_storage_sftp_receiver.name }}.conf"]
+      changed_when: false
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Permit only approved source addresses through firewalld
+      ansible.posix.firewalld:
+        zone: "{{ system_storage_sftp_firewall.0.firewall_zone }}"
+        rich_rule: >-
+          rule family="ipv4" source address="{{ system_storage_sftp_firewall.1 }}/32"
+          port port="{{ system_storage_sftp_firewall.0.port }}" protocol="tcp" accept
+        state: enabled
+        permanent: true
+        immediate: true
+      loop: "{{ system_storage_sftp_receivers | subelements('allowed_sources') }}"
+      loop_control:
+        loop_var: system_storage_sftp_firewall
+        label: "{{ system_storage_sftp_firewall.0.name }} from {{ system_storage_sftp_firewall.1 }}"
+
+    - name: Storage backup receiver | Apply queued systemd changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Storage backup receiver | Build the installed receiver convergence manifest
+      ansible.builtin.set_fact:
+        system_storage_sftp_convergence_files: >-
+          {%- set files = [] -%}
+          {%- for receiver in system_storage_sftp_receivers -%}
+          {%- set _ = files.extend([
+                {'name': receiver.name, 'path': '/etc/ssh/' ~ receiver.name ~ '.conf'},
+                {'name': receiver.name, 'path': '/etc/systemd/system/' ~ receiver.name ~ '-sftp.service'},
+                {'name': receiver.name, 'path': '/etc/skynet-' ~ receiver.name ~ '/authorized_keys'},
+                {'name': receiver.name, 'path': '/etc/skynet-' ~ receiver.name ~ '/host_ed25519.pub'}
+              ]) -%}
+          {%- endfor -%}
+          {{ files }}
+
+    - name: Storage backup receiver | Inspect installed receiver files for convergence
+      ansible.builtin.stat:
+        path: "{{ system_storage_sftp_convergence_file.path }}"
+        get_checksum: true
+        get_mime: false
+        get_attributes: false
+      loop: "{{ system_storage_sftp_convergence_files }}"
+      loop_control:
+        loop_var: system_storage_sftp_convergence_file
+        label: "{{ system_storage_sftp_convergence_file.path }}"
+      register: system_storage_sftp_convergence_stats
+
+    - name: Storage backup receiver | Calculate desired receiver configuration fingerprints
+      ansible.builtin.set_fact:
+        system_storage_sftp_desired_hashes: >-
+          {%- set hashes = {} -%}
+          {%- for receiver in system_storage_sftp_receivers -%}
+          {%- set checksums = system_storage_sftp_convergence_stats.results
+                | selectattr('item.name', 'equalto', receiver.name)
+                | map(attribute='stat.checksum') | list -%}
+          {%- set _ = hashes.update({receiver.name: checksums | join(':')}) -%}
+          {%- endfor -%}
+          {{ hashes }}
+
+    - name: Storage backup receiver | Read each previously converged receiver fingerprint
+      ansible.builtin.command:
+        argv: [cat, "/etc/skynet-{{ system_storage_sftp_receiver.name }}/deployed.sha256"]
+      register: system_storage_sftp_deployed
+      changed_when: false
+      failed_when: false
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Converge each running listener with its installed configuration
+      ansible.builtin.systemd_service:
+        name: "{{ system_storage_sftp_receiver.name }}-sftp.service"
+        enabled: true
+        state: >-
+          {{
+            'restarted'
+            if (
+              system_storage_sftp_deployed.results[system_storage_sftp_receiver_index].rc != 0
+              or (
+                system_storage_sftp_deployed.results[system_storage_sftp_receiver_index].stdout | default('') | trim
+              ) != system_storage_sftp_desired_hashes[system_storage_sftp_receiver.name]
+            )
+            else 'started'
+          }}
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        index_var: system_storage_sftp_receiver_index
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+    - name: Storage backup receiver | Record converged receiver configuration fingerprints
+      ansible.builtin.copy:
+        content: "{{ system_storage_sftp_desired_hashes[system_storage_sftp_receiver.name] }}\n"
+        dest: "/etc/skynet-{{ system_storage_sftp_receiver.name }}/deployed.sha256"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: "{{ system_storage_sftp_receivers }}"
+      loop_control:
+        loop_var: system_storage_sftp_receiver
+        label: "{{ system_storage_sftp_receiver.name }}"
+
+  rescue:
+    - name: Storage backup receiver | Report incomplete receiver configuration
+      ansible.builtin.fail:
+        msg: >-
+          The restricted backup SFTP receiver configuration failed. Inspect the preceding task
+          error and the installed receiver files before retrying. Do not delete the protected
+          repository or open the receiver to additional source addresses while repairing it.

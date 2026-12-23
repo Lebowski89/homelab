@@ -228,6 +228,37 @@ def test_noncritical_images_and_unrelated_registries_remain_in_batch(image_check
             assert dep["updates"][update_type]["groupSlug"] == "weekly-docker-minor-patch", (key, update_type)
 
 
+def image_reference_name(reference):
+    without_digest = reference.split("@", 1)[0]
+    name, separator, tag = without_digest.rpartition(":")
+    return name if separator and "/" not in tag else without_digest
+
+
+def image_reference_parts(reference):
+    without_digest, separator, digest = reference.partition("@")
+    name, tag_separator, tag = without_digest.rpartition(":")
+    if not tag_separator or "/" in tag:
+        return without_digest, None, digest if separator else None
+    return name, tag, digest if separator else None
+
+
+def test_image_reference_name_handles_tag_only_tag_digest_and_digest_only_forms():
+    assert image_reference_name("docker.io/example/app:1.2.3") == "docker.io/example/app"
+    assert image_reference_name("docker.io/example/app:1.2.3@sha256:" + "a" * 64) == "docker.io/example/app"
+    assert image_reference_name("docker.io/example/app@sha256:" + "b" * 64) == "docker.io/example/app"
+    assert image_reference_parts("docker.io/example/app:1.2.3") == ("docker.io/example/app", "1.2.3", None)
+    assert image_reference_parts("docker.io/example/app:1.2.3@sha256:" + "a" * 64) == (
+        "docker.io/example/app",
+        "1.2.3",
+        "sha256:" + "a" * 64,
+    )
+    assert image_reference_parts("docker.io/example/app@sha256:" + "b" * 64) == (
+        "docker.io/example/app",
+        None,
+        "sha256:" + "b" * 64,
+    )
+
+
 def test_real_effective_targets_and_bootstrap_images_are_extracted_and_classified(image_checks):
     results, effective_images, bootstrap_images = image_checks
     critical = set(CRITICAL_HUB_IMAGES + CRITICAL_OTHER_IMAGES)
@@ -243,7 +274,12 @@ def test_real_effective_targets_and_bootstrap_images_are_extracted_and_classifie
         assert any(item["depName"] == name and item["currentValue"] == tag for item in results[f"file/{key.split('/')[1]}"])
     for role, references in bootstrap_images.items():
         dependencies = results[f"bootstrap/{role}"]
-        assert {dep["depName"] for dep in dependencies} == {ref.rsplit(":", 1)[0] for ref in references}
+        expected = {}
+        for reference in references:
+            name, tag, digest = image_reference_parts(reference)
+            expected[name] = (tag, digest)
+        actual = {dep["depName"]: (dep.get("currentValue"), dep.get("currentDigest")) for dep in dependencies}
+        assert actual == expected, role
         for dep in dependencies:
             canonical = dep["depName"].removeprefix("docker.io/").removeprefix("library/")
             assert dep["critical"] == (canonical in critical), role

@@ -628,6 +628,18 @@ def test_rootful_vpn_quadlet_guards_storage_and_applies_only_namespaced_sysctls(
         invalid_network = dict(cfg, named_networks={"qbit": options})
         with pytest.raises(AnsibleFilterError, match="managed rootful bridge"):
             podman_services_filters.podman_service_normalize(invalid_network, "qbittorrent")
+
+    class TaggedStr(str):
+        pass
+
+    class TaggedInt(int):
+        pass
+
+    tagged_scalars = dict(cfg, sysctls={"net.ipv4.conf.all.src_valid_mark": TaggedStr("1"), "net.ipv6.conf.all.disable_ipv6": TaggedInt(1)})
+    assert (
+        podman_services_filters.podman_service_normalize(tagged_scalars, "qbittorrent")["container"]["sysctls"]
+        == normalized["container"]["sysctls"]
+    )
     widening = dict(cfg, sysctls={"net.ipv6.conf.all.disable_ipv6": "0"})
     with pytest.raises(AnsibleFilterError, match="reviewed WireGuard and IPv6 confinement"):
         podman_services_filters.podman_service_normalize(widening, "qbittorrent")

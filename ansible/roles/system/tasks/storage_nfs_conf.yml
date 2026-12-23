@@ -1,0 +1,60 @@
+---
+
+- name: Storage NFS configuration | Preview the scoped nfsd configuration correction
+  when: ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      Would write [nfsd] settings {{ system_storage_nfsd_settings | dict2items | map(attribute='key') | list }}
+      to {{ system_storage_nfsd_config_path }} and remove the misplaced systemd drop-in
+      {{ system_storage_nfsd_legacy_dropin_path }}. The active nfs-server service is not restarted.
+
+- name: Storage NFS configuration | Apply the scoped nfsd configuration correction
+  when: not ansible_check_mode
+  block:
+    - name: Storage NFS configuration | Ensure nfs.conf.d directory exists
+      ansible.builtin.file:
+        path: "{{ system_storage_nfsd_config_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Storage NFS configuration | Install nfsd settings in the supported directory
+      ansible.builtin.template:
+        src: storage-nfs.conf.j2
+        dest: "{{ system_storage_nfsd_config_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: system_storage_nfsd_config_file
+
+    - name: Storage NFS configuration | Remove the misplaced systemd drop-in
+      ansible.builtin.file:
+        path: "{{ system_storage_nfsd_legacy_dropin_path }}"
+        state: absent
+      register: system_storage_nfsd_legacy_dropin
+      notify: System | Reload systemd after storage NFS configuration change
+
+    - name: Storage NFS configuration | Validate the effective nfsd config without restarting NFS
+      ansible.builtin.command:
+        argv: [nfsconf, --file, "{{ system_storage_nfsd_config_path }}", --dump, /dev/null]
+      changed_when: false
+
+    - name: Storage NFS configuration | Apply queued systemd reload
+      ansible.builtin.meta: flush_handlers
+
+    - name: Storage NFS configuration | Finalize the changed-state result
+      ansible.builtin.debug:
+        msg: >-
+          nfsd settings are now in {{ system_storage_nfsd_config_path }}.
+          The unit reload removed the obsolete drop-in; nfs-server was not restarted.
+          Effective nfsd transport/version settings change on the next accepted restart or reboot.
+      when: system_storage_nfsd_config_file.changed or system_storage_nfsd_legacy_dropin.changed
+
+  rescue:
+    - name: Storage NFS configuration | Report incomplete nfsd configuration correction
+      ansible.builtin.fail:
+        msg: >-
+          The scoped nfsd configuration correction failed before completion. Inspect the preceding
+          task error; the active nfs-server service was not restarted. Do not remove or overwrite
+          unrelated NFS configuration while repairing this failure.

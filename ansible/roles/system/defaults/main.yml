@@ -20,6 +20,26 @@ system_storage_zfs_arc_max_mib: 512
 system_storage_zfs_repository: zfs-2.4-kmod
 system_storage_groups: {}
 system_storage_nfs_exports: []
+# Explicit exact-GUID pool import and dataset mount sequencing for hosts where
+# upstream automatic ZFS import/mount units remain masked.
+system_storage_boot_enabled: false
+system_storage_boot_pools: []
+system_storage_boot_mounts: []
+system_storage_boot_before_units: []
+system_storage_boot_device_wait_seconds: 30
+system_storage_boot_helper_path: /usr/local/libexec/skynet-storage-boot
+system_storage_boot_config_path: /etc/skynet-storage-boot.json
+system_storage_boot_unit_name: skynet-storage-boot.service
+
+# Explicit restricted SFTP receivers for backed-up ZFS datasets.
+system_storage_sftp_receivers: []
+system_storage_sftp_receivers_state_path: /etc/skynet-storage-sftp-receivers.json
+
+# Optional managed /etc/nfs.conf.d settings and retirement of the former
+# incorrectly placed systemd drop-in.
+system_storage_nfsd_settings: {}
+system_storage_nfsd_config_path: /etc/nfs.conf.d/90-skynet-plex.conf
+system_storage_nfsd_legacy_dropin_path: /etc/systemd/system/nfs-server.service.d/90-skynet-plex.conf
 
 # Retain the old role-owned paths to avoid competing persisted settings.
 system_sysctl_file: /etc/sysctl.d/99-ubuntu-tuning.conf

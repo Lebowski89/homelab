@@ -34,6 +34,7 @@
   loop:
     - "{{ system_packages_enabled }}"
     - "{{ system_storage_zfs_enabled }}"
+    - "{{ system_storage_boot_enabled }}"
     - "{{ system_log_capacity_enabled }}"
     - "{{ system_journal_only_enabled }}"
     - "{{ system_alloy_journal_probe_enabled }}"
@@ -59,6 +60,30 @@
     apply:
       tags: [system, system_storage]
   tags: [system, system_storage]
+
+- name: System | Validate exact-GUID storage boot schema before baseline changes
+  when: system_storage_boot_enabled
+  ansible.builtin.include_tasks:
+    file: storage_boot_validate.yml
+    apply:
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
+
+- name: System | Validate nfsd configuration before baseline changes
+  when: system_storage_nfsd_settings | default({}) | length > 0
+  ansible.builtin.include_tasks:
+    file: storage_nfs_conf_validate.yml
+    apply:
+      tags: [system, system_storage]
+  tags: [system, system_storage]
+
+- name: System | Validate restricted backup SFTP receiver schema before baseline changes
+  when: system_storage_sftp_receivers | default([]) | length > 0
+  ansible.builtin.include_tasks:
+    file: storage_backup_receiver_validate.yml
+    apply:
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
 
 - name: System | Reject unsupported cache maintenance
   when: "'system_updates' in ansible_run_tags"

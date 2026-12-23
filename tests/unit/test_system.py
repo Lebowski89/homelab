@@ -24,6 +24,8 @@ def _instrument_system_tasks(tasks):
         "uri",
         "community.general.sefcontext",
         "community.general.serestorecon",
+        "community.general.seport",
+        "ansible.posix.firewalld",
         "community.general.listen_ports_facts",
         "community.general.modprobe",
         "get_url",

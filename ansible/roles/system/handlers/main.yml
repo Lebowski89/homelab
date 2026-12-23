@@ -9,3 +9,18 @@
   when: not ansible_check_mode
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+- name: System | Reload systemd after storage boot unit change
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: System | Reload systemd after storage NFS configuration change
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: System | Reload systemd after storage SFTP receiver unit change
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    daemon_reload: true

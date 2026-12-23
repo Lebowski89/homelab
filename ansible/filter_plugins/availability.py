@@ -108,9 +108,15 @@ def availability_http_file_sd(
             raise AnsibleFilterError(f"overrides.{service}.path must begin with /")
         category = _category(effective.get("tags", []), category_tags, override.get("category"))
         module = str(override.get("module", "http_private"))
+        raw_subdomain = str(traefik.get("subdomain") or "").strip()
+        raw_zone = str(traefik.get("zone") or "").strip()
+        if raw_zone and not raw_zone.strip("."):
+            raise AnsibleFilterError(f"services.{service}.traefik.zone must not be dot-only")
+        route_name = raw_subdomain or service
+        route_zone = raw_zone.rstrip(".") or zone
         discovered.append(
             _file_sd(
-                f"https://{service}.{zone}:{port}{path}",
+                f"https://{route_name}.{route_zone}:{port}{path}",
                 {
                     "service": service,
                     "category": category,

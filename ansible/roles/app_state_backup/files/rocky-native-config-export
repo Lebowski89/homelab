@@ -1,0 +1,112 @@
+#!/bin/sh
+# Export reviewed Rocky native configuration into a private backup export directory.
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    echo "Usage: $0 DESTINATION_DIRECTORY" >&2
+    exit 2
+fi
+
+destination=$1
+case "$destination" in
+    /*) ;;
+    *)
+        echo "Destination must be an absolute path" >&2
+        exit 2
+        ;;
+esac
+
+if [ ! -d "$destination" ] || [ -L "$destination" ]; then
+    echo "Destination must be an existing private directory, not a symlink" >&2
+    exit 2
+fi
+
+root=${ROCKY_NATIVE_CONFIG_EXPORT_ROOT:-/}
+case "$root" in
+    /*) ;;
+    *)
+        echo "Export root must be absolute" >&2
+        exit 2
+        ;;
+esac
+root=${root%/}
+[ -n "$root" ] || root=/
+
+umask 077
+path_list="$destination/.rocky-native-config-paths"
+: > "$path_list"
+trap 'rm -f "$path_list"' EXIT HUP INT TERM
+add_path() {
+    if [ -e "$root/$1" ] || [ -L "$root/$1" ]; then
+        printf '%s\n' "$1" >> "$path_list"
+    fi
+}
+
+# Reviewed native configuration and host identity state, including boot,
+# NFS, firewall, SELinux policy context, and receiver host-key material. The
+# resulting archive contains private host key material and is written only into
+# the private export directory for storage in encrypted Restic repositories.
+# Never print archive contents or secret values to output. Bulk container image
+# stores and reproducible caches remain outside this export.
+for path in \
+    etc/dns \
+    etc/keepalived \
+    etc/skynet-rocky-postgres \
+    etc/skynet-rocky-traefik \
+    etc/skynet-rocky-infisical \
+    etc/skynet-mgt-firewall \
+    etc/firewalld \
+    etc/nfs.conf \
+    etc/nfs.conf.d \
+    etc/exports.d \
+    etc/skynet-storage-boot.json \
+    etc/skynet-fedora-protected \
+    etc/systemd/system \
+    etc/systemd/resolved.conf.d \
+    etc/containers \
+    etc/containers/systemd \
+    etc/ssh \
+    etc/hosts \
+    etc/hostname \
+    etc/fstab \
+    etc/passwd \
+    etc/group \
+    etc/subuid \
+    etc/subgid \
+    etc/NetworkManager/system-connections \
+    etc/cloud \
+    etc/selinux/config \
+    etc/selinux/skynet_recovery_sftp.cil \
+    etc/selinux/targeted/contexts/files/file_contexts.local \
+    etc/selinux/targeted/contexts/files/file_contexts.subs \
+    etc/modules-load.d/99-skynet-zfs.conf \
+    etc/modprobe.d/99-skynet-zfs.conf \
+    usr/local/sbin/check-technitium-dns.sh \
+    usr/local/libexec/skynet-host-listeners \
+    usr/local/libexec/skynet-storage-boot \
+    usr/local/bin/skynet-require-zfs \
+    var/lib/native_services \
+    var/lib/podman-services
+do
+    add_path "$path"
+done
+
+# Rootless Podman homes hold generated Quadlet units and protected environment
+# files on the OS filesystem. Export only their configuration trees, not the
+# rootless container image and cache stores under .local/share/containers.
+if [ -d "$root/var/lib" ]; then
+    for home in "$root"/var/lib/podman-*; do
+        [ -d "$home" ] || continue
+        [ ! -L "$home" ] || continue
+        name=${home##*/}
+        add_path "var/lib/$name/.config"
+    done
+fi
+
+if [ ! -s "$path_list" ]; then
+    echo "No reviewed native configuration paths were found" >&2
+    exit 1
+fi
+
+umask 077
+tar --numeric-owner --xattrs --acls -czf "$destination/rocky-native-config.tar" -C "${root:-/}" --files-from="$path_list"

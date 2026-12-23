@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+[nfsd]
+{% for key, value in system_storage_nfsd_settings.items() %}
+{{ key }}={{ value }}
+{% endfor %}

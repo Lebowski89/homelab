@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 BACKUP = Path(__file__).resolve().parents[2] / "ansible/roles/app_state_backup/files/app-state-backup.py"
@@ -529,6 +530,32 @@ def test_actual_fedora_restore_validator(fedora_recovery_tree, monkeypatch, alte
     else:
         validator.validate(tree, full=True)
         assert len(calls) == 2
+
+
+def test_backup_alerts_merge_multiple_streams_without_duplicate_rules():
+    environment = Environment(loader=FileSystemLoader(RULES), undefined=StrictUndefined)
+    rendered = environment.get_template("infrastructure.yml.j2").render(
+        app_state_backup_alert_streams=["fedora-media", "rocky-apps"],
+        app_state_backup_sleeping_streams=["fedora-media"],
+    )
+    groups = yaml.safe_load(rendered)["groups"]
+    rules = [rule for group in groups for rule in group["rules"]]
+    backup_rules = [rule for rule in rules if rule["alert"].startswith("ApplicationState")]
+    assert [rule["alert"] for rule in backup_rules] == [
+        "ApplicationStateDatabaseBackupInvalid",
+        "ApplicationStateBackupFailed",
+        "ApplicationStateBackupStale",
+        "ApplicationStateBackupVerificationStale",
+        "ApplicationStateBackupCapacityLow",
+    ]
+    expressions = "\n".join(str(rule["expr"]) for rule in backup_rules)
+    assert 'stream=~"fedora-media|rocky-apps"' in backup_rules[0]["expr"]
+    assert 'stream="fedora-media"' in expressions and "expected_sleep" in expressions
+    assert 'stream="rocky-apps"' in expressions
+    failed = next(rule for rule in backup_rules if rule["alert"] == "ApplicationStateBackupFailed")
+    assert 'app_state_backup_last_run_success{stream="rocky-apps"} == 0' in failed["expr"]
+    for rule in backup_rules:
+        assert "{{ $labels.stream }}" in rule["annotations"]["summary"]
 
 
 @pytest.mark.integration

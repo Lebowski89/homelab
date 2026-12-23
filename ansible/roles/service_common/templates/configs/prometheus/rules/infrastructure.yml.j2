@@ -60,36 +60,43 @@ groups:
           description: "The WAL exceeds 768 MiB and grew by over 256 MiB in 8 hours without a successful truncation. Inspect checkpoint and segment progress and available filesystem space."
           priority: "6"
 
-{% for backup_stream in app_state_backup_alert_streams | default([]) %}
-{% set sleeping = backup_stream in (app_state_backup_sleeping_streams | default([])) %}
+{% set backup_streams = app_state_backup_alert_streams | default([]) %}
+{% set sleeping_streams = app_state_backup_sleeping_streams | default([]) %}
+{% if backup_streams %}
+{% set backup_stream_regex = backup_streams | join('|') %}
+{% set backup_stream_summary = backup_streams[0] if backup_streams | length == 1 else '{{ $labels.stream }}' %}
       - alert: ApplicationStateDatabaseBackupInvalid
-        expr: app_state_backup_database_validation_failed{stream={{ backup_stream | tojson }},operation="publish"} == 1
+        expr: app_state_backup_database_validation_failed{stream=~{{ backup_stream_regex | tojson }},operation="publish"} == 1
         for: 10m
         labels:
           severity: critical
         annotations:
-          summary: "Application database capture or validation failed for {{ backup_stream }}"
+          summary: "Application database capture or validation failed for {{ backup_stream_summary }}"
           description: "Review the capture unit before attempting another backup. Use an existing verified point for recovery."
 
       - alert: ApplicationStateBackupFailed
-{% if sleeping %}
         expr: |
+{% for backup_stream in backup_streams %}
+{% if not loop.first %}          or
+{% endif %}{% if backup_stream in sleeping_streams %}
           (app_state_backup_last_run_success{stream={{ backup_stream | tojson }},operation="publish"} == 0)
           or (last_over_time(app_state_backup_last_run_success{stream={{ backup_stream | tojson }},expected_sleep="true"}[36h]) == 0)
 {% else %}
-        expr: app_state_backup_last_run_success{stream={{ backup_stream | tojson }}} == 0
-{% endif %}
+          app_state_backup_last_run_success{stream={{ backup_stream | tojson }}} == 0
+{% endif %}{% endfor %}
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "Application state backup operation failed for {{ backup_stream }}"
+          summary: "Application state backup operation failed for {{ backup_stream_summary }}"
           description: "Inspect the backup unit for the operation in the alert labels. The previous verified recovery point remains eligible for recovery."
 
       - alert: ApplicationStateBackupStale
         expr: |
-          (time() - app_state_backup_last_capture_success{stream={{ backup_stream | tojson }},operation="publish"} > 36 * 3600)
-{% if sleeping %}
+{% for backup_stream in backup_streams %}
+{% if not loop.first %}          or
+{% endif %}          (time() - app_state_backup_last_capture_success{stream={{ backup_stream | tojson }},operation="publish"} > 36 * 3600)
+{% if backup_stream in sleeping_streams %}
           or (time() - app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="publish"} > 36 * 3600)
           or (time() - last_over_time(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="mirror",expected_sleep="true"}[36h]) >= 36 * 3600)
           or absent(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="publish"})
@@ -98,17 +105,19 @@ groups:
           or (time() - app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation=~"publish|mirror"} > 36 * 3600)
           or absent(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="publish"})
           or absent(app_state_backup_recovery_point{stream={{ backup_stream | tojson }},operation="mirror"})
+{% endif %}{% endfor %}
         for: 15m
-{% endif %}
         labels:
           severity: critical
         annotations:
-          summary: "Application state capture or protected recovery point is stale for {{ backup_stream }}"
+          summary: "Application state capture or protected recovery point is stale for {{ backup_stream_summary }}"
           description: "Confirm the source and independent destination are available and their backup jobs are running."
 
       - alert: ApplicationStateBackupVerificationStale
         expr: |
-{% if sleeping %}
+{% for backup_stream in backup_streams %}
+{% if not loop.first %}          or
+{% endif %}{% if backup_stream in sleeping_streams %}
           (time() - last_over_time(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="maintain",expected_sleep="true"}[36h]) > 9 * 86400)
           or (time() - last_over_time(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="restore",expected_sleep="true"}[36h]) > 35 * 86400)
           or absent_over_time(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="maintain",expected_sleep="true"}[36h])
@@ -118,28 +127,29 @@ groups:
           or (time() - app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="restore"} > 35 * 86400)
           or absent(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="maintain"})
           or absent(app_state_backup_last_success{stream={{ backup_stream | tojson }},operation="restore"})
-{% endif %}
+{% endif %}{% endfor %}
         for: 1h
         labels:
           severity: warning
         annotations:
-          summary: "Application state backup verification is overdue for {{ backup_stream }}"
+          summary: "Application state backup verification is overdue for {{ backup_stream_summary }}"
           description: "Check the destination's repository integrity and sampled restore jobs."
 
       - alert: ApplicationStateBackupCapacityLow
         expr: |
-{% if sleeping %}
+{% for backup_stream in backup_streams %}
+{% if not loop.first %}          or
+{% endif %}{% if backup_stream in sleeping_streams %}
           last_over_time(app_state_backup_available_bytes{stream={{ backup_stream | tojson }},operation="mirror",expected_sleep="true"}[36h]) < 25 * 1024 * 1024 * 1024
           or last_over_time(app_state_backup_secondary_available_bytes{stream={{ backup_stream | tojson }},operation="mirror",expected_sleep="true"}[36h]) < 25 * 1024 * 1024 * 1024
 {% else %}
           app_state_backup_available_bytes{stream={{ backup_stream | tojson }},operation="mirror"} < 25 * 1024 * 1024 * 1024
           or app_state_backup_secondary_available_bytes{stream={{ backup_stream | tojson }},operation="mirror"} < 25 * 1024 * 1024 * 1024
-{% endif %}
+{% endif %}{% endfor %}
         for: 1h
         labels:
           severity: warning
         annotations:
-          summary: "Backup storage has less than 25 GiB free for {{ backup_stream }}"
+          summary: "Backup storage has less than 25 GiB free for {{ backup_stream_summary }}"
           description: "Review measured repository growth and scratch space before the next backup or restore."
-
-{% endfor %}
+{% endif %}

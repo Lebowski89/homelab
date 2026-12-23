@@ -1,0 +1,73 @@
+---
+
+- name: Storage boot | Preview the managed boot sequence in check mode
+  when: ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      Would install {{ system_storage_boot_helper_path }}, {{ system_storage_boot_config_path }} and
+      {{ system_storage_boot_unit_name }} to import exact GUIDs
+      {{ system_storage_boot_pools | map(attribute='guid') | list }} and mount
+      {{ system_storage_boot_mounts | map(attribute='dataset') | list }},
+      ordered before {{ system_storage_boot_before_units | join(', ') }}.
+      No imports, mounts or service actions are performed in check mode.
+
+- name: Storage boot | Install exact-GUID import and mount sequencer
+  when: not ansible_check_mode
+  block:
+    - name: Storage boot | Ensure helper directory exists
+      ansible.builtin.file:
+        path: "{{ system_storage_boot_helper_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Storage boot | Install exact-GUID helper
+      ansible.builtin.copy:
+        src: skynet-storage-boot
+        dest: "{{ system_storage_boot_helper_path }}"
+        owner: root
+        group: root
+        mode: "0755"
+      register: system_storage_boot_helper
+
+    - name: Storage boot | Write reviewed boot configuration
+      ansible.builtin.copy:
+        content: |
+          {{ {
+            'pools': system_storage_boot_pools,
+            'mounts': system_storage_boot_mounts,
+            'device_wait_seconds': system_storage_boot_device_wait_seconds
+          } | to_nice_json }}
+        dest: "{{ system_storage_boot_config_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: system_storage_boot_config
+
+    - name: Storage boot | Install boot sequencing unit
+      ansible.builtin.template:
+        src: skynet-storage-boot.service.j2
+        dest: "/etc/systemd/system/{{ system_storage_boot_unit_name }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: system_storage_boot_unit
+      notify: System | Reload systemd after storage boot unit change
+
+    - name: Storage boot | Flush the boot unit reload before starting the unit
+      ansible.builtin.meta: flush_handlers
+
+    - name: Storage boot | Enable and run the idempotent storage boot check
+      ansible.builtin.systemd_service:
+        name: "{{ system_storage_boot_unit_name }}"
+        enabled: true
+        state: "{{ 'restarted' if (system_storage_boot_helper.changed or system_storage_boot_config.changed or system_storage_boot_unit.changed) else 'started' }}"
+
+  rescue:
+    - name: Storage boot | Report incomplete boot sequencing installation
+      ansible.builtin.fail:
+        msg: >-
+          The exact-GUID storage boot sequencing installation failed. Inspect the preceding task
+          error and the installed helper/config/unit before retrying; no pool export, destructive
+          rollback or automatic import of an unapproved pool was attempted.

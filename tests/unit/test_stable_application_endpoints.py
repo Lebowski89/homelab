@@ -42,7 +42,7 @@ def fake_lookup_values(service):
     return {declaration["var"]: f"fixture-{declaration['var']}" for declaration in iter_secret_declarations(service)}
 
 
-def render_template(service_name: str, relative_path: str):
+def render_template(service_name: str, relative_path: str, **extra_vars):
     service = load_service(service_name)
     return (
         Environment(undefined=StrictUndefined)
@@ -58,6 +58,7 @@ def render_template(service_name: str, relative_path: str):
                 "storage-host": {"local_ip": "192.0.2.60"},
             },
             **TOPOLOGY,
+            **extra_vars,
         )
     )
 
@@ -200,6 +201,23 @@ def test_former_public_application_urls_use_private_inventory_topology():
     router = yaml.safe_load(render_template("traefik", "proxy/authelia/router.yml.j2"))["http"]["routers"]["authelia"]
     assert router["entryPoints"] == ["https_private"]
     assert router["rule"] == "Host(`authelia.private.example.internal`)"
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"host": "192.0.2.77", "port": 15432}, "tcp://192.0.2.77:15432"),
+        ({"host_inventory": "rocky", "port": 15432}, "tcp://haproxy.private.example.internal:5432"),
+        ({"enable": False, "port": 15432}, "tcp://haproxy.private.example.internal:5432"),
+        ({"host": "", "port": 15432}, "tcp://haproxy.private.example.internal:5432"),
+        ({}, "tcp://haproxy.private.example.internal:5432"),
+        (None, "tcp://haproxy.private.example.internal:5432"),
+    ],
+)
+def test_authelia_env_uses_effective_postgres_provider_endpoint_or_preserves_fallback(config, expected):
+    rendered = render_template("authelia", "proxy/authelia/authelia.env.j2", service_common_postgres_config=config)
+    environment = dict(line.split("=", 1) for line in rendered.splitlines() if line and not line.startswith("#") and "=" in line)
+    assert environment["AUTHELIA_STORAGE_POSTGRES_ADDRESS"] == expected
 
 
 def test_authelia_explicit_tls_keeps_a_configured_acme_resolver():

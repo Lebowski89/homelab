@@ -9,7 +9,7 @@ unpackerr:
   runtime: podman
   tags: [torrents, unpackerr]
   name: unpackerr
-  image: ghcr.io/unpackerr/unpackerr:v1.1.1@sha256:37cb1b91844cc3a4d07972855e203a772cff7a82d840d9ac2584e841f09f6713
+  image: ghcr.io/unpackerr/unpackerr:v1.0.0@sha256:21c6bfa4f4c86ab2dd0232da0dfb3ed4c5d929e42e09894e7b4d2154d0c144f6
   user: "1000:1000"
   ################################
   # ENVIRONMENT/SECRETS

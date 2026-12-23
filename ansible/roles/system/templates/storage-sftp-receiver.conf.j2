@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+Port {{ system_storage_sftp_receiver.port }}
+AddressFamily inet
+ListenAddress {{ system_storage_sftp_receiver.listen_address }}
+HostKey /etc/skynet-{{ system_storage_sftp_receiver.name }}/host_ed25519
+PidFile /run/{{ system_storage_sftp_receiver.name }}-sftp.pid
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM yes
+LogLevel VERBOSE
+AllowUsers {{ system_storage_sftp_receiver.user }}
+Subsystem sftp internal-sftp
+Match User {{ system_storage_sftp_receiver.user }}
+    ChrootDirectory {{ system_storage_sftp_receiver.mountpoint }}
+    ForceCommand internal-sftp -d /repo
+    AuthorizedKeysFile /etc/skynet-{{ system_storage_sftp_receiver.name }}/authorized_keys
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+    X11Forwarding no
+Match all

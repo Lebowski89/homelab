@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Import exact Rocky ZFS pools and mount reviewed datasets
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service systemd-udevd.service systemd-udev-trigger.service
+Wants=systemd-modules-load.service
+Before={{ (system_storage_boot_before_units | default([]) + ['multi-user.target']) | unique | sort | join(' ') }}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart={{ system_storage_boot_helper_path }} {{ system_storage_boot_config_path }}
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

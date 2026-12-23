@@ -1158,7 +1158,9 @@ def _wireguard_sysctls(value: Any, *, name: str, execution: Mapping[str, Any], n
     if execution["mode"] != "rootful" or network is None or network.get("external") or network.get("driver", "bridge") != "bridge":
         raise AnsibleFilterError(f"{name}.sysctls require a managed rootful bridge")
     allowed = {"net.ipv4.conf.all.src_valid_mark", "net.ipv6.conf.all.disable_ipv6"}
-    if settings.keys() - allowed or any(type(setting) not in (str, int) or str(setting) != "1" for setting in settings.values()):
+    if settings.keys() - allowed or any(
+        not isinstance(setting, (str, int)) or isinstance(setting, bool) or str(setting) != "1" for setting in settings.values()
+    ):
         raise AnsibleFilterError(f"{name}.sysctls supports only the reviewed WireGuard and IPv6 confinement settings with value 1")
     return dict.fromkeys(settings, "1")
 
