@@ -11,7 +11,7 @@ thelounge:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: lscr.io/linuxserver/thelounge:v4.5.2-ls235@sha256:59630756b16a9bc0dd7ebad7cf97748a73e2ef97612226afd81532743a54835a
+  image: lscr.io/linuxserver/thelounge:v4.5.2-ls239@sha256:34b780d60e71942fdbf7f0aa9b066eaa0748619adb2bec06c5be4ff2560c33d3
   user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
