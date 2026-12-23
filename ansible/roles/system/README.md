@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/23 |
+| Readme update        | 2026/12/24 |
 
 
 
@@ -436,7 +436,7 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage backup receiver retirement ¦ Inspect retired receiver unit state after stopping | ansible.builtin.command | False |
 | Storage backup receiver retirement ¦ Require no active or queued retired receiver listener | ansible.builtin.assert | False |
 | Storage backup receiver retirement ¦ Remove retired receiver unit config and keys | ansible.builtin.file | False |
-| Storage backup receiver retirement ¦ Remove retired repository SELinux mappings | community.general.sefcontext | True |
+| Storage backup receiver retirement ¦ Remove obsolete repository SELinux mappings | community.general.sefcontext | False |
 | Storage backup receiver retirement ¦ Remove obsolete sshd port labels when unused | community.general.seport | False |
 | Storage backup receiver retirement ¦ Withdraw obsolete receiver firewalld allowances | ansible.posix.firewalld | False |
 | Storage backup receiver retirement ¦ Reload systemd after removing retired receiver units | ansible.builtin.systemd_service | True |

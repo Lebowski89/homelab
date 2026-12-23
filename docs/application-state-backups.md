@@ -388,8 +388,8 @@ source export command; that hook captures reviewed Rocky native configuration
 and rootless generated configuration trees without the reproducible container
 image stores. The reviewed export includes storage-boot configuration and
 helper files, managed nfsd/export configuration, firewalld configuration,
-SELinux local fcontext/equivalence policy and the restricted receiver's host
-key and SSH configuration. Because that archive contains private host-key
+SELinux local fcontext/equivalence policy, the restricted receiver ownership
+marker, and the receiver's host key and SSH configuration. Because that archive contains private host-key
 material, it is written only into the private encrypted Restic repositories;
 never print, log, or copy its contents into repository files. Keep recovery
 credentials and an encrypted emergency copy of private keys in separately

@@ -35,6 +35,8 @@ podman_services_state: >-
   }}
 podman_services_pull_images: true
 podman_services_prepare_execution_only: false
+# Persistent Podman shared-bind labels require explicit host opt-in.
+podman_services_persist_shared_selinux: false
 podman_services_managed_namespace_dependents: []
 podman_services_traefik_delegate: "{{ podman_services_controller_host }}"
 podman_services_traefik_dynamic_dir: /opt/traefik/dynamic

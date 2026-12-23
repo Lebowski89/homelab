@@ -366,7 +366,7 @@
           {%- set hashes = {} -%}
           {%- for receiver in system_storage_sftp_receivers -%}
           {%- set checksums = system_storage_sftp_convergence_stats.results
-                | selectattr('item.name', 'equalto', receiver.name)
+                | selectattr('system_storage_sftp_convergence_file.name', 'equalto', receiver.name)
                 | map(attribute='stat.checksum') | list -%}
           {%- set _ = hashes.update({receiver.name: checksums | join(':')}) -%}
           {%- endfor -%}

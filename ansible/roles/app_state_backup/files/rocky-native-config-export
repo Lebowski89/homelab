@@ -60,6 +60,7 @@ for path in \
     etc/nfs.conf.d \
     etc/exports.d \
     etc/skynet-storage-boot.json \
+    etc/skynet-storage-sftp-receivers.json \
     etc/skynet-fedora-protected \
     etc/systemd/system \
     etc/systemd/resolved.conf.d \

@@ -38,12 +38,22 @@
     - name: Podman services | Validate explicit storage labeling before mutation
       when: podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
       ansible.builtin.set_fact:
-        podman_services_storage_plan: "{{ podman_services_service_cfg | service_storage_plan('podman', 'container') }}"
+        podman_services_storage_plan: >-
+          {{
+            podman_services_service_cfg
+            | service_storage_plan(
+                'podman',
+                'container',
+                persistent_podman=podman_services_persist_shared_selinux
+              )
+          }}
       tags: [deploy, update, recreate, bootstrap]
 
-    - name: Podman services | Validate and prepare declared storage contexts
+    - name: Podman services | Validate declared storage contexts before filesystem preparation
       when:
         - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+        - not (podman_services_prepare_execution_only | default(false))
+        - not (podman_services_identity_only | default(false))
         - podman_services_storage_plan.paths | default([]) | length > 0
       ansible.builtin.include_role:
         name: service_common
@@ -52,7 +62,9 @@
           tags: [deploy, update, recreate, bootstrap]
       vars:
         service_common_file_contexts: "{{ podman_services_storage_plan.paths }}"
-        service_common_file_context_apply: "{{ podman_services_storage_plan.persistent }}"
+        service_common_file_context_private_paths: "{{ podman_services_storage_plan.private_paths | default([]) }}"
+        service_common_file_context_apply: false
+        service_common_file_context_validate_only: true
         service_common_file_context_host: "{{ podman_services_storage_host }}"
         service_common_file_context_roots:
           - "{{ podman_services_common_host_defaults[podman_services_storage_host].appdata_root | default('') }}"
@@ -468,6 +480,30 @@
           diff: false
       vars:
         service_prepare_context: "{{ podman_services_application_context }}"
+      tags: [deploy, update, recreate, bootstrap]
+
+    - name: Podman services | Reconcile declared storage contexts after filesystem preparation
+      when:
+        - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+        - not (podman_services_prepare_execution_only | default(false))
+        - not (podman_services_identity_only | default(false))
+        - podman_services_storage_plan.paths | default([]) | length > 0
+      ansible.builtin.include_role:
+        name: service_common
+        tasks_from: file_contexts
+        apply:
+          tags: [deploy, update, recreate, bootstrap]
+      vars:
+        service_common_file_contexts: "{{ podman_services_storage_plan.paths }}"
+        service_common_file_context_private_paths: "{{ podman_services_storage_plan.private_paths | default([]) }}"
+        service_common_file_context_apply: "{{ podman_services_storage_plan.persistent }}"
+        service_common_file_context_host: "{{ podman_services_storage_host }}"
+        service_common_file_context_roots:
+          - "{{ podman_services_common_host_defaults[podman_services_storage_host].appdata_root | default('') }}"
+          - "{{ podman_services_common_host_defaults[podman_services_storage_host].data_root | default('') }}"
+      loop: "{{ [inventory_hostname] }}"
+      loop_control:
+        loop_var: podman_services_storage_host
       tags: [deploy, update, recreate, bootstrap]
 
     ################################

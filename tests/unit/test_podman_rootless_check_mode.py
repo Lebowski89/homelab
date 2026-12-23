@@ -379,12 +379,14 @@ def test_execution_only_preparation_returns_before_service_work(tmp_path):
         executable = fake_bin / command
         executable.write_text(f"#!/bin/sh\ntouch {runtime_marker}\nexit 99\n")
         executable.chmod(0o755)
+    shared_source = f"/opt/appdata/podman-check-{os.getpid()}"
     play = {
         "hosts": "localhost",
         "connection": "local",
         "gather_facts": False,
         "vars": {
             "podman_services_prepare_execution_only": True,
+            "podman_services_persist_shared_selinux": True,
             "podman_services_rootless_home_root": str(tmp_path / "homes"),
             "podman_services_execution_state_dir": str(tmp_path / "state"),
             "podman_services_system_quadlet_dir": str(tmp_path / "system"),
@@ -400,7 +402,25 @@ def test_execution_only_preparation_returns_before_service_work(tmp_path):
                 "runtime": "podman",
                 "operational_requirements": {"acl": ["mgt_backends"], "ownership_transition": True},
                 "image": "registry.example.invalid/test:1",
-                "deploy": {"type": "container", "hosts": "localhost", "execution": {"mode": "rootless", "host_user": account}},
+                "volumes": {
+                    "data": {
+                        "type": "bind",
+                        "source": shared_source,
+                        "target": "/data",
+                        "read_only": False,
+                        "selinux": "shared",
+                    }
+                },
+                "paths": [{"path": shared_source, "state": "directory"}],
+                "deploy": {
+                    "type": "container",
+                    "hosts": "localhost",
+                    "execution": {
+                        "mode": "rootless",
+                        "host_user": account,
+                        "userns": {"mode": "keep-id", "uid": "1000", "gid": "1000"},
+                    },
+                },
                 "named_networks": {"account-check": {"external": False}},
             },
             "podman_services_role_prefix": "account-check",
@@ -413,18 +433,26 @@ def test_execution_only_preparation_returns_before_service_work(tmp_path):
     result = run_local_playbook(tmp_path, [play], structured=True, extra_env={"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"})
     assert result.returncode == 0, result.stdout + result.stderr
     callback = json.loads(result.stdout)
+    task_paths = [task["task"].get("path", "") for entry in callback["plays"] for task in entry["tasks"]]
     results = [task["hosts"].get("localhost", {}) for entry in callback["plays"] for task in entry["tasks"]]
     assert any(task.get("msg") == "account-plan-finished" for task in results)
-    # The prerequisites still run; application files and runtime commands do not.
-    assert any(
-        "/service_common/tasks/operational_requirements.yml:" in task["task"].get("path", "")
-        for entry in callback["plays"]
-        for task in entry["tasks"]
+    # The prerequisites still run; application files, storage contexts and runtime commands do not.
+    assert any("/service_common/tasks/operational_requirements.yml:" in path for path in task_paths)
+    assert not any(
+        marker in path
+        for path in task_paths
+        for marker in (
+            "/service_common/tasks/file_contexts.yml:",
+            "/service_common/tasks/paths.yml:",
+            "/service_common/tasks/files.yml:",
+            "/service_common/tasks/prepare.yml:",
+        )
     )
     assert account_snapshot(account) == before
     assert not runtime_marker.exists()
     assert not (tmp_path / "homes").exists()
     assert not (tmp_path / "state").exists()
+    assert not (Path(shared_source)).exists()
 
 
 @pytest.mark.integration

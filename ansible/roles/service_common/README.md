@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/10 |
+| Readme update        | 2026/12/24 |
 
 
 
@@ -59,9 +59,11 @@
 | [service_common_remove_actions](defaults/main.yml#L28)   | list | `[]` |    
 | [service_common_remove_actions.**0**](defaults/main.yml#L28)   | str | `remove` |    
 | [service_common_file_contexts](defaults/main.yml#L31)   | list | `[]` |    
-| [service_common_file_context_roots](defaults/main.yml#L32)   | list | `[]` |    
-| [service_common_file_context_host](defaults/main.yml#L33)   | str |  |    
-| [service_common_file_context_apply](defaults/main.yml#L34)   | bool | `False` |    
+| [service_common_file_context_private_paths](defaults/main.yml#L32)   | list | `[]` |    
+| [service_common_file_context_roots](defaults/main.yml#L33)   | list | `[]` |    
+| [service_common_file_context_host](defaults/main.yml#L34)   | str |  |    
+| [service_common_file_context_apply](defaults/main.yml#L35)   | bool | `False` |    
+| [service_common_file_context_validate_only](defaults/main.yml#L36)   | bool | `False` |    
 
 
 
@@ -90,6 +92,11 @@
 | Service common file contexts ¦ Validate resolved containment for this invocation | ansible.builtin.set_fact | False |
 | Service common file contexts ¦ Inspect exact sources without following links | ansible.builtin.stat | False |
 | Service common file contexts ¦ Reject symlinks special files and mismatched path types | ansible.builtin.assert | False |
+| Service common file contexts ¦ Inspect local persistent override file presence | ansible.builtin.stat | True |
+| Service common file contexts ¦ Require a supported local policy store when present | ansible.builtin.assert | True |
+| Service common file contexts ¦ Inspect local persistent file-context overrides | ansible.builtin.slurp | True |
+| Service common file contexts ¦ Detect stale persistent mappings for private binds | ansible.builtin.set_fact | False |
+| Service common file contexts ¦ Reject stale persistent mappings before private runtime relabeling | ansible.builtin.assert | True |
 | Service common file contexts ¦ Preview persistent label changes | ansible.builtin.debug | True |
 | Service common file contexts ¦ Apply only explicitly requested persistent contexts | block | True |
 | Service common file contexts ¦ Validate policy-tool package support | ansible.builtin.assert | False |

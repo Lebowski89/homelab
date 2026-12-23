@@ -12,11 +12,13 @@ def _items(value):
     return list(value.values()) if isinstance(value, Mapping) else list(value or [])
 
 
-def service_storage_plan(service, runtime, deployment="container"):
+def service_storage_plan(service, runtime, deployment="container", persistent_podman=False):
     """Keep legacy mounts unchanged; automatic labeling requires an owned path."""
     if runtime not in {"docker", "podman"}:
         raise AnsibleFilterError("Storage labeling requires the selected Docker or Podman adapter")
-    mounts, paths = [], []
+    if type(persistent_podman) is not bool:
+        raise AnsibleFilterError("Podman shared-label persistence must be an explicit strict boolean")
+    mounts, paths, private_paths = [], [], []
     for volume in _items(service.get("volumes", [])):
         if not isinstance(volume, Mapping):
             raise AnsibleFilterError("Storage volumes must be mappings")
@@ -55,9 +57,15 @@ def service_storage_plan(service, runtime, deployment="container"):
             raise AnsibleFilterError(
                 "Automatic SELinux labeling requires one matching owned path or managed file; preserve externally managed/shared storage"
             )
-        paths.append(
-            {"path": source, "recurse": owned[0].get("state", "directory") == "directory", "setype": "container_file_t", "selevel": "s0"}
-        )
+        context = {
+            "path": source,
+            "recurse": owned[0].get("state", "directory") == "directory",
+            "setype": "container_file_t",
+            "selevel": "s0",
+        }
+        paths.append(context)
+        if mode == "private":
+            private_paths.append(context)
     for index, mount in enumerate(mounts):
         for other in mounts[index + 1 :]:
             source, other_source = mount["source"], other["source"]
@@ -68,13 +76,18 @@ def service_storage_plan(service, runtime, deployment="container"):
                 or source.startswith(other_source.rstrip("/") + "/")
                 or other_source.startswith(source.rstrip("/") + "/")
             )
-            if overlap and mount["selinux"] != other["selinux"] and "private" in {mount["selinux"], other["selinux"]}:
-                raise AnsibleFilterError("Private bind labeling cannot overlap another mount with a different SELinux policy")
+            if overlap and mount["selinux"] != other["selinux"] and {mount["selinux"], other["selinux"]} & {"shared", "private"}:
+                raise AnsibleFilterError(
+                    "Bind mounts that overlap cannot mix shared or private SELinux labeling with preserve or another policy"
+                )
     modes = {mount["selinux"] for mount in mounts if mount["selinux"] != "preserve"}
-    persistent = (runtime == "docker" and deployment == "swarm") or (runtime == "podman" and "shared" in modes and "private" not in modes)
+    persistent = (runtime == "docker" and deployment == "swarm") or (
+        runtime == "podman" and persistent_podman and "shared" in modes and "private" not in modes
+    )
     return {
         "mounts": mounts,
         "paths": [path for index, path in enumerate(paths) if path not in paths[:index]],
+        "private_paths": [path for index, path in enumerate(private_paths) if path not in private_paths[:index]],
         "persistent": persistent,
     }
 

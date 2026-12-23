@@ -22,25 +22,31 @@ def system_storage_receiver_cleanup(previous, desired):
             port = item.get("port")
             zone = item.get("firewall_zone")
             sources = item.get("allowed_sources")
+            mountpoint = item.get("mountpoint")
             if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
                 raise AnsibleFilterError(f"{name}[{index}].port must be a valid port")
             if not isinstance(zone, str) or not zone:
                 raise AnsibleFilterError(f"{name}[{index}].firewall_zone must be non-empty")
             if not isinstance(sources, list) or any(not isinstance(source, str) or not source for source in sources):
                 raise AnsibleFilterError(f"{name}[{index}].allowed_sources must be a list of addresses")
-            result.append((zone, port, sources))
+            if not isinstance(mountpoint, str) or not mountpoint.startswith("/mnt/"):
+                raise AnsibleFilterError(f"{name}[{index}].mountpoint must be an approved path")
+            result.append((zone, port, sources, mountpoint))
         return result
 
     previous_entries = declarations(previous, "previous")
     desired_entries = declarations(desired, "desired")
-    previous_rules = {(zone, source, port) for zone, port, sources in previous_entries for source in sources}
-    desired_rules = {(zone, source, port) for zone, port, sources in desired_entries for source in sources}
-    previous_ports = {port for _, port, _ in previous_entries}
-    desired_ports = {port for _, port, _ in desired_entries}
+    previous_rules = {(zone, source, port) for zone, port, sources, _ in previous_entries for source in sources}
+    desired_rules = {(zone, source, port) for zone, port, sources, _ in desired_entries for source in sources}
+    previous_ports = {port for _, port, _, _ in previous_entries}
+    desired_ports = {port for _, port, _, _ in desired_entries}
+    previous_mountpoints = {mountpoint for *_, mountpoint in previous_entries}
+    desired_mountpoints = {mountpoint for *_, mountpoint in desired_entries}
     obsolete_rules = sorted(previous_rules - desired_rules, key=lambda item: (item[0], item[1], int(item[2])))
     return {
         "obsolete_firewall_rules": [{"zone": zone, "source": source, "port": port} for zone, source, port in obsolete_rules],
         "obsolete_ports": sorted(previous_ports - desired_ports),
+        "obsolete_mountpoints": sorted(previous_mountpoints - desired_mountpoints),
     }
 
 

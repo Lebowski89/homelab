@@ -952,6 +952,60 @@ def service_common_file_contexts(contexts, roots, resolved=None):
     return result
 
 
+def service_common_file_context_local_conflicts(contexts, content):
+    """Return local persistent fcontext mappings that overlap runtime-private paths.
+
+    Private runtime relabeling uses exclusive MCS categories. A stale persistent
+    local mapping for the same path, a descendant, or a recursive ancestor would
+    silently compete with that isolation, so callers fail before mutating hosts.
+    """
+    if not isinstance(contexts, list):
+        raise AnsibleFilterError("Private file contexts must be a list")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        raise AnsibleFilterError("Local SELinux file-context content must be text")
+    local_targets = {}
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) >= 2:
+            target = fields[0]
+            normalized = target[:-5] if target.endswith("(/.*)?") else target
+            normalized = re.sub(r"\\(.)", r"\1", normalized)
+            local_targets[target] = normalized if normalized.startswith("/") else None
+    conflicts = []
+    for context in contexts:
+        if not isinstance(context, Mapping) or "path" not in context:
+            raise AnsibleFilterError("Private file contexts require a path")
+        path = _file_context_path(context["path"])
+        parts = [part for part in path.split("/") if part]
+        patterns = {
+            path,
+            path + "(/.*)?",
+            re.escape(path),
+            re.escape(path) + "(/.*)?",
+        }
+        for index in range(1, len(parts)):
+            prefix = "/" + "/".join(parts[:index])
+            patterns.add(prefix + "(/.*)?")
+            patterns.add(re.escape(prefix) + "(/.*)?")
+        recurse = context.get("recurse") is True
+        matches = set(local_targets) & patterns
+        if recurse:
+            descendant_prefix = path.rstrip("/") + "/"
+            matches.update(
+                target
+                for target, normalized in local_targets.items()
+                if normalized is not None and normalized.startswith(descendant_prefix)
+            )
+        for target in sorted(matches):
+            conflicts.append({"path": path, "target": target})
+    return conflicts
+
+
 class FilterModule:
     """Register runtime-neutral service preparation filters with Ansible."""
 
@@ -969,6 +1023,7 @@ class FilterModule:
         """
         return {
             "service_common_file_contexts": service_common_file_contexts,
+            "service_common_file_context_local_conflicts": service_common_file_context_local_conflicts,
             "service_common_requirements_normalize": service_common_requirements_normalize,
             "service_common_requirements_validate": service_common_requirements_validate,
             "service_common_requirements_metadata": service_common_requirements_metadata,
