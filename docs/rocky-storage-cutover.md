@@ -124,7 +124,12 @@ See [Rocky PostgreSQL provider reconciliation](rocky-postgresql-provider.md)
 for the managed provider and caller declarations, and
 [Rocky firewall reconciliation](rocky-firewall-reconciliation.md) for the
 supported Traefik ingress, PostgreSQL backend egress, bootstrap guard
-equivalence and staged custom-guard retirement plan.
+equivalence and staged custom-guard retirement plan. See
+[Rocky DNS reconciliation](rocky-dns-reconciliation.md) for native
+Technitium/Keepalived alignment, operator-managed DNS/cluster firewalld policy,
+certificate preservation and recovery checks. See
+[Rocky NetBox and OpenTofu reconciliation plan](rocky-netbox-opentofu-reconciliation.md)
+for the read-only provider drift comparison and required authorization boundary.
 
 The accepted Rocky application declarations are now canonical under
 `ansible/group_vars/all/services/`; the former
