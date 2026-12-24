@@ -9,7 +9,7 @@ opencloud:
   runtime: podman
   tags: [opencloud]
   name: opencloud
-  image: docker.io/opencloudeu/opencloud-rolling:7.5.0@sha256:6db1cfb06d430a663f16e9f33dcd4596d82a4875be0b4df233c26ce5f667ea74
+  image: docker.io/opencloudeu/opencloud-rolling:9.3.0@sha256:2d3d00e9715293da453c06a5120624eb502fc78ecfe82226da6cb56ff0963278
   user: "1000:1000"
   command: [server]
   ################################
