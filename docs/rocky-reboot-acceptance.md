@@ -133,8 +133,10 @@ Every check must pass before automatic startup is considered:
      recovery points are unchanged and accessible read-only after boot.
 
 4. **Post-boot operability**
-   - Verify one read-only backup/recovery check and that scheduled timers have
-     correct next elapse times. Do not start an unapproved prune/restore or
+   - Verify one read-only backup/recovery check. Restore any paused or
+     excluded maintenance timers only after all acceptance checks pass, verify
+     their next elapse times, and confirm no missed catch-up maintenance pruned
+     existing recovery points. Do not start an unapproved prune/restore or
      production pool operation.
    - Confirm the next unattended backup can proceed after the reboot window and
      that no temporary silence was added merely to pass reboot acceptance.
