@@ -8,7 +8,7 @@ prowlarr:
   runtime: podman
   tags: [arrs, pgsql, prowlarr]
   name: prowlarr
-  image: ghcr.io/hotio/prowlarr:release-2.6.5.5623@sha256:e8728c6c4c8d11cade29349113f5041bb78cb3ef474d491d78e6b60156af24fe
+  image: ghcr.io/hotio/prowlarr:release-3.2.1.5871@sha256:a925cad03b152c3a5b12ebcb50f021f71722b51d3eb45324bf551b22d64f7ef3
   user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
