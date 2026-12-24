@@ -29,6 +29,7 @@ alloy:
         - docker-workers
         - alloy-workers
       stack: alloy
+      image: "docker.io/grafana/alloy:v1.23.0"
       environment:
         ALLOY_HOST: "{{ '{{.Node.Hostname}}' }}"
       swarm_configs:

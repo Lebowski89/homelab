@@ -1,15 +1,14 @@
 # Rocky runtime image pins
 
 This table records the accepted live container image references on Rocky VM9100
-captured read-only on 23 December 2026. Repository declarations and bootstrap
-role defaults preserve these pins until each service is upgraded individually
-through the separate upgrade programme with fresh recovery points and staged
-rollback validation. Merged Renovate updates are not permission to change a
-running Rocky service.
-
-The promoted application declarations, monitoring/foundation service
-declarations and NetBox/Infisical bootstrap defaults use these accepted
-references. The phase-1 mount guard fixture is intentionally excluded.
+captured read-only on 23 December 2026. The monitoring/foundation declarations
+updated in this change and the NetBox/Infisical bootstrap defaults preserve
+these pins; the promoted Rocky application declarations in PR #800 preserve the
+remaining accepted application references. Merged Renovate updates are not
+permission to change a running Rocky service, and canonical `main` declarations
+not updated here may still differ from the recorded live state until that
+promotion is merged. Any difference requires the cutover guide's digest check
+before activation. The phase-1 mount guard fixture is intentionally excluded.
 
 | Container | Accepted image reference | Live state |
 | --- | --- | --- |
@@ -56,3 +55,17 @@ Infisical and Infisical Redis keep the digest-pinned references recorded in
 `ansible/roles/infisical/defaults/main.yml`; their live units reference the same
 digests. NetBox, NetBox PostgreSQL and NetBox Redis retain the accepted live tag
 pins in `ansible/roles/netbox/defaults/main.yml`.
+
+Stash is a known mismatch on this branch: the accepted live reference is
+`ghcr.io/hotio/stash:release-v0.31.1@sha256:ea8cc23cdd9384c9de8015607343a0cf16c21aa502a57c4310f6b2754c041c5f`,
+while both the canonical declaration and the Rocky cutover candidate still
+declare `ghcr.io/hotio/stash:release-v0.32.1`. PR #800 promotes the accepted
+Rocky declaration with the live digest; until it merges, preserve the live
+Stash image and perform the cutover guide's required digest check before
+activation. Do not treat the current branch declarations as preserving the
+live Stash pin.
+
+The legacy `alloy.targets.workers` placement retains the previously declared
+`docker.io/grafana/alloy:v1.23.0` image so a worker deployment does not select
+the older accepted Rocky `alloy-mgt` pin by inheritance. Only the Rocky
+`alloy-mgt`/native collector pins use `v1.21.3` as recorded above.
