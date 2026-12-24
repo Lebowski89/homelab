@@ -74,7 +74,6 @@ prometheus_availability_direct_http_targets:
 prometheus_availability_icmp_hosts:
   - dns03
   - mgt
-  - unraid
   - plex
   - pve1
   - pg95

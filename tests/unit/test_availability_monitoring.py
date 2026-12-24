@@ -142,6 +142,8 @@ def test_catalogue_variants_special_urls_and_categories_are_preserved():
 
 def test_host_and_tcp_targets_come_from_inventory_and_prometheus_configuration():
     model = availability_model()
+    assert "unraid" not in model["vars"]["prometheus_availability_icmp_hosts"]
+    assert "ping.unraid" not in by_monitor_id(model["icmp"])
     expected_icmp = {f"ping.{name}" for name in model["vars"]["prometheus_availability_icmp_hosts"]}
     expected_tcp = {f"tcp.{name}" for name in model["vars"]["prometheus_availability_tcp_targets"]}
     expected_postgres_hosts = {"pg95", "pg96", "pg97"}

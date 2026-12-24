@@ -6,7 +6,9 @@ Rocky during the rehearsal is `phase1rocky`, created on the disposable 8 GiB
 virtual disk with serial `PHASE1ZFS9100`. Guest power state and the scratch disk
 are temporary Proxmox changes outside the VM's OpenTofu configuration.
 See [application rehearsal and cutover](rocky-storage-cutover.md) for the
-later bridge repair, application acceptance and production gates.
+later bridge repair, application acceptance and production gates, and
+[Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) for the prepared
+reboot test that must pass before enabling automatic VM startup.
 
 ## OpenZFS and NFS
 

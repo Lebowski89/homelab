@@ -376,6 +376,20 @@ def test_loki_private_ingest_route_and_clients_render_end_to_end():
     assert "schema: v13" in loki_config
 
 
+def test_rootful_alloy_mgt_collects_native_technitium_logs_from_its_owner():
+    config = (
+        Environment(loader=FileSystemLoader(SERVICE_COMMON_ROLE_DIR / "templates"), undefined=StrictUndefined)
+        .get_template("configs/alloy-mgt.alloy.j2")
+        .render(
+            **TEST_HOST_CONTEXT,
+            services_internal_zone="private.example.internal",
+            services_private_https_port=9443,
+        )
+    )
+    targets = owned_file_targets(config)
+    assert ("/host/rootfs/etc/dns/logs/*.log", "mgt", "technitium") in targets
+
+
 def test_runtime_only_apps_do_not_gain_duplicate_file_logging():
     authelia_service = load_service("authelia")
     authelia_config = (REPO_ROOT / "ansible/roles/service_common/templates/configs/proxy/authelia/config.yml.j2").read_text()

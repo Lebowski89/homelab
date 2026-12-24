@@ -736,3 +736,10 @@ rollback checkpoint.
    Resume dependent integrations and the recorded schedules after
    their dependencies pass acceptance. Keep one active owner of
    each production state, pool and IP address throughout rollback.
+5. Re-render and restart Prometheus from the restored rollback configuration
+   with `prometheus_haproxy_worker_scrape_enabled=true` so the `haproxy` job
+   includes the restored worker target (`haproxy:8405` for Docker Swarm, or
+   `prometheus_worker_metrics_address` with `instance: haproxy:8405` for
+   Podman). Confirm the rendered job contains both the controller target and
+   the restored worker target before starting Prometheus, so
+   `HAProxyBackendDown` can report restored worker backend failures.

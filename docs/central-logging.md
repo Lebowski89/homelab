@@ -48,12 +48,13 @@ It never opens Podman sockets or user runtime directories. This journal also inc
 services, so journal streams deliberately do not receive a blanket
 `runtime="podman"` label.
 
-On mgt, these journal duties belong to the native package-managed Alloy agent.
-The separate rootful `alloy-mgt` Quadlet reads the declared application files and
-Traefik access log using `alloy-mgt.alloy.j2`. Native Node Exporter supplies
-primary host metrics. The Quadlet retains the Unix memory and uname collectors
-so the Node Exporter Full dashboard can select mgt and query zswap under
-`job="alloy-unix"`.
+On mgt and Rocky, these journal duties belong to the native package-managed
+Alloy agent. The separate rootful `alloy-mgt` Quadlet reads the declared
+application files and Traefik access log using `alloy-mgt.alloy.j2`, including
+native Technitium `/etc/dns/logs/*.log` on the controller host. Native Node
+Exporter supplies primary host metrics. The Quadlet retains the Unix memory and
+uname collectors so the Node Exporter Full dashboard can select mgt and query
+zswap under `job="alloy-unix"`.
 Worker Docker Alloy retains its local
 Docker stdout/file/exporter responsibilities and excludes mgt. Keep both mgt
 collectors and their separate state/configuration; their names alone do not make
@@ -124,7 +125,7 @@ compressed, backup, debug, trace, and unrelated log trees.
 | ImageMaid | `/config/logs/imagemaid.log` | `<plex-appdata>/imagemaid/logs/imagemaid.log` | text | ImageMaid v1.2.0 logger |
 | Seerr | `/app/config/logs/seerr.log` | `<controller-appdata>/seerr/logs/seerr.log` | text | stable active symlink to Seerr dated log; archives excluded |
 | UniFi | `/var/log/unifi/server.log` | `<controller-appdata>/unifi-os/var-log/unifi/server.log` | text | selected active Network Server operational log |
-| Technitium | `/etc/dns/logs/*.log` | `<local-appdata>/technitium/logs/*.log` | text | daily operational logs, seven-day managed retention |
+| Technitium | `/etc/dns/logs/*.log` | `/etc/dns/logs/*.log` for native service; `<local-appdata>/technitium/logs/*.log` for container service | text | daily operational logs, seven-day managed retention |
 
 The less-obvious selections were checked against the versions pinned by the
 catalog: NZBHydra2 Hotio `release-v8.9.0` uses its `/config/app` data folder,
