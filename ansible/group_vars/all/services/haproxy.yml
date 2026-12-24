@@ -77,7 +77,7 @@ haproxy:
       tags:
         - mgt-haproxy
       name: haproxy
-      image: "docker.io/library/haproxy:3.4-alpine@sha256:7af8255207ee9964ccb4eec8ce4b7a40b777769665e3ae83897fb01b24d8a43a"
+      image: "docker.io/library/haproxy:3.5-alpine@sha256:41d4b184a81d499ecd2fbb5cd3e268a7c93d7c0a4398c26133e1efada4766cd4"
       user: "99:99"
       command:
         - "-W"
