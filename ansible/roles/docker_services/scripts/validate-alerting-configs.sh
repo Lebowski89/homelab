@@ -91,7 +91,7 @@ for idx, group in enumerate(node_groups, start=1):
     groups[group] = [host]
     hostvars[host] = {"local_ip": f"192.0.2.{idx}"}
 
-availability_hosts = ["dns01", "dns02", "dns03", "mgt", "unraid", "plex", "pve1", "pg95", "pg96", "pg97"]
+availability_hosts = ["dns01", "dns02", "dns03", "mgt", "unraid", "rocky", "plex", "pve1", "pg95", "pg96", "pg97"]
 for idx, host in enumerate(availability_hosts, start=20):
     hostvars[host] = {"local_ip": f"192.0.2.{idx}"}
 groups["tags_postgres"] = ["pg95", "pg96", "pg97"]

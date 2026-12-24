@@ -5,7 +5,7 @@ prometheus_node_exporter_inventory_groups:
 
 prometheus_node_exporter_port: 9100
 
-prometheus_blackbox_exporter_address: "{{ hostvars[services_storage_host].local_ip }}:22622"
+prometheus_blackbox_exporter_address: "{{ hostvars[blackbox_exporter.deploy.hosts].local_ip }}:{{ blackbox_exporter.ports.probe.published }}"
 
 # Transitional protected worker relay; keep the existing scrape instance labels.
 prometheus_worker_metrics_address: "{{ hostvars[services_storage_host].local_ip }}:{{ haproxy.targets.workers.ports.metrics.published }}"

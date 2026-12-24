@@ -46,7 +46,7 @@ def availability_model(services=None):
     if services is None:
         services = load_services()
     selected = catalog.service_catalog_effective(services, "mgt")
-    host_names = ["dns01", "dns02", "dns03", "mgt", "unraid", "plex", "pve1", "pg95", "pg96", "pg97"]
+    host_names = ["dns01", "dns02", "dns03", "mgt", "unraid", "rocky", "plex", "pve1", "pg95", "pg96", "pg97"]
     hostvars = {host: {"local_ip": f"192.0.2.{index}"} for index, host in enumerate(host_names, start=1)}
     variables = {
         **services,
@@ -138,6 +138,25 @@ def test_catalogue_variants_special_urls_and_categories_are_preserved():
     assert targets["http.proxmox"]["targets"][0].endswith(":8006")
     assert targets["http.proxmox"]["labels"]["module"] == "http_private"
     assert targets["http.wallos-private"]["labels"]["category"] == "Finance"
+
+
+def test_blackbox_probe_address_follows_canonical_exporter_placement():
+    exporter = load_services()["blackbox_exporter"]
+    expression = yaml.safe_load(PROMETHEUS_VARS_PATH.read_text())["prometheus_blackbox_exporter_address"]
+    rendered = (
+        NativeEnvironment(undefined=StrictUndefined)
+        .from_string(expression)
+        .render(
+            blackbox_exporter=exporter,
+            services_storage_host="unraid",
+            hostvars={
+                "unraid": {"local_ip": "192.0.2.20"},
+                "rocky": {"local_ip": "192.0.2.46"},
+            },
+        )
+    )
+    assert exporter["deploy"]["hosts"] == "rocky"
+    assert rendered == f"192.0.2.46:{exporter['ports']['probe']['published']}"
 
 
 def test_host_and_tcp_targets_come_from_inventory_and_prometheus_configuration():
