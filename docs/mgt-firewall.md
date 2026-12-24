@@ -65,10 +65,16 @@ address, while the protected TCP publication supplies reachability; the ZNC
 HTTPS route does not proxy IRC. Preserve the separately protected direct IRC
 publication and its qualified caller binding.
 
-HTTPS ingress, Forgejo SSH, DNS, SSH, Swarm, UniFi and unrelated media/database
-publications retain existing policy. This guards host publications, including
-their DNAT paths; unpublished overlay/container-address access remains under
-existing policy. Conventional Fedora 43–45 and Rocky 10 use the same profile
+Unclassified HTTPS ingress, Forgejo SSH, DNS, SSH, Swarm, UniFi and unrelated
+media/database publications retain existing policy. A private publication may
+explicitly declare exact `ingress: [{interface, cidr}]` sources to preserve an
+approved edge listener allowlist while retaining local UID/root denial. Provider
+backend restrictions are declared through top-level `firewall.egress` and guard
+exact group-resolved remote destinations for only the provider's local/rootless
+identity. These declarations guard host publications, including their DNAT paths;
+unpublished overlay/container-address access remains under existing policy.
+Native local identities pinned in `service_firewall_local_callers` join the same
+exact UID/cgroup and confirmation contract. Conventional Fedora 43–45 and Rocky 10 use the same profile
 under the [RPM coexistence prerequisites](service-firewall.md#fedora-and-rocky-prerequisites).
 The final consolidated-host firewall remains deferred; runtime installation does
 not establish application readiness.

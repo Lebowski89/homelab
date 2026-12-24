@@ -98,6 +98,11 @@ haproxy:
           published: 18405
           target: 8405
           protocol: tcp
+      firewall:
+        egress:
+          - name: postgres_backends
+            port: 5432
+            group: tags_postgres
       paths:
         - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/haproxy"
           state: directory

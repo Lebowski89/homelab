@@ -17,8 +17,27 @@ podman_docker_iptables_compatibility: true
 podman_services_persist_shared_selinux: true
 
 # Rocky hosts the migrated callers and providers together; use the managed
-# local identity firewall profile rather than transitional custom guards.
+# local identity firewall profile rather than transitional custom guards. These
+# are the observed, reviewed native local callers for the Traefik HTTPS
+# publication; lifecycle reconciliation still verifies account UID and cgroup.
 service_firewall_local_identity: true
+service_firewall_local_callers:
+  controller:
+    kind: local
+    phase: native
+    account: rocky
+    uid: 1000
+    cgroup: user.slice/user-1000.slice
+    verified: true
+    restart_verified: true
+  alloy-native:
+    kind: local
+    phase: native
+    account: alloy
+    uid: 993
+    cgroup: system.slice
+    verified: true
+    restart_verified: true
 
 # Rocky's system Python includes psycopg2, so delegated PostgreSQL preparation
 # uses the direct controller interpreter rather than the mgt native wrapper.

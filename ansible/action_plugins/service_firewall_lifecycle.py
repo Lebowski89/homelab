@@ -188,6 +188,8 @@ class ActionModule(ActionBase):
                         else "/etc/skynet-worker-backend-firewall"
                     ),
                 }
+                if plan.get("egress"):
+                    request["egress"] = plan["egress"]
                 if phase == "abort" and "containment_verified" in plan:
                     request["containment_verified"] = plan["containment_verified"]
                 if phase == "probe":

@@ -3,7 +3,9 @@
 Rocky VM9100 hosts the accepted rootless HAProxy PostgreSQL provider and the
 local application database clients. The transitional custom provider
 (`skynet-rocky-postgres-proxy`) and its custom nft guard remain in place until
-the managed equivalent passes staged equivalence and idempotency checks.
+the managed equivalent passes staged equivalence and idempotency checks. The
+supported backend egress declaration and custom-guard retirement procedure are
+covered by [Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
 
 ## Managed declaration
 

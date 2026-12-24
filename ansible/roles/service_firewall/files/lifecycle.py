@@ -35,6 +35,9 @@ def merge(current, request, phase, token, baseline_ports=None):
     policy = deepcopy(current)
     records = policy.setdefault("managed_services", {})
     saved = records.get(service, {})
+    existing_egress = deepcopy(policy.get("egress", []))
+    desired_egress = deepcopy(request.get("egress", []))
+    other_egress = [entry for entry in existing_egress if entry.get("owner") != service]
     if saved.get("runtime"):
         require(
             saved["runtime"]["hosts"] == request["runtime"]["hosts"] and saved["runtime"]["binding"] == request["runtime"]["binding"],
@@ -90,6 +93,8 @@ def merge(current, request, phase, token, baseline_ports=None):
                     require(old["service"] == endpoint["service"], "publication is owned by another service")
                     old["callers"] = sorted(set(old["callers"]) | set(endpoint["callers"]))
                     old["ids"] = sorted(set(old["ids"]) | set(endpoint["ids"]))
+                    if "ingress" in endpoint:
+                        old["ingress"] = deepcopy(endpoint["ingress"])
                 else:
                     policy["endpoints"].append(endpoint)
             updates = deepcopy(request["callers"])
@@ -107,6 +112,14 @@ def merge(current, request, phase, token, baseline_ports=None):
                 # canonical runtime identity, never a shared subnet or root UID.
                 if binding not in bindings:
                     bindings.append(deepcopy(binding))
+            stage_egress = other_egress + [entry for entry in existing_egress if entry.get("owner") == service]
+            for entry in desired_egress:
+                stage_egress = [old for old in stage_egress if old.get("ids") != entry.get("ids")]
+                stage_egress.append(deepcopy(entry))
+            if stage_egress:
+                policy["egress"] = stage_egress
+            else:
+                policy.pop("egress", None)
             record = request["runtime"]
             principal = policy.setdefault("principals", {}).setdefault(record["service"], {})
             principal.update(
@@ -136,7 +149,14 @@ def merge(current, request, phase, token, baseline_ports=None):
                     endpoint["callers"] = sorted(set(endpoint["callers"]) | contributions)
                     keep.append(endpoint)
             policy["endpoints"] = keep
-            referenced = {name for e in keep for name in e["callers"]}
+            final_egress = other_egress + desired_egress if phase == "finish" else other_egress
+            if final_egress:
+                policy["egress"] = final_egress
+            else:
+                policy.pop("egress", None)
+            referenced = {name for e in keep for name in e["callers"]} | {
+                name for entry in policy.get("egress", []) for name in entry["callers"]
+            }
             # Only mechanically added bindings are eligible for pruning. Never
             # discard retained acceptance, operator or rollback evidence.
             for name in list(policy["callers"]):
@@ -495,7 +515,9 @@ def access_transact(store, request, phase, token, runtime):
                     endpoint["callers"] = [c for c in endpoint["callers"] if c != caller]
                     require(endpoint["callers"], "removing this caller would leave an invalid provider ACL; update its declaration first")
             # A baseline/shared reference keeps its mechanical identity too.
-            referenced = any(caller in e["callers"] for e in candidate["endpoints"])
+            referenced = any(caller in e["callers"] for e in candidate["endpoints"]) or any(
+                caller in e["callers"] for e in candidate.get("egress", [])
+            )
             if not referenced:
                 if retained:
                     candidate["callers"][caller] = retained

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import ipaddress
 import json
 import os
 import re
@@ -154,7 +155,8 @@ def test_real_catalog_and_bootstrap_project_only_metadata_and_ignore_tags():
     assert "POISON" not in json.dumps(result)
     assert all(endpoint["callers"] for endpoint in result["endpoints"])
     assert all(endpoint["port"] < 22601 for endpoint in result["endpoints"])
-    assert {record["publication"] for record in result["excluded"]} >= {"web_secure_private", "stun", "adoption"}
+    assert {record["publication"] for record in result["excluded"]} >= {"stun", "adoption"}
+    assert any("traefik/metrics" in endpoint["ids"] for endpoint in result["endpoints"])
 
 
 @pytest.mark.parametrize("forgejo_already_selected", [True, False])
@@ -523,7 +525,21 @@ def packet(**overrides):
 def verdict(table, chain, request, addresses):
     for rule in table[chain]:
         pairs = dict(zip(rule[::2], rule[1::2], strict=True))
-        if any(request.get(flag) != value for flag, value in pairs.items() if flag not in {"-m", "-j", "--comment", "--dst-type"}):
+        matches = True
+        for flag, value in pairs.items():
+            if flag in {"-m", "-j", "--comment", "--dst-type"}:
+                continue
+            actual = request.get(flag)
+            if flag == "-s" and "/" in value:
+                try:
+                    matches = ipaddress.ip_address(actual) in ipaddress.ip_network(value)
+                except ValueError:
+                    matches = False
+            else:
+                matches = actual == value
+            if not matches:
+                break
+        if not matches:
             continue
         if "--dst-type" in pairs and request["destination"] not in addresses:
             continue
@@ -1903,7 +1919,7 @@ def test_actual_batched_preflight_delegation_collection_and_aggregation(tmp_path
     candidate = json.loads(output.read_text())
     assert candidate["mgt_firewall_inputs_verified"] is False
     assert candidate["mgt_firewall_callers"]["traefik"] == [container()]
-    assert candidate["mgt_firewall_callers"].get("qui", []) == []
+    assert candidate["mgt_firewall_callers"]["qui"] == []
     assert candidate["mgt_firewall_callers"]["controller"] == candidate["mgt_firewall_callers"]["recovery"] == []
 
 
@@ -2620,3 +2636,167 @@ def test_actual_install_preflight_preserves_dedicated_account_shell_home(tmp_pat
         env={**os.environ, "ANSIBLE_CONFIG": str(tmp_path / "ansible.cfg"), "ANSIBLE_LOCAL_TEMP": str(tmp_path / "local")},
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_declared_ingress_allows_only_exact_interface_and_source_with_root_denial():
+    candidate = policy(
+        endpoints=[
+            {
+                "port": 18000,
+                "callers": ["traefik"],
+                "ingress": [
+                    {"interface": "eth0", "cidr": "192.0.2.0/24"},
+                    {"interface": "tailscale0", "cidr": "100.64.0.0/10"},
+                ],
+            }
+        ],
+        callers={"traefik": [local()]},
+    )
+    kernel = Kernel()
+    apply(kernel, candidate=candidate)
+    incoming = packet(**{"-s": "192.0.2.50", "-i": "eth0"})
+    assert verdict(kernel.state[4]["mangle"], "SKY-MGT-PRE", incoming, kernel.addresses) == "RETURN"
+    assert verdict(kernel.state[4]["filter"], "SKY-MGT-IN", incoming, kernel.addresses) == "RETURN"
+    assert verdict(kernel.state[4]["filter"], "SKY-MGT-IN", {**incoming, "-s": "198.51.100.50"}, kernel.addresses) == "DROP"
+    assert verdict(kernel.state[4]["filter"], "SKY-MGT-IN", {**incoming, "-s": "100.64.1.50"}, kernel.addresses) == "DROP"
+    remote = packet(**{"-s": "100.64.1.50", "-i": "tailscale0"})
+    assert verdict(kernel.state[4]["mangle"], "SKY-MGT-PRE", remote, kernel.addresses) == "RETURN"
+    assert verdict(kernel.state[4]["filter"], "SKY-MGT-IN", remote, kernel.addresses) == "RETURN"
+    assert verdict(kernel.state[4]["filter"], "SKY-MGT-IN", {**remote, "-s": "192.0.2.50"}, kernel.addresses) == "DROP"
+    loopback_packet = packet(**{"-i": "lo", "-s": "192.0.2.48"})
+    assert verdict(kernel.state[4]["mangle"], "SKY-MGT-OUT", {**loopback_packet, "--uid-owner": "2200"}, kernel.addresses) == "RETURN"
+    assert verdict(kernel.state[4]["mangle"], "SKY-MGT-OUT", {**loopback_packet, "--uid-owner": "0"}, kernel.addresses) == "DROP"
+    assert verdict(kernel.state[4]["filter"], "SKY-MGT-IN", {**loopback_packet, **{"-dport": "18001"}}, kernel.addresses) == "RETURN"
+
+
+def test_provider_egress_allows_only_rootless_provider_uid_to_declared_backends():
+    target = {
+        "ids": ["haproxy/postgres_backends"],
+        "owner": "haproxy:mgt",
+        "service": "haproxy",
+        "port": 5432,
+        "protocol": "tcp",
+        "addresses": ["192.0.2.95", "192.0.2.96", "2001:db8::95"],
+        "callers": ["haproxy"],
+    }
+    caller = {
+        "kind": "service",
+        "runtime": "podman",
+        "phase": "podman",
+        "mode": "rootless",
+        "account": "podman-haproxy",
+        "selector": "haproxy",
+    }
+    candidate = policy(
+        lifecycle=True,
+        endpoints=[{"port": 18000, "callers": ["prometheus"]}],
+        callers={"prometheus": [local(2201, "podman-metrics")], "haproxy": [caller]},
+        egress=[target],
+    )
+    kernel = Kernel()
+    FW.reconcile(
+        candidate,
+        "apply",
+        run=kernel.run,
+        account_lookup=lambda account: SimpleNamespace(pw_uid={"podman-haproxy": 1001, "podman-metrics": 2201}.get(account, 2200)),
+    )
+    outbound = packet(destination="192.0.2.95", **{"-d": "192.0.2.95", "--dport": "5432", "--ctorigdstport": "5432"})
+    for chain, table in [("SKY-MGT-OUT", "mangle"), ("SKY-MGT-LOCAL", "filter")]:
+        assert verdict(kernel.state[4][table], chain, {**outbound, "--uid-owner": "1001"}, kernel.addresses) == "RETURN"
+        assert verdict(kernel.state[4][table], chain, {**outbound, "--uid-owner": "0"}, kernel.addresses) == "DROP"
+        assert verdict(kernel.state[4][table], chain, {**outbound, "--uid-owner": "2200"}, kernel.addresses) == "DROP"
+    other_port = {**outbound, "--dport": "5433"}
+    assert verdict(kernel.state[4]["mangle"], "SKY-MGT-OUT", {**other_port, "--uid-owner": "0"}, kernel.addresses) == "RETURN"
+    unrelated = packet(destination="198.51.100.5", **{"-d": "198.51.100.5", "--dport": "5432"})
+    assert verdict(kernel.state[4]["mangle"], "SKY-MGT-OUT", {**unrelated, "--uid-owner": "0"}, kernel.addresses) == "RETURN"
+    outbound6 = packet(
+        destination="2001:db8::95",
+        **{"-d": "2001:db8::95", "--ctorigdst": "2001:db8::95", "--dport": "5432", "--ctorigdstport": "5432"},
+    )
+    assert verdict(kernel.state[6]["mangle"], "SKY-MGT-OUT", {**outbound6, "--uid-owner": "1001"}, kernel.addresses) == "RETURN"
+    assert verdict(kernel.state[6]["mangle"], "SKY-MGT-OUT", {**outbound6, "--uid-owner": "0"}, kernel.addresses) == "DROP"
+
+
+@pytest.mark.parametrize(
+    "ingress",
+    [
+        None,
+        {},
+        [{"interface": "eth0"}],
+        [{"interface": "eth0", "cidr": "192.0.2.0/24", "extra": True}],
+        [{"interface": "eth0", "cidr": "0.0.0.0/0"}],
+        [{"interface": "eth0", "cidr": "127.0.0.0/8"}],
+        [{"interface": "eth0", "cidr": "192.0.2.1/24"}],
+        [{"interface": "eth0", "cidr": "192.0.2.0/24"}, {"interface": "eth0", "cidr": "192.0.2.0/24"}],
+        [{"interface": "eth0", "cidr": "192.0.2.0/24"}, {"interface": "eth0", "cidr": "192.0.2.0/24"}],
+    ],
+)
+def test_endpoint_ingress_rejects_unsafe_or_ambiguous_sources(ingress):
+    candidate = policy(
+        endpoints=[{"port": 18000, "callers": ["traefik"], "ingress": ingress}],
+        callers={"traefik": [local()]},
+    )
+    with pytest.raises(ValueError):
+        FW.validate_policy(candidate)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"owner": ""},
+        {"port": 0},
+        {"protocol": "udp"},
+        {"addresses": ["192.0.2.95", "192.0.2.95"]},
+        {"addresses": ["192.0.2.0/24"]},
+        {"callers": []},
+    ],
+)
+def test_egress_validation_rejects_unsafe_or_ambiguous_destinations(change):
+    target = {
+        "ids": ["haproxy/postgres_backends"],
+        "owner": "haproxy:mgt",
+        "service": "haproxy",
+        "port": 5432,
+        "protocol": "tcp",
+        "addresses": ["192.0.2.95"],
+        "callers": ["haproxy"],
+        **change,
+    }
+    candidate = policy(
+        endpoints=[{"port": 18000, "callers": ["prometheus"]}],
+        callers={
+            "prometheus": [local(2201, "podman-metrics")],
+            "haproxy": [
+                {
+                    "kind": "service",
+                    "runtime": "podman",
+                    "phase": "podman",
+                    "mode": "rootless",
+                    "account": "podman-haproxy",
+                    "selector": "haproxy",
+                }
+            ],
+        },
+        egress=[target],
+    )
+    with pytest.raises(ValueError):
+        FW.validate_policy(candidate)
+
+
+def test_egress_rejects_nonlocal_or_container_caller_identity():
+    target = {
+        "ids": ["haproxy/postgres_backends"],
+        "owner": "haproxy:mgt",
+        "service": "haproxy",
+        "port": 5432,
+        "protocol": "tcp",
+        "addresses": ["192.0.2.95"],
+        "callers": ["haproxy"],
+    }
+    candidate = policy(
+        endpoints=[{"port": 18000, "callers": ["prometheus"]}],
+        callers={"prometheus": [local(2201, "podman-metrics")], "haproxy": [container()]},
+        egress=[target],
+    )
+    with pytest.raises(ValueError, match="provider egress callers"):
+        FW.validate_policy(candidate)

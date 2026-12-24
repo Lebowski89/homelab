@@ -288,11 +288,22 @@ Check mode creates nothing.
 | `ports` | Mapping or list of mappings | No | `[]` | Both | `docker_services` / `podman_services` | Publishes container ports. |
 | `ports[].exposure` | String enum | New publications | None | Both | `service_firewall` | `public` leaves existing host policy; `private` stages protected TCP access before startup. |
 | `ports[].callers` | List of logical service/target names | Private publications | `[]` | Both | `service_firewall` | Exact authorised callers; targets use `service:target`. No caller list on public ports. |
+| `ports[].ingress` | List of `{interface, cidr}` mappings | No | `[]` | Both | `service_firewall` | Private-only explicit remote ingress allowlist; exact interface and bounded unicast CIDR sources return only for that protected TCP tuple. |
 | `ports[].published` | Integer-like | Yes | None | Both | `docker_services` / `podman_services` | Host port. Podman enforces `1..65535`; Docker requires integer conversion. |
 | `ports[].target` | Integer-like | Yes | None | Both | `docker_services` / `podman_services` | Container port. Podman enforces `1..65535`. |
 | `ports[].protocol` | String enum | No | `tcp` | Both | `docker_services` / `podman_services` | Exactly `tcp` or `udp`. |
 | `ports[].host_ip` | IPv4 string | No | All interfaces | Both | `docker_services` / `podman_services` | Binds a host address. Docker Swarm rejects it; IPv6 is not supported. |
 | `ports[].mode` | String | No | `ingress` | Docker | `docker_services` | Swarm publish mode. Omitted for standalone and rejected by Podman. |
+
+### Firewall egress
+
+| Option | Type | Required | Default | Runtime | Owner | Description |
+| ------ | ---- | -------- | ------- | ------- | ----- | ----------- |
+| `firewall` | Mapping | No | Omitted | Both | `service_firewall` | Runtime-neutral firewall metadata; currently accepts only `egress`. |
+| `firewall.egress` | List of mappings | No | `[]` | Both | `service_firewall` | Protected remote provider backend declarations. |
+| `firewall.egress[].name` | Resource name | Yes | None | Both | `service_firewall` | Unique egress declaration alias within the service. |
+| `firewall.egress[].port` | Integer `1..65535` | Yes | None | Both | `service_firewall` | Exact remote TCP destination port. |
+| `firewall.egress[].group` | Inventory group name | Yes | None | Both | `service_firewall` | Group whose host `local_ip` values become exact destinations; only the selected provider's local/rootless identity can reach them. |
 
 ### Networks and dependencies
 
