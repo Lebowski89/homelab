@@ -13,7 +13,11 @@ Availability dashboard provides the operational view.
   that explicitly expose a private Traefik route. A small override map covers
   non-catalogue bootstrap routes, alternate paths, and direct host endpoints.
 - ICMP and TCP host addresses come from NetBox-backed inventory `local_ip`
-  values.
+  values. The preserved, intentionally stopped Unraid source VM is not an ICMP
+  probe target.
+- The managed HAProxy scrape targets only the active controller metrics
+  listener on port `18405`; the preserved Unraid worker relay (`haproxy:8405`)
+  is retired from managed definitions.
 - PostgreSQL exporter targets come from the `tags_postgres` inventory group.
 - Patroni REST metrics targets come from the same `tags_postgres` inventory
   group and expose role, member state, streaming state, and WAL position.
