@@ -102,6 +102,7 @@ unpackerr:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/unpackerr"
       target: /config
       read_only: false
+      selinux: shared
     media:
       type: bind
       source: "{{ hostvars['rocky'].container_host_data_root }}"

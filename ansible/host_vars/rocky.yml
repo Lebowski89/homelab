@@ -12,6 +12,10 @@ docker_swarm_join_availability: drain
 # Netavark owns scoped rules in the same nf_tables compatibility path as Docker.
 podman_docker_iptables_compatibility: true
 
+# Persist container_file_t contexts only for this host's explicitly owned
+# Podman shared binds. Fedora Plex and other hosts keep runtime-only labels.
+podman_services_persist_shared_selinux: true
+
 # Exact-GUID boot storage sequencing while upstream ZFS import/mount units stay
 # masked. skynet and the phase-1 rehearsal pool are intentionally excluded.
 system_storage_boot_enabled: true

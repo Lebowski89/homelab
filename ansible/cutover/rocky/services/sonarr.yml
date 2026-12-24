@@ -138,6 +138,7 @@ sonarr:
           source: "{{ hostvars['rocky'].container_host_appdata_root }}/sonarr"
           target: /config
           read_only: false
+          selinux: shared
       ################################
       # HEALTH
       ################################
@@ -212,6 +213,7 @@ sonarr:
           source: "{{ hostvars['rocky'].container_host_appdata_root }}/sonarr-4k"
           target: /config
           read_only: false
+          selinux: shared
       ################################
       # HEALTH
       ################################

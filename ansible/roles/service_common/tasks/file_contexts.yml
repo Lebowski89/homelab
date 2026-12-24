@@ -7,6 +7,9 @@
       - service_common_file_context_host in hostvars
       - service_common_file_context_apply is boolean
       - service_common_file_contexts | service_common_file_contexts(service_common_file_context_roots) is sequence
+      - >-
+        service_common_file_context_private_paths
+        | service_common_file_contexts(service_common_file_context_roots) is sequence
 
 - name: Service common file contexts | Inspect target SELinux and platform facts
   ansible.builtin.setup:
@@ -32,6 +35,7 @@
     argv: [readlink, -m, --, "{{ service_common_context_path }}"]
   loop: >-
     {{ ((service_common_file_contexts | map(attribute='path') | list)
+        + (service_common_file_context_private_paths | map(attribute='path') | list)
         + (service_common_file_context_roots | reject('equalto', '') | list)) | unique | list }}
   loop_control:
     loop_var: service_common_context_path
@@ -44,6 +48,10 @@
   ansible.builtin.set_fact:
     service_common_file_context_effective: >-
       {{ service_common_file_contexts | service_common_file_contexts(service_common_file_context_roots,
+           dict(service_common_file_context_resolutions.results | map(attribute='service_common_context_path')
+                | zip(service_common_file_context_resolutions.results | map(attribute='stdout')))) }}
+    service_common_file_context_private_effective: >-
+      {{ service_common_file_context_private_paths | service_common_file_contexts(service_common_file_context_roots,
            dict(service_common_file_context_resolutions.results | map(attribute='service_common_context_path')
                 | zip(service_common_file_context_resolutions.results | map(attribute='stdout')))) }}
 
@@ -70,11 +78,74 @@
   loop_control:
     loop_var: service_common_context_stat
 
+- name: Service common file contexts | Inspect local persistent override file presence
+  when:
+    - service_common_file_context_private_effective | length > 0
+    - service_common_file_context_selinux_status == 'enabled'
+  ansible.builtin.stat:
+    path: /etc/selinux/targeted/contexts/files/file_contexts.local
+    follow: false
+  register: service_common_file_context_local_file
+  delegate_to: "{{ service_common_file_context_host }}"
+
+- name: Service common file contexts | Require a supported local policy store when present
+  when:
+    - service_common_file_context_private_effective | length > 0
+    - service_common_file_context_selinux_status == 'enabled'
+    - service_common_file_context_local_file.stat.exists | default(false)
+  ansible.builtin.assert:
+    that:
+      - service_common_file_context_local_file.stat.isreg | default(false)
+      - not (service_common_file_context_local_file.stat.islnk | default(false))
+    fail_msg: >-
+      The existing local SELinux file-context store must be a regular file, not a symlink
+      or special file; refusing private runtime relabeling because policy can not be verified.
+
+- name: Service common file contexts | Inspect local persistent file-context overrides
+  when:
+    - service_common_file_context_private_effective | length > 0
+    - service_common_file_context_selinux_status == 'enabled'
+    - service_common_file_context_local_file.stat.exists | default(false)
+  ansible.builtin.slurp:
+    src: /etc/selinux/targeted/contexts/files/file_contexts.local
+  register: service_common_file_context_local
+  check_mode: false
+  delegate_to: "{{ service_common_file_context_host }}"
+
+- name: Service common file contexts | Detect stale persistent mappings for private binds
+  ansible.builtin.set_fact:
+    service_common_file_context_local_conflicts: >-
+      {{
+        []
+        if (
+          service_common_file_context_private_effective | length == 0
+          or service_common_file_context_selinux_status != 'enabled'
+          or not (((service_common_file_context_local_file | default({})).stat.exists) | default(false))
+        )
+        else (
+          service_common_file_context_private_effective
+          | service_common_file_context_local_conflicts(service_common_file_context_local.content | b64decode)
+        )
+      }}
+
+- name: Service common file contexts | Reject stale persistent mappings before private runtime relabeling
+  when: service_common_file_context_local_conflicts | length > 0
+  ansible.builtin.assert:
+    that:
+      - service_common_file_context_local_conflicts | length == 0
+    fail_msg: >-
+      Private runtime labeling cannot proceed while persistent SELinux mappings cover
+      {{ service_common_file_context_local_conflicts | map(attribute='path') | unique | join(', ') }}:
+      {{ service_common_file_context_local_conflicts | map(attribute='target') | join(', ') }}.
+      Retire only the exact stale managed mapping with semanage fcontext -d before retrying;
+      do not remove mappings shared with another service or unrelated system policy.
+
 - name: Service common file contexts | Preview persistent label changes
   when:
     - ansible_check_mode
     - service_common_file_context_apply
     - service_common_file_context_selinux_status != 'disabled'
+    - not (service_common_file_context_validate_only | default(false))
   ansible.builtin.debug:
     msg: >-
       Would ensure policy tooling, declare the scoped persistent contexts and restore existing paths.
@@ -85,6 +156,7 @@
     - not ansible_check_mode
     - service_common_file_context_apply
     - service_common_file_context_selinux_status == 'enabled'
+    - not (service_common_file_context_validate_only | default(false))
   block:
     - name: Service common file contexts | Validate policy-tool package support
       ansible.builtin.assert:

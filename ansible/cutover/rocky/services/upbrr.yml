@@ -40,6 +40,7 @@ upbrr:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/upbrr"
       target: /config
       read_only: false
+      selinux: shared
     torrents:
       type: bind
       source: "{{ hostvars['rocky'].container_host_data_root }}/torrents"

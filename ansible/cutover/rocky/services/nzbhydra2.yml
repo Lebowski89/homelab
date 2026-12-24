@@ -83,6 +83,7 @@ nzbhydra2:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/nzbhydra2"
       target: /config
       read_only: false
+      selinux: shared
   ################################
   # INTEGRATIONS
   ################################

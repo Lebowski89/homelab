@@ -42,6 +42,7 @@ blackbox_exporter:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/blackbox-exporter"
       target: /etc/blackbox_exporter
       read_only: true
+      selinux: shared
 
   cap_add:
     - NET_RAW

@@ -16,11 +16,11 @@ volumes:
     selinux: shared
 ```
 
-| `selinux` | Podman / standalone Docker | Docker Swarm |
-| --- | --- | --- |
-| `preserve` (default) | Leave the source's existing labels unchanged. | Leave operator-managed host labels unchanged. |
-| `shared` | Use runtime `:z` relabeling. | Persist `container_file_t:s0` on the declared host path and restore its policy labels. |
-| `private` | Use runtime `:Z` relabeling for one container. | Rejected: Swarm cannot apply private bind-mount relabeling. |
+| `selinux` | Podman | Docker Compose (standalone) | Docker Swarm |
+| --- | --- | --- | --- |
+| `preserve` (default) | Leave the source's existing labels unchanged. | Leave the source's existing labels unchanged. | Leave operator-managed host labels unchanged. |
+| `shared` | Use runtime `:z` sharing. On hosts that explicitly opt into `podman_services_persist_shared_selinux`, also persist `container_file_t:s0` on owned host paths and restore their policy labels. | Use runtime `:z` sharing only. | Persist `container_file_t:s0` on the declared host path and restore its policy labels. |
+| `private` | Use runtime `:Z` relabeling for one container. | Use runtime `:Z` relabeling for one container. | Rejected: Swarm cannot apply private bind-mount relabeling. |
 
 The behavior follows [Podman's volume labeling](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
 and [Docker's bind-mount restrictions](https://docs.docker.com/engine/storage/bind-mounts/#configure-the-selinux-label).
@@ -42,14 +42,42 @@ shared data roots and filesystem-specific policies such as NFS. Arrange and
 verify their access policy explicitly before migration. Declaring `preserve`
 does not verify that the existing policy permits container access.
 
-For Swarm, the Docker adapter requests generic filesystem contexts from
+For Swarm and for opted-in Podman hosts
+(`podman_services_persist_shared_selinux: true`, currently Rocky only), the
+selected runtime adapter requests generic filesystem contexts from
 `service_common` on every declared filesystem host, after publication protection
-is staged. Only Fedora/Rocky with known enabled SELinux state installs the RPM
-policy tools, updates the exact `sefcontext` mapping and restores the owned path.
-New files are reconciled after filesystem preparation and before deployment.
-Restoration does not cross nested filesystems. Policy mappings and labels are
-retained on application removal with the persistent data; retiring them requires
-an explicit storage maintenance decision.
+is staged. Podman performs read-only scope and symlink containment validation
+before filesystem preparation, then applies policy and restores labels after
+filesystem preparation; account-only preparation skips both. Only Fedora/Rocky
+with known enabled SELinux state installs the RPM policy tools, updates the
+exact `sefcontext` mapping and restores the owned path. First deployment creates
+an absent owned bind source during filesystem preparation and then reconciles
+its labels before the container starts; later runs also reconcile newly created
+files. Restoration does not cross nested filesystems.
+Podman hosts that do not opt in, including the existing Fedora Plex paths,
+retain runtime-only `:z`/`:Z` relabeling and are not persistently relabeled.
+Docker Compose standalone uses runtime `:z`/`:Z` only.
+
+Policy mappings and labels are retained on application removal with the
+persistent data; retiring them requires an explicit storage maintenance
+decision. Before changing an owned bind from `shared` to `private`, retire only
+its exact persistent mapping, confirm it is gone, and then deploy the exclusive
+container so runtime `:Z` relabels it:
+
+```bash
+sudo semanage fcontext -d '/opt/appdata/example(/.*)?'
+sudo semanage fcontext -l -C
+```
+
+The role fails closed if a persistent local context still covers a `private`
+source or an existing local policy store cannot be inspected as a regular file,
+because stale `container_file_t:s0` rules would compete with the container's
+exclusive MCS categories. Never remove mappings owned by another service,
+shared storage, or system policy while retiring one managed path.
+Podman `private` binds and mixed shared/private declarations retain runtime-only
+relabeling because a single host context cannot encode each container's
+exclusive MCS categories. Shared media/NFS and externally managed roots remain
+`preserve`.
 
 Temporary preparation containers inherit shared labeling from their current
 service's bind declarations. Private binds are rejected for shared preparation:

@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/20 |
+| Readme update        | 2026/12/24 |
 
 
 
@@ -47,11 +47,12 @@
 | [podman_services_state](defaults/main.yml#L27)   | str | `<multiline value: folded_strip>` |    
 | [podman_services_pull_images](defaults/main.yml#L36)   | bool | `True` |    
 | [podman_services_prepare_execution_only](defaults/main.yml#L37)   | bool | `False` |    
-| [podman_services_managed_namespace_dependents](defaults/main.yml#L38)   | list | `[]` |    
-| [podman_services_traefik_delegate](defaults/main.yml#L39)   | str | `{{ podman_services_controller_host }}` |    
-| [podman_services_traefik_dynamic_dir](defaults/main.yml#L40)   | str | `/opt/traefik/dynamic` |    
-| [podman_services_traefik_dynamic_owner](defaults/main.yml#L41)   | str | `1000` |    
-| [podman_services_traefik_dynamic_group](defaults/main.yml#L42)   | str | `1000` |    
+| [podman_services_persist_shared_selinux](defaults/main.yml#L39)   | bool | `False` |    
+| [podman_services_managed_namespace_dependents](defaults/main.yml#L40)   | list | `[]` |    
+| [podman_services_traefik_delegate](defaults/main.yml#L41)   | str | `{{ podman_services_controller_host }}` |    
+| [podman_services_traefik_dynamic_dir](defaults/main.yml#L42)   | str | `/opt/traefik/dynamic` |    
+| [podman_services_traefik_dynamic_owner](defaults/main.yml#L43)   | str | `1000` |    
+| [podman_services_traefik_dynamic_group](defaults/main.yml#L44)   | str | `1000` |    
 
 
 
@@ -69,7 +70,7 @@
 | Podman services ¦ Initialize service | ansible.builtin.include_tasks | False |  |
 | Podman services ¦ Refuse host listener removal while dependents remain active | service_firewall_lifecycle | True |  |
 | Podman services ¦ Validate explicit storage labeling before mutation | ansible.builtin.set_fact | True |  |
-| Podman services ¦ Validate and prepare declared storage contexts | ansible.builtin.include_role | True |  |
+| Podman services ¦ Validate declared storage contexts before filesystem preparation | ansible.builtin.include_role | True |  |
 | Podman services ¦ Validate managed file policy before mutation | ansible.builtin.include_role | False |  |
 | Podman services ¦ Build application preparation context | ansible.builtin.set_fact | False |  |
 | Podman services ¦ Validate application settings | ansible.builtin.include_role | False |  |
@@ -96,6 +97,7 @@
 | Podman services ¦ Parse ordered literal environment files | ansible.builtin.set_fact | True |  |
 | Podman services ¦ Apply explicit environment overrides | ansible.builtin.set_fact | False |  |
 | Podman services ¦ Configure application | ansible.builtin.include_role | True |  |
+| Podman services ¦ Reconcile declared storage contexts after filesystem preparation | ansible.builtin.include_role | True |  |
 | Podman services ¦ Stop shared-network services before recreate | ansible.builtin.include_tasks | True |  |
 | Podman services ¦ Check service before recreate | ansible.builtin.command | True |  |
 | Podman services ¦ Stop service before recreate | ansible.builtin.systemd_service | True |  |

@@ -67,6 +67,7 @@ recyclarr:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/recyclarr"
       target: /config
       read_only: false
+      selinux: shared
   ################################
   # RUNTIME/LIFECYCLE
   ################################

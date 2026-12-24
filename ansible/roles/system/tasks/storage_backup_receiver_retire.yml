@@ -228,16 +228,14 @@
         loop_var: system_storage_sftp_retire_file
         label: "{{ system_storage_sftp_retire_file.path }}"
 
-    - name: Storage backup receiver retirement | Remove retired repository SELinux mappings
+    - name: Storage backup receiver retirement | Remove obsolete repository SELinux mappings
       community.general.sefcontext:
-        target: "{{ (system_storage_sftp_retire.mountpoint ~ '/repo') | regex_escape }}(/.*)?"
+        target: "{{ (system_storage_sftp_obsolete_mountpoint ~ '/repo') | regex_escape }}(/.*)?"
         setype: skynet_recovery_repo_t
         state: absent
-      when: system_storage_sftp_retire.mountpoint not in system_storage_sftp_desired_mountpoints
-      loop: "{{ system_storage_sftp_retired_receivers }}"
+      loop: "{{ system_storage_sftp_cleanup.obsolete_mountpoints }}"
       loop_control:
-        loop_var: system_storage_sftp_retire
-        label: "{{ system_storage_sftp_retire.name }}"
+        loop_var: system_storage_sftp_obsolete_mountpoint
 
     - name: Storage backup receiver retirement | Remove obsolete sshd port labels when unused
       community.general.seport:

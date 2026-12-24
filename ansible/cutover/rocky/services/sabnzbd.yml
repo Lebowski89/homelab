@@ -81,6 +81,7 @@ sabnzbd:
       source: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd"
       target: /config
       read_only: false
+      selinux: shared
     downloads:
       type: bind
       source: "{{ hostvars['rocky'].container_host_data_root }}/usenet"

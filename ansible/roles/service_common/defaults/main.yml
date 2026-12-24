@@ -29,6 +29,8 @@ service_common_remove_actions: [remove]
 
 # Generic, explicitly delegated filesystem contexts supplied by the current adapter.
 service_common_file_contexts: []
+service_common_file_context_private_paths: []
 service_common_file_context_roots: []
 service_common_file_context_host: ""
 service_common_file_context_apply: false
+service_common_file_context_validate_only: false

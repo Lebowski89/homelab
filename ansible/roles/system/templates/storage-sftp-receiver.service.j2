@@ -1,8 +1,8 @@
 # {{ ansible_managed }}
 [Unit]
 Description=Restricted {{ system_storage_sftp_receiver.name }} backup SFTP receiver
-After=network.target skynet-storage-boot.service
-Requires=skynet-storage-boot.service
+After=network.target {{ system_storage_boot_unit_name | default('skynet-storage-boot.service') }}
+Requires={{ system_storage_boot_unit_name | default('skynet-storage-boot.service') }}
 
 [Service]
 Type=simple

@@ -193,7 +193,7 @@ def discover_importable_pools():
         if not in_config or not stripped:
             continue
         fields = stripped.split()
-        if len(fields) < 2 or fields[0].endswith(":"):
+        if not fields or fields[0].endswith(":"):
             continue
         name = fields[0]
         if name == current["name"] or _VDEV_NAME.match(name):

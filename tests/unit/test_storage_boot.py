@@ -382,6 +382,10 @@ def test_storage_boot_discovery_ignores_raidz_and_draid_vdev_names_and_reads_lea
 	    wwn-0x5000c500dcacd8d9-part1  ONLINE
 	  draid1:4d:12c:0s-0        ONLINE
 	    wwn-0x5000c500c72e15d3-part1  ONLINE
+	  cache
+	    wwn-0x5000c500b36c3d05-part1
+	  spares
+	    wwn-0x5000c500dcacd8d9-part1
 """
     monkeypatch.setattr(module, "run", lambda argv, env=None: output)
     discovered = module.discover_importable_pools()
@@ -390,6 +394,7 @@ def test_storage_boot_discovery_ignores_raidz_and_draid_vdev_names_and_reads_lea
         "/dev/disk/by-id/wwn-0x5000c500dc6fe056-part1",
         "/dev/disk/by-id/wwn-0x5000c500dcacd8d9-part1",
         "/dev/disk/by-id/wwn-0x5000c500c72e15d3-part1",
+        "/dev/disk/by-id/wwn-0x5000c500b36c3d05-part1",
     }
     assert "raidz1-0" not in discovered["7448601789742091833"]["devices"]
     assert "draid1:4d:12c:0s-0" not in discovered["7448601789742091833"]["devices"]
@@ -675,10 +680,23 @@ def test_rocky_protected_receiver_is_isolated_to_approved_dataset_and_identity()
     } in host_vars["system_storage_boot_mounts"]
     assert f"{receiver['name']}-sftp.service" in host_vars["system_storage_boot_before_units"]
     unit_template = (REPO_ROOT / "ansible/roles/system/templates/storage-sftp-receiver.service.j2").read_text()
-    assert "Requires=skynet-storage-boot.service" in unit_template
-    assert "After=network.target skynet-storage-boot.service" in unit_template
     assert "ExecStartPre=/usr/local/bin/skynet-require-zfs" in unit_template
     assert "IPAddressDeny=any" in unit_template
+    render = Environment(undefined=StrictUndefined).from_string(unit_template).render
+    default_unit = render(
+        ansible_managed="Managed by Ansible",
+        system_storage_sftp_receiver=receiver,
+        system_storage_boot_unit_name="skynet-storage-boot.service",
+    )
+    assert "Requires=skynet-storage-boot.service" in default_unit
+    assert "After=network.target skynet-storage-boot.service" in default_unit
+    custom_unit = render(
+        ansible_managed="Managed by Ansible",
+        system_storage_sftp_receiver=receiver,
+        system_storage_boot_unit_name="custom-storage-boot.service",
+    )
+    assert "Requires=custom-storage-boot.service" in custom_unit
+    assert "After=network.target custom-storage-boot.service" in custom_unit
     sshd_template = (REPO_ROOT / "ansible/roles/system/templates/storage-sftp-receiver.conf.j2").read_text()
     assert "AllowUsers {{ system_storage_sftp_receiver.user }}" in sshd_template
     assert "ForceCommand internal-sftp -d /repo" in sshd_template
@@ -748,6 +766,8 @@ def test_receiver_validation_retirement_and_retry_convergence_are_fail_closed():
     assert max(state_assert_index, declaration_assert_index) < cleanup_plan_index < before_state_index < stop_index
     assert stop_index < after_state_index < inactive_assert_index < file_removal_index < firewall_index < marker_update_index
     assert "system_storage_receiver_cleanup" in str(retire[cleanup_plan_index]["ansible.builtin.set_fact"])
+    fcontext_task = next(task for task in retire if task.get("name", "").endswith("Remove obsolete repository SELinux mappings"))
+    assert "system_storage_sftp_cleanup.obsolete_mountpoints" in str(fcontext_task.get("loop"))
     stop_task = retire[stop_index]
     assert "stat.exists" in str(stop_task["when"]) and "not-found" in str(stop_task["when"]) and "inactive" in str(stop_task["when"])
     inactive_task = retire[inactive_assert_index]
@@ -797,6 +817,11 @@ def test_receiver_validation_retirement_and_retry_convergence_are_fail_closed():
     assert marker_index < first_mutation_index < stat_index < start_index < fingerprint_index
     assert "system_storage_sftp_receivers_state_path" in str(receiver[marker_index]["ansible.builtin.copy"]["dest"])
     assert "restarted" in str(receiver[start_index]["ansible.builtin.systemd_service"]["state"])
+    desired_hash_task = next(
+        task for task in receiver if task.get("name", "").endswith("Calculate desired receiver configuration fingerprints")
+    )
+    assert "system_storage_sftp_convergence_file.name" in str(desired_hash_task["ansible.builtin.set_fact"])
+    assert "item.name" not in str(desired_hash_task["ansible.builtin.set_fact"])
     assert not any("Restart storage SFTP receivers" in str(task.get("notify", "")) for task in receiver)
 
 
@@ -840,11 +865,25 @@ def test_receiver_cleanup_preserves_firewall_rules_shared_by_other_receivers():
         {"zone": "public", "source": "192.0.2.20", "port": 2228},
     ]
     assert plan["obsolete_ports"] == [2228]
+    assert plan["obsolete_mountpoints"] == ["/mnt/firecuda/right"]
+    moved = module.system_storage_receiver_cleanup(
+        [previous[0]],
+        [{**previous[0], "mountpoint": "/mnt/firecuda/moved"}],
+    )
+    assert moved["obsolete_mountpoints"] == ["/mnt/firecuda/left"]
     shared = module.system_storage_receiver_cleanup(
         [previous[0]],
-        [{"name": "other", "port": 2227, "firewall_zone": "public", "allowed_sources": ["192.0.2.10", "192.0.2.11"]}],
+        [
+            {
+                "name": "other",
+                "port": 2227,
+                "firewall_zone": "public",
+                "allowed_sources": ["192.0.2.10", "192.0.2.11"],
+                "mountpoint": "/mnt/firecuda/left",
+            }
+        ],
     )
-    assert shared == {"obsolete_firewall_rules": [], "obsolete_ports": []}
+    assert shared == {"obsolete_firewall_rules": [], "obsolete_ports": [], "obsolete_mountpoints": []}
 
 
 @pytest.mark.parametrize(
@@ -928,6 +967,7 @@ def test_rocky_native_config_export_declares_reviewed_paths_and_excludes_image_s
         "etc/exports.d",
         "etc/firewalld",
         "etc/skynet-storage-boot.json",
+        "etc/skynet-storage-sftp-receivers.json",
         "etc/skynet-fedora-protected",
         "etc/selinux/skynet_recovery_sftp.cil",
         "etc/selinux/targeted/contexts/files/file_contexts.local",
@@ -953,6 +993,7 @@ def test_rocky_native_config_export_captures_boot_nfs_selinux_and_receiver_keys_
         "etc/skynet-fedora-protected/authorized_keys": "ssh-ed25519 AAAA fixture\n",
         "etc/ssh/fedora-protected.conf": "Port 2227\n",
         "etc/skynet-storage-boot.json": '{"pools": []}\n',
+        "etc/skynet-storage-sftp-receivers.json": "[]\n",
         "etc/nfs.conf": "[nfsd]\n",
         "etc/nfs.conf.d/90-skynet-plex.conf": "[nfsd]\n",
         "etc/exports.d/skynet-storage.exports": "/mnt/data 192.0.2.1(ro)\n",
