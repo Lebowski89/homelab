@@ -112,7 +112,8 @@ bodies carrying sensitive data, and token values out of the receipt.
 
 Retain one canonical catalogue entry per service, including one entry per
 existing instance. Keep currently deployed image identities pinned for
-cutover. Live Unraid and the catalogue differed for several services,
+cutover; the accepted live pins are recorded in
+[Rocky runtime images](rocky-runtime-images.md). Live Unraid and the catalogue differed for several services,
 including qBittorrent, Qui, Unpackerr, Prowlarr, Recyclarr, RomM, Stash,
 Blackbox Exporter and worker Alloy. Capture each running image digest at the
 final freeze and resolve these differences before rendering Rocky. Preserve
