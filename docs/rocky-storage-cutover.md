@@ -120,6 +120,9 @@ final freeze and resolve these differences before rendering Rocky. Preserve
 existing Infisical declarations, database names, DNS names, Traefik paths
 and published port numbers. Replace Docker overlay aliases with explicit
 managed Rocky endpoints only after proving their protected routes.
+See [Rocky PostgreSQL provider reconciliation](rocky-postgresql-provider.md)
+for the managed provider, caller and staged firewall migration.
+
 The accepted Rocky application declarations are now canonical under
 `ansible/group_vars/all/services/`; the former
 `ansible/cutover/rocky/services/` staging copies are retired. The promotion

@@ -20,6 +20,11 @@ podman_services_persist_shared_selinux: true
 # local identity firewall profile rather than transitional custom guards.
 service_firewall_local_identity: true
 
+# Rocky's system Python includes psycopg2, so delegated PostgreSQL preparation
+# uses the direct controller interpreter rather than the mgt native wrapper.
+ansible_python_interpreter: /usr/bin/python3
+service_common_postgres_operator_context: false
+
 # Guard the accepted FireCuda appdata and rootful Podman graphroot at startup.
 podman_services_host_zfs_paths:
   - {dataset: firecuda, mountpoint: /mnt/firecuda, path: /mnt/firecuda/appdata}

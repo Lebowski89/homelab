@@ -6,6 +6,9 @@ an existing cluster or establish database migration readiness. NetBox's
 `tags_postgres`, node names, primary addresses and existing host variables remain
 authoritative. No service definitions need duplicated OS settings.
 
+Rocky VM9100 uses the [managed rootless HAProxy provider](rocky-postgresql-provider.md)
+and direct system-Python PostgreSQL preparation context documented separately.
+
 | Platform | Installation source and boundary |
 | --- | --- |
 | Debian 12/13; Ubuntu 22.04/24.04/26.04/26.10 | Existing PGDG APT/deb822 path |

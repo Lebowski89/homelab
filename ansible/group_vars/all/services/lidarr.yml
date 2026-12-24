@@ -103,7 +103,7 @@ lidarr:
       app: lidarr
       theme: hotline
   postgres:
-    enable: false
+    enable: true
     host_inventory: rocky
     databases:
       - lidarr-main

@@ -493,7 +493,7 @@ def test_real_arr_targets_use_canonical_host_values_and_preserve_inheritance(ser
     assert rendered["environment"]["PUID"] == "1000"
     assert rendered["environment"]["PGID"] == "1000"
     assert any(path["path"] == f"/mnt/firecuda/appdata{path_suffix}" for path in rendered["paths"])
-    assert rendered["postgres"]["enable"] is False
+    assert rendered["postgres"]["enable"] is True
     assert declarations.count("postgres_user") == 1
     assert declarations.count("postgres_pass") == 1
     assert declarations.count(api_var) == 1

@@ -96,7 +96,7 @@ prowlarr:
       app: prowlarr
       theme: hotline
   postgres:
-    enable: false
+    enable: true
     host_inventory: rocky
     databases:
       - prowlarr-main

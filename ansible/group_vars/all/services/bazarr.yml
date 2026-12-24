@@ -93,7 +93,7 @@ bazarr:
       app: bazarr
       theme: hotline
   postgres:
-    enable: false
+    enable: true
     host_inventory: rocky
     databases:
       - bazarr
