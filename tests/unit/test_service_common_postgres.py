@@ -26,7 +26,7 @@ def normalize(postgres, *, controller="manager", hostvars=None, values=None, che
     return service_common.service_common_postgres_normalize(
         postgres,
         controller,
-        {"manager": {"local_ip": "192.0.2.10"}} if hostvars is None else hostvars,
+        {"manager": {"local_ip": "192.0.2.10"}, "rocky": {"local_ip": "192.0.2.46"}} if hostvars is None else hostvars,
         LIVE_VALUES if values is None else values,
         check_mode,
     )
@@ -247,3 +247,15 @@ def test_adapter_reset_prevents_previous_values_satisfying_later_omitted_declara
     assert "postgres_pass" not in later_adapter_values
     with pytest.raises(AnsibleFilterError, match=r"password_var.*postgres_pass"):
         normalize(later_service["postgres"], values=later_adapter_values)
+
+
+def test_real_rocky_controller_uses_direct_system_python_postgres_context():
+    host_vars = yaml.safe_load((REPO_ROOT / "ansible/host_vars/rocky.yml").read_text())
+    assert host_vars["ansible_python_interpreter"] == "/usr/bin/python3"
+    assert host_vars["service_common_postgres_operator_context"] is False
+    assert (
+        service_common.service_common_postgres_operator_interpreter(
+            host_vars["service_common_postgres_operator_context"], host_vars["ansible_python_interpreter"]
+        )
+        == "/usr/bin/python3"
+    )

@@ -381,3 +381,46 @@ def test_dashboard_replication_section_uses_health_only_in_current_state_panel()
         "patroni_xlog_location",
     ):
         assert metric in replication_queries
+
+
+def test_real_accepted_rocky_patroni_hba_extra_renders_in_cluster_template():
+    group_vars = yaml.safe_load((REPO_ROOT / "ansible/group_vars/tags_postgres.yml").read_text())
+    extras = group_vars["postgres_patroni_pg_hba_extra"]
+    assert "host infisical lebowski89 192.168.80.46/32 scram-sha-256" in extras
+    slots = PATRONI.postgres_patroni_permanent_slots(["pg95", "pg96", "pg97"])
+    rendered = (
+        Environment(undefined=StrictUndefined)
+        .from_string(PATRONI_TEMPLATE_PATH.read_text())
+        .render(
+            postgres_patroni_scope="pg-cluster",
+            postgres_patroni_namespace="/service",
+            postgres_patroni_node_name="pg95",
+            postgres_patroni_restapi_port=8008,
+            local_ip="192.0.2.95",
+            postgres_patroni_etcd_hosts=["192.0.2.95:2379"],
+            postgres_patroni_permanent_slots=slots,
+            postgres_patroni_replication_name="replicator",
+            postgres_patroni_superuser_name="postgres",
+            postgres_patroni_admin_role_name="admin",
+            postgres_patroni_pg_hba_extra=extras,
+            postgres_patroni_primary_start_timeout=60,
+            postgres_patroni_wal_keep_size="1GB",
+            postgres_patroni_max_slot_wal_keep_size="16GB",
+            postgres_patroni_postgres_port=5432,
+            postgres_patroni_data_dir="/var/lib/postgresql/18/main",
+            postgres_patroni_bin_dir="/usr/lib/postgresql/18/bin",
+            postgres_patroni_superuser_pass="FAKE_PASSWORD",
+            postgres_patroni_replication_pass="FAKE_PASSWORD",
+            groups={"tags_postgres": ["pg95", "pg96", "pg97"], "tags_haproxy": ["rocky"]},
+            hostvars={
+                "pg95": {"local_ip": "192.0.2.95"},
+                "pg96": {"local_ip": "192.0.2.96"},
+                "pg97": {"local_ip": "192.0.2.97"},
+                "rocky": {"local_ip": "192.0.2.46"},
+            },
+        )
+    )
+    config = yaml.safe_load(rendered)
+    hba = config["bootstrap"]["dcs"]["postgresql"]["pg_hba"]
+    assert "host infisical lebowski89 192.168.80.46/32 scram-sha-256" in hba
+    assert "host all all 192.0.2.46/32 scram-sha-256" in hba

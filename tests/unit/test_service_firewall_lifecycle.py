@@ -198,11 +198,14 @@ def test_real_canonical_endpoint_declarations_resolve_without_migration_flags(se
         context["services_controller_host"] = "rocky"
     catalog = REAL.catalog()
     values = {}
-    for name in [service, "traefik"]:
-        raw = REAL.CATALOG.service_catalog_merge_target(catalog[name], None)
-        metadata = REAL.COMMON.service_common_requirements_metadata(raw, name)
+    for name, target in [(service, None), ("traefik", None), ("haproxy", "mgt")]:
+        raw = REAL.CATALOG.service_catalog_merge_target(catalog[name], target)
+        metadata = REAL.COMMON.service_common_requirements_metadata(raw, raw.get("name", name))
         values[name] = REAL.resolve(metadata, context)
-    plan = DECL.plan(service, values, controller, ["unraid", "plex"], context["hostvars"])
+    mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_provider_plan_test")
+    provider_plan = mgt_planner.build_plan(catalog, controller, lambda value, defaults: REAL.resolve(value, context), [], context["groups"])
+    provider_endpoints = [entry | {"host": controller} for entry in provider_plan["endpoints"]]
+    plan = DECL.plan(service, values, controller, ["unraid", "plex"], context["hostvars"], provider_endpoints=provider_endpoints)
     assert plan["managed"] and plan["endpoints"][0]["host"] == host
     assert plan["endpoints"][0]["callers"] == ["traefik"]
     assert plan["callers"]["traefik"]["binding"]["account"] == "podman-traefik"
@@ -2427,3 +2430,58 @@ def test_missing_initial_task_location_never_becomes_empty_list_exit_proof():
     with pytest.raises(ValueError, match="task-to-node evidence unavailable"):
         CONTAIN.quiesce_swarm(record, inventory, missing)
     assert not state["stopped"] and not state["removed"]
+
+
+def test_real_rocky_postgres_provider_protects_all_declared_database_clients():
+    catalog, context = REAL.catalog(), REAL.context()
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    context["services_controller_host"] = "rocky"
+    context["local_ip"] = context["hostvars"]["rocky"]["local_ip"]
+    mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_real_rocky_provider")
+    provider_plan = mgt_planner.build_plan(catalog, "rocky", lambda value, defaults: REAL.resolve(value, context), [], context["groups"])
+    endpoint = next(entry for entry in provider_plan["endpoints"] if "haproxy/postgres" in entry["ids"])
+    assert endpoint["port"] == 5432
+    expected_callers = {"controller", "recovery"}
+    client_keys = []
+    for item in REAL.catalog_items(catalog):
+        effective = REAL.CATALOG.service_catalog_merge_target(catalog[item["name"]], item.get("target"))
+        if (effective.get("postgres") or {}).get("enable") is True:
+            expected_callers.add(effective.get("name", item["name"]))
+            client_keys.append(item)
+    assert expected_callers <= set(endpoint["callers"])
+    assert client_keys
+
+    provider_endpoints = [endpoint | {"host": "rocky"}]
+    checked = []
+    for item in client_keys:
+        selected_key = item["name"] + (":" + item["target"] if item.get("target") else "")
+        values = {}
+        for name, target in [(item["name"], item.get("target")), ("traefik", None), ("haproxy", "mgt")]:
+            raw = REAL.CATALOG.service_catalog_merge_target(catalog[name], target)
+            metadata = REAL.COMMON.service_common_requirements_metadata(raw, raw.get("name", name))
+            values[name + (":" + target if target else "")] = REAL.resolve(metadata, context)
+        client_plan = DECL.plan(
+            selected_key, values, "rocky", ["unraid", "plex"], context["hostvars"], provider_endpoints=provider_endpoints
+        )
+        assert client_plan["managed"] is True, selected_key
+        assert any(
+            provider["runtime"]["service"] == "haproxy"
+            and any("haproxy/postgres" in e["ids"] and e["port"] == 5432 for e in provider["endpoints"])
+            for provider in client_plan["providers"]
+        ), selected_key
+        checked.append(selected_key)
+    assert {"bazarr", "qui", "seerr", "authelia:main", "vaultwarden"}.issubset(checked)
+
+    provider_cfg = REAL.resolve(REAL.CATALOG.service_catalog_merge_target(catalog["haproxy"], "mgt"), context)
+    normalized = REAL.PODMAN.podman_service_normalize(provider_cfg, provider_cfg["name"])
+    assert normalized["execution"]["host_id"] == 1001
+    assert normalized["execution"]["host_user"] == "podman-haproxy"
+    assert (
+        normalized["image"]
+        == "docker.io/library/haproxy:3.4-alpine@sha256:7af8255207ee9964ccb4eec8ce4b7a40b777769665e3ae83897fb01b24d8a43a"
+    )
+    quadlet = REAL.render_container(normalized)
+    assert "ReadOnly=true" in quadlet and "DropCapability=ALL" in quadlet
+    assert "NoNewPrivileges=true" in quadlet
+    assert "PublishPort=192.0.2.13:5432:5432/tcp" in quadlet
+    assert "PublishPort=192.0.2.13:18405:8405/tcp" in quadlet
