@@ -507,6 +507,7 @@ def test_actual_optional_projection_and_renderer_without_secret_values(tmp_path,
             "hosts": {
                 "storage": {"local_ip": "192.0.2.20"},
                 "media": {"local_ip": "192.0.2.59"},
+                "rocky": {"local_ip": "192.0.2.46"},
                 "blacktop": {"local_ip": "192.0.2.60"},
                 "manager": {
                     "ansible_connection": "local",
@@ -527,6 +528,7 @@ def test_actual_optional_projection_and_renderer_without_secret_values(tmp_path,
         "services_controller_host": "manager",
         "services_storage_host": "storage",
         "services_plex_host": "media",
+        "services_lan_cidr": "192.0.2.0/24",
         "services_private_https_port": 10443,
         "infisical_postgres_port": 6543,
     }

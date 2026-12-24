@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "ansible/roles/service_firewall"
 
 
-INVENTORY = {"all": ["manager", "storage", "media", "rocky", "blacktop", "dns03"]}
+INVENTORY = {"all": ["manager", "storage", "media", "rocky", "blacktop", "dns03"], "tags_postgres": ["pg95", "pg96", "pg97"]}
 
 
 def execute_account_probe(argv, read):
@@ -91,6 +91,9 @@ def template(value, defaults=None):
             "storage": {"local_ip": "192.0.2.20"},
             "media": {"local_ip": "192.0.2.59"},
             "rocky": {"local_ip": "192.0.2.46"},
+            "pg95": {"local_ip": "192.0.2.95"},
+            "pg96": {"local_ip": "192.0.2.96"},
+            "pg97": {"local_ip": "192.0.2.97"},
         },
     }
     if isinstance(value, dict):
@@ -1772,8 +1775,16 @@ def test_actual_batched_preflight_delegation_collection_and_aggregation(tmp_path
                         "device_roles_storage": {
                             "hosts": {"worker": {"ansible_host": "192.0.2.20", "local_ip": "192.0.2.20", "ansible_user": "root"}}
                         },
+                        "tags_postgres": {
+                            "hosts": {
+                                "pg95": {"ansible_host": "192.0.2.95", "local_ip": "192.0.2.95", "ansible_user": "postgres"},
+                                "pg96": {"ansible_host": "192.0.2.96", "local_ip": "192.0.2.96", "ansible_user": "postgres"},
+                                "pg97": {"ansible_host": "192.0.2.97", "local_ip": "192.0.2.97", "ansible_user": "postgres"},
+                            }
+                        },
                     },
                     "hosts": {
+                        "rocky": {"ansible_host": "192.0.2.46", "local_ip": "192.0.2.46", "ansible_user": "rocky"},
                         "blacktop": {"ansible_host": "192.0.2.60", "local_ip": "192.0.2.60", "ansible_user": "fixture-user"},
                         "plex": {
                             "ansible_host": "192.0.2.59",
@@ -1801,6 +1812,7 @@ def test_actual_batched_preflight_delegation_collection_and_aggregation(tmp_path
     play["vars_files"] = [str(ROOT / "ansible/group_vars/all/services.yml")]
     output = tmp_path / "candidate.json"
     play["vars"].update(
+        services_lan_cidr="192.0.2.0/24",
         services_private_https_port=10443,
         haproxy_preflight_output=str(output),
         haproxy_preflight_window_seconds=window,
@@ -1891,9 +1903,7 @@ def test_actual_batched_preflight_delegation_collection_and_aggregation(tmp_path
     candidate = json.loads(output.read_text())
     assert candidate["mgt_firewall_inputs_verified"] is False
     assert candidate["mgt_firewall_callers"]["traefik"] == [container()]
-    for name in ["qui"]:
-        assert candidate["mgt_firewall_callers"][name][0]["kind"] == "elsewhere"
-        assert candidate["mgt_firewall_callers"][name][0]["route_verified"] is False
+    assert candidate["mgt_firewall_callers"].get("qui", []) == []
     assert candidate["mgt_firewall_callers"]["controller"] == candidate["mgt_firewall_callers"]["recovery"] == []
 
 
@@ -2423,6 +2433,7 @@ def test_actual_ansible_loader_guards_readme_and_offline_recovery(tmp_path, oper
         "mgt_firewall_active_endpoints": ["traefik/metrics" if operation == "install-real" else "example/backend"],
         "mgt_firewall_callers": {},
         "mgt_firewall_inputs_verified": verified,
+        "services_lan_cidr": "192.0.2.0/24",
         "services_private_https_port": 10443,
     }
     playbook = [{"name": "Local mgt guard harness", "hosts": "manager", "gather_facts": False, "vars": variables, "tasks": tasks}]
@@ -2433,9 +2444,14 @@ def test_actual_ansible_loader_guards_readme_and_offline_recovery(tmp_path, oper
                 "manager": {"ansible_connection": "local", "local_ip": "192.0.2.48"},
                 "storage": {"ansible_connection": "local", "local_ip": "192.0.2.20"},
                 "media": {"ansible_connection": "local", "local_ip": "192.0.2.59"},
+                "rocky": {"ansible_connection": "local", "local_ip": "192.0.2.46"},
                 "blacktop": {"ansible_connection": "local", "local_ip": "192.0.2.70"},
+                "pg95": {"ansible_connection": "local", "local_ip": "192.0.2.95"},
+                "pg96": {"ansible_connection": "local", "local_ip": "192.0.2.96"},
+                "pg97": {"ansible_connection": "local", "local_ip": "192.0.2.97"},
             }
-        }
+        },
+        "tags_postgres": {"hosts": {"pg95": {}, "pg96": {}, "pg97": {}}},
     }
     (tmp_path / "inventory.yml").write_text(yaml.safe_dump(inventory))
     cfg = tmp_path / "ansible.cfg"
