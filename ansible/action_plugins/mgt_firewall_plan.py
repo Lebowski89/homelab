@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
@@ -22,6 +23,7 @@ def load(path, name):
 
 CATALOG = load(ANSIBLE / "filter_plugins/service_catalog.py", "mgt_firewall_catalog")
 HELPER = load(ANSIBLE / "roles/service_firewall/files/mgt-firewall.py", "mgt_firewall_validation")
+DECL = load(ANSIBLE / "roles/service_firewall/files/declarations.py", "mgt_firewall_declarations")
 
 
 def bootstrap_metadata(role, defaults, template, inventory_groups):
@@ -45,7 +47,7 @@ def bootstrap_metadata(role, defaults, template, inventory_groups):
     return result
 
 
-def build_plan(services, controller, template, bootstrap, inventory_groups):
+def build_plan(services, controller, template, bootstrap, inventory_groups, hostvars=None):
     """Derive all private endpoints/callers independently of selector tags.
 
     Raw application environments and secrets never enter the templar. Named
@@ -54,7 +56,7 @@ def build_plan(services, controller, template, bootstrap, inventory_groups):
     """
     if not isinstance(services, Mapping):
         raise ValueError("service catalog must be a mapping")
-    records, principals = [], {}
+    records, principals, egress = [], {}, []
     logical_names = {}
     database_callers = set()
     for key, base in services.items():
@@ -73,21 +75,21 @@ def build_plan(services, controller, template, bootstrap, inventory_groups):
             pg = cfg.get("postgres", {}).get("enable", False)
             if type(pg) is not bool:
                 raise ValueError(f"{key}: PostgreSQL enable must be boolean")
-            metadata = template(
-                {
-                    "name": cfg.get("name", key),
-                    "hosts": cfg.get("deploy", {}).get("hosts"),
-                    "account": cfg.get("deploy", {}).get("execution", {}).get("host_user"),
-                    "ports": cfg.get("ports", {}),
-                    "proxy_port": cfg.get("traefik", {}).get("port"),
-                    "forward_auth": cfg.get("application_prepare", {}).get("handler") == "authelia",
-                    "private_required": bool(
-                        set(cfg.get("operational_requirements", {}).get("acl", [])) & {"mgt_backends", "mgt_receivers", "bootstrap"}
-                    ),
-                    "runtime": cfg.get("runtime", "docker"),
-                },
-                {},
-            )
+            projection = {
+                "name": cfg.get("name", key),
+                "hosts": cfg.get("deploy", {}).get("hosts"),
+                "account": cfg.get("deploy", {}).get("execution", {}).get("host_user"),
+                "ports": cfg.get("ports", {}),
+                "proxy_port": cfg.get("traefik", {}).get("port"),
+                "forward_auth": cfg.get("application_prepare", {}).get("handler") == "authelia",
+                "private_required": bool(
+                    set(cfg.get("operational_requirements", {}).get("acl", [])) & {"mgt_backends", "mgt_receivers", "bootstrap"}
+                ),
+                "runtime": cfg.get("runtime", "docker"),
+            }
+            if "firewall" in cfg:
+                projection["firewall"] = cfg["firewall"]
+            metadata = template(projection, {})
             try:
                 hosts = CATALOG.service_catalog_resolve_hosts(metadata.pop("hosts"), inventory_groups)
             except AnsibleFilterError as error:
@@ -104,6 +106,28 @@ def build_plan(services, controller, template, bootstrap, inventory_groups):
                 database_callers.add(name)
             if metadata["host"] == controller:
                 records.append(metadata)
+                if metadata.get("firewall"):
+                    owner = key + (":" + target if target else "")
+                    declarations = metadata["firewall"].get("egress", []) if isinstance(metadata["firewall"], Mapping) else []
+                    for declaration in declarations:
+                        if not isinstance(declaration, Mapping) or not isinstance(declaration.get("group"), str):
+                            raise ValueError(f"{owner}: firewall.egress group declaration is invalid")
+                        group = declaration["group"]
+                        members = inventory_groups.get(group)
+                        if not isinstance(members, list) or not members:
+                            raise ValueError(f"{owner}: firewall.egress group {group!r} has no inventory hosts")
+                        ordered = sorted(members)
+                        if hostvars is not None:
+                            resolved_hostvars = hostvars
+                        else:
+                            rendered = template(
+                                {"addresses": [f"{{{{ hostvars[{json.dumps(host)}].local_ip }}}}" for host in ordered]},
+                                {},
+                            )
+                            resolved_hostvars = {
+                                host: {"local_ip": address} for host, address in zip(ordered, rendered["addresses"], strict=True)
+                            }
+                        egress.extend(DECL.egress_records(owner, metadata, metadata["name"], resolved_hostvars, inventory_groups))
     for record in bootstrap:
         if record["host"] != controller:
             raise ValueError("bootstrap declarations must address the selected controller")
@@ -206,7 +230,12 @@ def build_plan(services, controller, template, bootstrap, inventory_groups):
     principals.update(
         {"controller": {"inventory_hosts": controller}, "recovery": {"inventory_hosts": "explicit authorized operator inventory host(s)"}}
     )
-    return {"endpoints": sorted(endpoints.values(), key=lambda endpoint: endpoint["port"]), "principals": principals, "excluded": excluded}
+    return {
+        "endpoints": sorted(endpoints.values(), key=lambda endpoint: endpoint["port"]),
+        "egress": egress,
+        "principals": principals,
+        "excluded": excluded,
+    }
 
 
 def select_policy(plan, active, callers, verified, address, host, inventory_addresses):
@@ -216,6 +245,8 @@ def select_policy(plan, active, callers, verified, address, host, inventory_addr
     if set(active) - known:
         raise ValueError("unknown active endpoint IDs: " + ", ".join(sorted(set(active) - known)))
     endpoints = [deepcopy(endpoint) for endpoint in plan["endpoints"] if set(endpoint["ids"]) & set(active)]
+    selected_services = {(endpoint["service"], endpoint["port"]) for endpoint in endpoints}
+    egress = [deepcopy(entry) for entry in plan.get("egress", []) if (entry["service"], entry["port"]) in selected_services]
     policy = {
         "schema": 1,
         "backend": "nf_tables",
@@ -226,6 +257,8 @@ def select_policy(plan, active, callers, verified, address, host, inventory_addr
         "callers": deepcopy(callers),
         "principals": deepcopy(plan["principals"]),
     }
+    if egress:
+        policy["egress"] = egress
     # Remote recovery/controller addresses come from an explicit inventory host.
     # Do not accept arbitrary addresses or source overrides for app SNAT paths.
     for values in policy["callers"].values():
@@ -304,7 +337,14 @@ class ActionModule(ActionBase):
             for role in ["netbox", "infisical"]:
                 defaults = self._loader.load_from_file(str(ANSIBLE / f"roles/{role}/defaults/main.yml"), trusted_as_template=True)
                 bootstrap.extend(bootstrap_metadata(role, defaults, template, task_vars["groups"]))
-            plan = build_plan(task_vars[args["source_var"]], args["controller"], template, bootstrap, task_vars["groups"])
+            plan = build_plan(
+                task_vars[args["source_var"]],
+                args["controller"],
+                template,
+                bootstrap,
+                task_vars["groups"],
+                hostvars=task_vars.get("hostvars"),
+            )
             addresses = {host: values.get("local_ip") for host, values in task_vars["hostvars"].items()}
             policy = select_policy(
                 plan, args["active"], args["callers"], args["verified"], args["inventory_address"], args["controller"], addresses

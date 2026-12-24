@@ -194,18 +194,29 @@ def test_concurrent_services_merge_current_policy_under_one_lock(tmp_path, monke
 def test_real_canonical_endpoint_declarations_resolve_without_migration_flags(service, host, controller):
     context = REAL.context()
     context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
-    if controller == "rocky":
-        context["services_controller_host"] = "rocky"
+    context["services_controller_host"] = controller
+    context["local_ip"] = context["hostvars"][controller]["local_ip"]
     catalog = REAL.catalog()
-    values = {}
-    for name, target in [(service, None), ("traefik", None), ("haproxy", "mgt")]:
-        raw = REAL.CATALOG.service_catalog_merge_target(catalog[name], target)
-        metadata = REAL.COMMON.service_common_requirements_metadata(raw, raw.get("name", name))
-        values[name] = REAL.resolve(metadata, context)
+    values = REAL.effective_firewall_catalog(context, controller)
     mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_provider_plan_test")
-    provider_plan = mgt_planner.build_plan(catalog, controller, lambda value, defaults: REAL.resolve(value, context), [], context["groups"])
+    provider_plan = mgt_planner.build_plan(
+        catalog,
+        controller,
+        lambda value, defaults: REAL.resolve(value, context),
+        [],
+        context["groups"],
+        hostvars=context["hostvars"],
+    )
     provider_endpoints = [entry | {"host": controller} for entry in provider_plan["endpoints"]]
-    plan = DECL.plan(service, values, controller, ["unraid", "plex"], context["hostvars"], provider_endpoints=provider_endpoints)
+    plan = DECL.plan(
+        service,
+        values,
+        controller,
+        ["unraid", "plex"],
+        context["hostvars"],
+        provider_endpoints=provider_endpoints,
+        groups=context["groups"],
+    )
     assert plan["managed"] and plan["endpoints"][0]["host"] == host
     assert plan["endpoints"][0]["callers"] == ["traefik"]
     assert plan["callers"]["traefik"]["binding"]["account"] == "podman-traefik"
@@ -1125,7 +1136,8 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
                 assert plan["managed"] and plan["endpoints"]
                 assert all(endpoint["callers"] for endpoint in plan["endpoints"])
             else:
-                assert not plan["managed"]
+                assert not plan["endpoints"]
+                assert plan["managed"] == bool(plan["providers"])
         for caller in plan.get("callers", {}).values():
             if "metadata" in caller:
                 REAL.PODMAN.podman_service_normalize(caller["metadata"], caller["service"])
@@ -2438,7 +2450,14 @@ def test_real_rocky_postgres_provider_protects_all_declared_database_clients():
     context["services_controller_host"] = "rocky"
     context["local_ip"] = context["hostvars"]["rocky"]["local_ip"]
     mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_real_rocky_provider")
-    provider_plan = mgt_planner.build_plan(catalog, "rocky", lambda value, defaults: REAL.resolve(value, context), [], context["groups"])
+    provider_plan = mgt_planner.build_plan(
+        catalog,
+        "rocky",
+        lambda value, defaults: REAL.resolve(value, context),
+        [],
+        context["groups"],
+        hostvars=context["hostvars"],
+    )
     endpoint = next(entry for entry in provider_plan["endpoints"] if "haproxy/postgres" in entry["ids"])
     assert endpoint["port"] == 5432
     expected_callers = {"controller", "recovery"}
@@ -2451,17 +2470,19 @@ def test_real_rocky_postgres_provider_protects_all_declared_database_clients():
     assert expected_callers <= set(endpoint["callers"])
     assert client_keys
 
-    provider_endpoints = [endpoint | {"host": "rocky"}]
+    provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
+    values = REAL.effective_firewall_catalog(context, "rocky")
     checked = []
     for item in client_keys:
         selected_key = item["name"] + (":" + item["target"] if item.get("target") else "")
-        values = {}
-        for name, target in [(item["name"], item.get("target")), ("traefik", None), ("haproxy", "mgt")]:
-            raw = REAL.CATALOG.service_catalog_merge_target(catalog[name], target)
-            metadata = REAL.COMMON.service_common_requirements_metadata(raw, raw.get("name", name))
-            values[name + (":" + target if target else "")] = REAL.resolve(metadata, context)
         client_plan = DECL.plan(
-            selected_key, values, "rocky", ["unraid", "plex"], context["hostvars"], provider_endpoints=provider_endpoints
+            selected_key,
+            values,
+            "rocky",
+            ["unraid", "plex"],
+            context["hostvars"],
+            provider_endpoints=provider_endpoints,
+            groups=context["groups"],
         )
         assert client_plan["managed"] is True, selected_key
         assert any(
@@ -2485,3 +2506,212 @@ def test_real_rocky_postgres_provider_protects_all_declared_database_clients():
     assert "NoNewPrivileges=true" in quadlet
     assert "PublishPort=192.0.2.13:5432:5432/tcp" in quadlet
     assert "PublishPort=192.0.2.13:18405:8405/tcp" in quadlet
+
+
+def test_real_rocky_traefik_and_custom_guard_declarations_match_supported_policy():
+    import yaml
+
+    context = REAL.context()
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    context["services_controller_host"] = "rocky"
+    context["local_ip"] = context["hostvars"]["rocky"]["local_ip"]
+    catalog = REAL.effective_firewall_catalog(context, "rocky")
+
+    plan = DECL.plan(
+        "traefik",
+        catalog,
+        "rocky",
+        ["unraid", "plex"],
+        context["hostvars"],
+        groups=context["groups"],
+    )
+    assert plan["managed"]
+    endpoints = {endpoint["port"]: endpoint for endpoint in plan["endpoints"]}
+    assert set(endpoints) == {8443, 18084}
+    live_callers = {
+        "controller",
+        "alloy-native",
+        "alertmanager",
+        "alloy-mgt",
+        "bazarr",
+        "blackbox-exporter",
+        "grafana",
+        "lidarr",
+        "loki",
+        "nzbhydra2",
+        "prometheus",
+        "prowlarr",
+        "qui",
+        "radarr",
+        "radarr-4k",
+        "recyclarr",
+        "scraparr",
+        "seerr",
+        "sonarr",
+        "sonarr-4k",
+        "sportarr",
+        "unpackerr",
+        "upbrr",
+        "whisparr",
+    }
+    assert set(endpoints[8443]["callers"]) == live_callers
+    assert endpoints[8443]["ingress"] == [
+        {"interface": "eth0", "cidr": "192.0.2.0/24"},
+        {"interface": "tailscale0", "cidr": "100.64.0.0/10"},
+    ]
+    assert endpoints[18084]["callers"] == ["prometheus"]
+    assert plan["callers"]["controller"]["binding"]["uid"] == 1000
+    assert plan["callers"]["controller"]["binding"]["account"] == "rocky"
+    assert plan["callers"]["alloy-native"]["binding"]["uid"] == 993
+    assert plan["callers"]["alloy-mgt"]["binding"]["mode"] == "rootful"
+    assert plan["callers"]["blackbox-exporter"]["binding"]["mode"] == "rootful"
+    for name in live_callers - {"controller", "alloy-native", "alloy-mgt", "blackbox-exporter"}:
+        binding = plan["callers"][name]["binding"]
+        assert binding["runtime"] == "podman" and binding["mode"] == "rootless", name
+        assert binding["account"] == "podman-" + name, name
+
+    raw_catalog = REAL.catalog()
+    raw_context = REAL.context()
+    raw_context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    raw_context["services_controller_host"] = "rocky"
+    raw_context["inventory_hostname"] = "rocky"
+    raw_context["local_ip"] = raw_context["hostvars"]["rocky"]["local_ip"]
+    mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "gate4_provider_and_guard_plan")
+
+    def template(value, defaults):
+        return REAL.resolve(value, raw_context | defaults)
+
+    bootstrap = []
+    for role in ["netbox", "infisical"]:
+        defaults = yaml.safe_load((ROOT / f"ansible/roles/{role}/defaults/main.yml").read_text())
+        bootstrap.extend(mgt_planner.bootstrap_metadata(role, defaults, template, raw_context["groups"]))
+    provider_plan = mgt_planner.build_plan(
+        raw_catalog,
+        "rocky",
+        template,
+        bootstrap,
+        raw_context["groups"],
+        hostvars=raw_context["hostvars"],
+    )
+    by_port = {endpoint["port"]: endpoint for endpoint in provider_plan["endpoints"]}
+    assert by_port[8066]["callers"] == ["controller", "recovery", "traefik"]
+    assert by_port[16381]["callers"] == ["infisical"]
+    assert by_port[18000]["callers"] == ["controller", "recovery", "traefik"]
+    assert by_port[15432]["callers"] == ["netbox", "recovery"]
+    assert by_port[16380]["callers"] == ["netbox"]
+    assert "infisical" in by_port[5432]["callers"]
+    assert provider_plan["egress"] == [
+        {
+            "ids": ["haproxy:mgt/postgres_backends"],
+            "owner": "haproxy:mgt",
+            "service": "haproxy",
+            "port": 5432,
+            "protocol": "tcp",
+            "addresses": ["192.0.2.95", "192.0.2.96", "192.0.2.97"],
+            "callers": ["haproxy"],
+        }
+    ]
+
+    legacy_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"] if endpoint["service"] == "haproxy"]
+    haproxy_plan = DECL.plan(
+        "haproxy:mgt",
+        catalog,
+        "rocky",
+        ["unraid", "plex"],
+        context["hostvars"],
+        legacy_endpoints=legacy_endpoints,
+        groups=context["groups"],
+    )
+    assert haproxy_plan["egress"] == provider_plan["egress"]
+    assert haproxy_plan["callers"]["haproxy"]["binding"]["runtime"] == "podman"
+    assert haproxy_plan["callers"]["haproxy"]["binding"]["mode"] == "rootless"
+
+
+def test_local_firewall_caller_declarations_require_verified_exact_slice_identities():
+    service = {
+        "provider": {
+            "name": "provider",
+            "runtime": "podman",
+            "image": "registry.invalid/nonproduction:1",
+            "deploy": {"hosts": "rocky", "execution": {"mode": "rootless", "host_user": "podman-provider"}},
+            "ports": {
+                "api": {
+                    "exposure": "private",
+                    "callers": ["controller", "client"],
+                    "published": 18443,
+                    "target": 8443,
+                }
+            },
+        },
+        "client": {
+            "name": "client",
+            "runtime": "podman",
+            "image": "registry.invalid/nonproduction:1",
+            "deploy": {"hosts": "rocky", "execution": {"mode": "rootless", "host_user": "podman-client"}},
+        },
+    }
+    hosts = {
+        "rocky": {
+            "local_ip": "192.0.2.46",
+            "service_firewall_local_identity": True,
+            "service_firewall_local_callers": {
+                "controller": {
+                    "kind": "local",
+                    "phase": "native",
+                    "account": "rocky",
+                    "uid": 1000,
+                    "cgroup": "user.slice/user-1000.slice",
+                    "verified": True,
+                    "restart_verified": True,
+                }
+            },
+        }
+    }
+    plan = DECL.plan("provider", service, "rocky", [], hosts, groups={})
+    assert plan["callers"]["controller"]["binding"]["uid"] == 1000
+    assert plan["callers"]["client"]["binding"]["account"] == "podman-client"
+    for change in [
+        {"verified": False},
+        {"restart_verified": False},
+        {"cgroup": None},
+        {"uid": True},
+    ]:
+        invalid = deepcopy(hosts)
+        invalid["rocky"]["service_firewall_local_callers"]["controller"].update(change)
+        with pytest.raises(ValueError):
+            DECL.plan("provider", service, "rocky", [], invalid, groups={})
+
+
+def test_provider_egress_lifecycle_union_preserves_other_services_and_removes_only_owner(tmp_path, monkeypatch):
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    provider = request("database", 5432)
+    provider["endpoints"][0].update(ids=["database/postgres"], destination=5432, callers=["oldapp"])
+    provider["callers"] = {"oldapp": identity("oldapp"), "database": provider["runtime"]}
+    provider["egress"] = [
+        {
+            "ids": ["database/postgres_backends"],
+            "owner": "database",
+            "service": "database",
+            "port": 5432,
+            "protocol": "tcp",
+            "addresses": ["192.0.2.95", "192.0.2.96", "192.0.2.97"],
+            "callers": ["database"],
+        }
+    ]
+    ENGINE.transact(store, provider, "stage", "provider", lambda _: None)
+    ENGINE.transact(store, provider, "finish", "provider", lambda _: None)
+    assert store.current["egress"] == provider["egress"]
+    other = request("utility", 18010)
+    ENGINE.transact(store, other, "stage", "other", lambda _: None)
+    ENGINE.transact(store, other, "finish", "other", lambda _: None)
+    assert store.current["egress"] == provider["egress"]
+    updated = deepcopy(provider)
+    updated["egress"][0]["addresses"] = ["192.0.2.96"]
+    ENGINE.transact(store, updated, "stage", "update", lambda _: None)
+    ENGINE.transact(store, updated, "finish", "update", lambda _: None)
+    assert store.current["egress"] == updated["egress"]
+    removal = updated | {"action": "remove"}
+    ENGINE.transact(store, removal, "prepare_remove", "remove", lambda _: None)
+    assert store.current["egress"] == updated["egress"]
+    ENGINE.transact(store, removal, "remove", "remove", lambda _: None)
+    assert "egress" not in store.current

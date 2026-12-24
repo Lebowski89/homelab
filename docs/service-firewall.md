@@ -143,6 +143,30 @@ needs routing or persistence. Public exposure leaves traffic to existing host
 policy; it never installs a broad ACCEPT rule. Publication metadata is not passed
 to Compose or Quadlets.
 
+A private publication may also declare `ingress` with exact `{interface, cidr}`
+sources when an edge listener intentionally accepts approved remote clients.
+Those sources return only for that protected TCP tuple; unrelated remote
+interface/source traffic and every unauthorised local UID, including root, remain
+denied. Ingress is never a blanket LAN or interface allow. A service may declare
+provider backend egress under the top-level `firewall` mapping:
+
+```yaml
+firewall:
+  egress:
+    - name: postgres_backends
+      port: 5432
+      group: tags_postgres
+```
+
+The planner resolves the referenced inventory group to exact host `local_ip`
+destinations. Only the provider's own exact local/rootless-Podman identity may
+reach those TCP destinations; both address families drop every other local UID
+and forwarded default path remains subject to existing host policy. Native or
+operator identities that are not declarative catalogue services can be pinned in
+the destination host's `service_firewall_local_callers` with exact account, UID,
+persistent slice and explicit verification fields. The lifecycle still resolves
+the account UID/slice at every reconciliation.
+
 Declared rootless caller accounts are allocated/validated without starting user managers or applications. New clients may remain inactive while their provider starts: their traffic stays denied until an exact runtime identity appears. An absent previously managed or legacy accepted Docker caller remains a failed guard. Pending activation is reported, not accepted.
 
 Each policy update rereads the installed union under the same writer lock as the

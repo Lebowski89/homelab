@@ -125,6 +125,8 @@ class ActionModule(ActionBase):
                     value["postgres"] = {
                         k: v for k, v in cfg.get("postgres", {}).items() if k in {"enable", "host", "host_inventory", "port"}
                     }
+                    if "firewall" in cfg:
+                        value["firewall"] = COMMON.service_common_firewall_normalize(cfg["firewall"])
                     value["traefik"] = {
                         k: v for k, v in cfg.get("traefik", {}).items() if k in {"enable", "port", "backend_host_inventory"}
                     }
@@ -193,7 +195,14 @@ class ActionModule(ActionBase):
                 return dict(result, changed=False, ansible_facts={"service_firewall_lifecycle_plan": host_listener_plan})
             workers = [variables["services_storage_host"], variables["services_plex_host"]]
             protected = MGT.build_plan(
-                {key: catalog[key] for key in catalog_keys}, controller, lambda value, defaults: value, bootstrap, variables["groups"]
+                {key: catalog[key] for key in catalog_keys},
+                controller,
+                lambda value, defaults: self._templar.copy_with_new_env(available_variables={**defaults, **variables}).template(
+                    value, fail_on_undefined=True
+                ),
+                bootstrap,
+                variables["groups"],
+                hostvars=variables["hostvars"],
             )
             provider_endpoints = [e | {"host": controller} for e in protected["endpoints"]]
             legacy_endpoints = None
@@ -226,7 +235,16 @@ class ActionModule(ActionBase):
                                     "purpose": "legacy declared worker backend",
                                 }
                             )
-            plan = DECL.plan(selected, catalog, controller, workers, variables["hostvars"], legacy_endpoints, provider_endpoints)
+            plan = DECL.plan(
+                selected,
+                catalog,
+                controller,
+                workers,
+                variables["hostvars"],
+                legacy_endpoints,
+                provider_endpoints,
+                groups=variables["groups"],
+            )
             plan["legacy_publications"] = legacy and (bool(ports) or selected_metadata.get("network_mode") == "host")
             plan["dependents"] = declared_dependents(catalog, selected, plan["runtime"]["service"], controller) if removal else []
             if plan["providers"]:
