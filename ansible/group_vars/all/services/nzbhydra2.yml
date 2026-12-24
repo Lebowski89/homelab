@@ -8,7 +8,7 @@ nzbhydra2:
   runtime: podman
   tags: [usenet, nzbhydra2]
   name: nzbhydra2
-  image: ghcr.io/hotio/nzbhydra2:release-v8.9.0@sha256:5880aa8848fa0c3e096fda9a476989018f9c12df6ac4e4ae90d0ff0c461b2be1
+  image: ghcr.io/hotio/nzbhydra2:release-v9.6.0@sha256:659ac6ccff55eeeababb6caa8c26e79c6b6e0be568250f6e0d37f407bb58caf4
   user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
