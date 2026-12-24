@@ -5,16 +5,12 @@ upbrr:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [torrents, upbrr]
   name: upbrr
-  stack: upbrr
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: ghcr.io/autobrr/upbrr:0.4.2
+  image: ghcr.io/autobrr/upbrr:0.4.1@sha256:b8c8f3744884ab7683e23b7cf57b31ae0d017555bb6d53b109a6546e9aa02ccf
   user: >-
-    {{ hostvars[services_storage_host].container_host_puid }}:{{ hostvars[services_storage_host].container_host_pgid }}
+    1000:1000
   ################################
   # ENVIRONMENT/SECRETS
   ################################
@@ -25,34 +21,31 @@ upbrr:
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    upbrr:
+      driver: bridge
   ports:
     web_backend:
       published: 22620
       target: 7480
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
+      exposure: private
+      callers: [traefik]
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/upbrr"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/upbrr"
       state: directory
       mode: "0755"
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/upbrr"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/upbrr"
       target: /config
       read_only: false
+      selinux: shared
     torrents:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}/torrents"
+      source: "{{ hostvars['rocky'].container_host_data_root }}/torrents"
       target: /data/torrents
       read_only: true
+      selinux: preserve
   ################################
   # INTEGRATIONS
   ################################
@@ -60,17 +53,23 @@ upbrr:
     enable: true
     exposure: private
     port: 22620
+    backend_mode: host
+    backend_host_inventory: "rocky"
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-    backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-upbrr
+      host_id: 24120
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

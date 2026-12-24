@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,52 @@ F = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(F)
 
 
+def legacy_docker_service(catalog, name):
+    """Build the retained Docker/Swarm compatibility fixture from the canonical entry.
+
+    The accepted Rocky promotion changed these services to Podman. These
+    integration fixtures still exercise the supported legacy Docker publication
+    and lifecycle paths, so they project the same real configuration onto the
+    existing Worker Swarm placement.
+    """
+
+    def rewrite(value):
+        if isinstance(value, str):
+            return value.replace("hostvars['rocky']", "hostvars[services_storage_host]").replace(
+                'hostvars["rocky"]', "hostvars[services_storage_host]"
+            )
+        if isinstance(value, dict):
+            return {key: rewrite(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [rewrite(item) for item in value]
+        return value
+
+    service = rewrite(deepcopy(catalog[name]))
+    service["runtime"] = "docker"
+    service["stack"] = name
+    service["deploy"] = {
+        "type": "swarm",
+        "mode": "replicated",
+        "replicas": 1,
+        "profile": "standard",
+        "hosts": "{{ services_storage_host }}",
+    }
+    service["named_networks"] = {"overlay": {"external": True}}
+    if "traefik" in service:
+        service["traefik"]["backend_host_inventory"] = "{{ services_storage_host }}"
+    ports = service.get("ports", {})
+    if isinstance(ports, dict):
+        for port in ports.values():
+            if isinstance(port, dict) and "exposure" in port:
+                port["mode"] = "host"
+    for volume in service.get("volumes", {}).values():
+        volume.pop("selinux", None)
+    if name == "bazarr":
+        service["prep"] = {"postgres": {"host": "haproxy", "port": "5432"}}
+        service["postgres"] = {"enable": True, "databases": ["bazarr"]}
+    return service
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("service_name", ["qbittorrent", "qui"])
 def test_real_swarm_environment_preview_uses_current_service_context(tmp_path, service_name):
@@ -26,6 +73,16 @@ def test_real_swarm_environment_preview_uses_current_service_context(tmp_path, s
     service = F.REAL.resolve(F.REAL.CATALOG.service_catalog_merge_target(F.REAL.catalog()[service_name], None), context)
     active = tmp_path / "active.env"
     active.write_text("NONPRODUCTION active configuration\n")
+    if not service.get("swarm_env_templates"):
+        service["swarm_env_templates"] = [
+            {
+                "src": "configs/qbittorrent/qBittorrent.env.j2" if service_name == "qbittorrent" else "configs/qui.env.j2",
+                "dest": "/opt/stacks/" + service_name + ".env",
+                "mode": "0600",
+                "force": True,
+                **({} if service_name == "qbittorrent" else {"no_log": True}),
+            }
+        ]
     for declaration in service["swarm_env_templates"]:
         declaration["dest"] = str(active)
     task = next(
@@ -48,10 +105,23 @@ def test_real_swarm_environment_preview_uses_current_service_context(tmp_path, s
             [{"hosts": "localhost", "connection": "local", "gather_facts": False, "become": False, "vars": variables, "tasks": [task]}]
         )
     )
+    inventory = tmp_path / "inventory.yml"
+    inventory.write_text(
+        yaml.safe_dump(
+            {
+                "all": {
+                    "hosts": {
+                        "localhost": {"ansible_connection": "local"},
+                        "rocky": {"local_ip": context["hostvars"]["rocky"]["local_ip"]},
+                    }
+                }
+            }
+        )
+    )
     config = tmp_path / "ansible.cfg"
     config.write_text(f"[defaults]\nroles_path={ROOT / 'ansible/roles'}\nvars_plugins_enabled=\nstdout_callback=default\n")
     result = subprocess.run(
-        [str(Path(sys.executable).with_name("ansible-playbook")), "-i", "localhost,", str(playbook), "--tags", "deploy"],
+        [str(Path(sys.executable).with_name("ansible-playbook")), "-i", str(inventory), str(playbook), "--tags", "deploy"],
         cwd=ROOT,
         env={**os.environ, "ANSIBLE_CONFIG": str(config), "ANSIBLE_LOG_PATH": str(tmp_path / "ansible.log")},
         capture_output=True,
@@ -431,7 +501,7 @@ def test_legacy_publication_inspection_handoff(tmp_path, inspection):
     )
     variables = F.REAL.context()
     inventory_hosts = variables.pop("hostvars")
-    variables.pop("groups")
+    groups = variables.pop("groups")
     variables.pop("inventory_hostname")
     for host, values in inventory_hosts.items():
         values["ansible_connection"] = "local"
@@ -441,9 +511,19 @@ def test_legacy_publication_inspection_handoff(tmp_path, inspection):
             ]
     inventory_hosts["blacktop"] = {"ansible_connection": "local"}
     inventory = tmp_path / "inventory.yml"
-    inventory.write_text(yaml.safe_dump({"all": {"hosts": inventory_hosts}}))
+    inventory.write_text(
+        yaml.safe_dump(
+            {
+                "all": {"hosts": inventory_hosts},
+                "tags_postgres": {"hosts": {host: {} for host in groups.get("tags_postgres", [])}},
+            }
+        )
+    )
+    catalog = F.REAL.catalog()
+    catalog["bazarr"] = legacy_docker_service(catalog, "bazarr")
+    catalog["recyclarr"] = legacy_docker_service(catalog, "recyclarr")
     variables.update(
-        svcfiles=F.REAL.catalog(),
+        svcfiles=catalog,
         service_catalog_action="recreate",
         service_catalog_controller_host="mgt",
         service_catalog_dispatch_entry={"name": "bazarr", "runtime": "docker", "dispatch_host": "mgt"},
@@ -690,7 +770,7 @@ m.exit_json(changed=True)
     )
     variables = F.REAL.context()
     hosts = variables.pop("hostvars")
-    variables.pop("groups")
+    groups = variables.pop("groups")
     variables.pop("inventory_hostname")
     for host, values in hosts.items():
         values.update(ansible_connection="local", ansible_python_interpreter=sys.executable)
@@ -702,9 +782,19 @@ m.exit_json(changed=True)
     hosts["mgt"]["service_common_postgres_operator_context"] = False
     hosts["blacktop"] = {"ansible_connection": "local"}
     inventory = tmp_path / "inventory.yml"
-    inventory.write_text(yaml.safe_dump({"all": {"hosts": hosts}}))
+    inventory.write_text(
+        yaml.safe_dump(
+            {
+                "all": {"hosts": hosts},
+                "tags_postgres": {"hosts": {host: {} for host in groups.get("tags_postgres", [])}},
+            }
+        )
+    )
+    catalog = F.REAL.catalog()
+    catalog["bazarr"] = legacy_docker_service(catalog, "bazarr")
+    catalog["recyclarr"] = legacy_docker_service(catalog, "recyclarr")
     variables.update(
-        svcfiles=F.REAL.catalog(),
+        svcfiles=catalog,
         service_catalog_action="recreate",
         service_catalog_controller_host="mgt",
         service_catalog_dispatch_entry={"name": "bazarr", "runtime": "docker", "dispatch_host": "mgt"},

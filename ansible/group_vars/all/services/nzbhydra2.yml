@@ -5,21 +5,18 @@ nzbhydra2:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [usenet, nzbhydra2]
   name: nzbhydra2
-  stack: nzbhydra2
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: ghcr.io/hotio/nzbhydra2:release-v8.9.0
+  image: ghcr.io/hotio/nzbhydra2:release-v8.9.0@sha256:5880aa8848fa0c3e096fda9a476989018f9c12df6ac4e4ae90d0ff0c461b2be1
+  user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
+    PUID: "1000"
+    PGID: "1000"
     UMASK: "022"
   infisical:
     secrets_map:
@@ -68,29 +65,25 @@ nzbhydra2:
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    nzbhydra2:
+      driver: bridge
   ports:
     web_backend:
       published: 22603
       target: 5076
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
+      exposure: private
+      callers: [traefik]
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/nzbhydra2"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/nzbhydra2"
       state: directory
       mode: "0755"
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/nzbhydra2"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/nzbhydra2"
       target: /config
       read_only: false
+      selinux: shared
   ################################
   # INTEGRATIONS
   ################################
@@ -98,17 +91,19 @@ nzbhydra2:
     enable: true
     exposure: private
     port: 22603
+    backend_mode: host
+    backend_host_inventory: "rocky"
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-    backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-nzbhydra2
+      host_id: 24118
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}

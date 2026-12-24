@@ -187,16 +187,22 @@ def test_concurrent_services_merge_current_policy_under_one_lock(tmp_path, monke
     assert {e["port"] for e in json.loads(store.path.read_text())["endpoints"]} == {18100, 18101, 18102}
 
 
-@pytest.mark.parametrize("service,host", [("wallos", "mgt"), ("whisparr", "unraid"), ("qbittorrent", "unraid"), ("qui", "unraid")])
-def test_real_canonical_endpoint_declarations_resolve_without_migration_flags(service, host):
+@pytest.mark.parametrize(
+    "service,host,controller",
+    [("wallos", "mgt", "mgt"), ("whisparr", "rocky", "rocky"), ("qbittorrent", "rocky", "rocky"), ("qui", "rocky", "rocky")],
+)
+def test_real_canonical_endpoint_declarations_resolve_without_migration_flags(service, host, controller):
     context = REAL.context()
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    if controller == "rocky":
+        context["services_controller_host"] = "rocky"
     catalog = REAL.catalog()
     values = {}
     for name in [service, "traefik"]:
         raw = REAL.CATALOG.service_catalog_merge_target(catalog[name], None)
         metadata = REAL.COMMON.service_common_requirements_metadata(raw, name)
         values[name] = REAL.resolve(metadata, context)
-    plan = DECL.plan(service, values, "mgt", ["unraid", "plex"], context["hostvars"])
+    plan = DECL.plan(service, values, controller, ["unraid", "plex"], context["hostvars"])
     assert plan["managed"] and plan["endpoints"][0]["host"] == host
     assert plan["endpoints"][0]["callers"] == ["traefik"]
     assert plan["callers"]["traefik"]["binding"]["account"] == "podman-traefik"
@@ -1055,6 +1061,8 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
 
     planner = load("ansible/action_plugins/service_firewall_plan.py", "lifecycle_catalog_test")
     catalog, context = REAL.catalog(), REAL.context()
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    context["services_controller_host"] = "rocky"
     context["plex_media_nfs_export"] = "192.0.2.20:/media"
     for service in catalog.values():
         if service["runtime"] == "native":
@@ -1071,11 +1079,13 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
         "image": "registry.invalid/nonproduction:1",
         "named_networks": {"newapp": {"driver": "bridge", "external": False}},
         "postgres": {"enable": True},
-        "deploy": {"type": "container", "hosts": "mgt", "execution": {"mode": "rootless", "host_user": "podman-newapp"}},
+        "deploy": {"type": "container", "hosts": "rocky", "execution": {"mode": "rootless", "host_user": "podman-newapp"}},
     }
     planned = []
     entries = REAL.mgt_entries(catalog) + [
-        entry for entry in REAL.catalog_items(catalog) if "arrs" in entry["tags"] or entry["name"] in {"qbittorrent", "qui", "plex"}
+        entry
+        for entry in REAL.catalog_items(catalog)
+        if "arrs" in entry["tags"] or entry["name"] in {"newapp", "qbittorrent", "qui", "plex"}
     ]
     for entry in entries:
         raw = REAL.CATALOG.service_catalog_merge_target(catalog[entry["name"]], entry.get("target"))
@@ -1121,7 +1131,7 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
     pg = next(plan for plan in planned if plan.get("service") == "haproxy:mgt")
     assert "infisical" in next(e for e in pg["endpoints"] if e["port"] == 5432)["callers"]
     assert any(plan.get("legacy_publications") and plan["managed"] for plan in planned)
-    fresh = next(plan for plan in planned if plan["service"] == "newapp")
+    fresh = next(plan for plan in planned if plan.get("service") == "newapp")
     assert not fresh["legacy_publications"]
     assert fresh["managed"] and fresh["callers"]["newapp"]["binding"]["account"] == "podman-newapp"
     assert any(p["runtime"]["name"] == "haproxy:mgt" and p["endpoints"][0]["port"] == 5432 for p in fresh["providers"])

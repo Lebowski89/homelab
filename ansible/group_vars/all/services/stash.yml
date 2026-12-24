@@ -5,22 +5,19 @@ stash:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [media, pgsql, stash]
   name: stash
-  stack: stash
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: ghcr.io/hotio/stash:release-v0.32.1
+  image: ghcr.io/hotio/stash:release-v0.31.1@sha256:ea8cc23cdd9384c9de8015607343a0cf16c21aa502a57c4310f6b2754c041c5f
+  user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
-    UMASK: "022"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
     STASH_CONFIG_FILE: "/config/config.yml"
     STASH_METADATA: "/config/metadata"
   infisical:
@@ -44,59 +41,56 @@ stash:
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    stash:
+      driver: bridge
   ports:
     web_backend:
       published: 22617
       target: 9999
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
+      exposure: private
+      callers: [traefik]
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/stash"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/stash"
       state: directory
       mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/stash/metadata"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/stash/metadata"
       state: directory
       mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/stash/cache"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/stash/cache"
       state: directory
       mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/stash/blobs"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/stash/blobs"
       state: directory
       mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/stash/generated"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/stash/generated"
       state: directory
       mode: "0755"
   templates:
     - src: configs/stash.yml.j2
       no_log: true
-      dest: "{{ hostvars[services_storage_host].container_host_appdata_root }}/stash/config.yml"
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/stash/config.yml"
       mode: "0600"
       force: false
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/stash"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/stash"
       target: /config
       read_only: false
+      selinux: shared
     media:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}"
+      source: "{{ hostvars['rocky'].container_host_data_root }}"
       target: /data
       read_only: false
+      selinux: preserve
   ################################
   # HEALTH
   ################################
   healthcheck:
     test:
       - "CMD-SHELL"
-      - "touch /data/media/adult/.healthcheck && rm -f /data/media/adult/.healthcheck || exit 1"
+      - "s6-setuidgid 1000:1000 /bin/sh -c 'touch /data/media/adult/.healthcheck && rm -f /data/media/adult/.healthcheck || exit 1'"
   ################################
   # INTEGRATIONS
   ################################
@@ -104,17 +98,23 @@ stash:
     enable: true
     exposure: private
     port: 22617
+    backend_mode: host
+    backend_host_inventory: "rocky"
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-    backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-stash
+      host_id: 24123
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

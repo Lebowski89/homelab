@@ -283,6 +283,11 @@ def test_real_service_hosts_paths_and_base_target_inheritance_are_preserved():
             "container_host_appdata_root": "/mnt/user/appdata",
             "container_host_data_root": "/mnt/user/data",
         },
+        "rocky": {
+            "local_ip": "192.0.2.40",
+            "container_host_appdata_root": "/mnt/firecuda/appdata",
+            "container_host_data_root": "/mnt/matrix/data",
+        },
     }
     variables = {
         "services_controller_host": "mgt",
@@ -314,8 +319,8 @@ def test_real_service_hosts_paths_and_base_target_inheritance_are_preserved():
         effective = SERVICE_CATALOG.service_catalog_merge_target(services[service_name], target_name)
         declarations = [entry["var"] for entry in effective["infisical"]["secrets_map"]]
 
-        assert effective["runtime"] == "docker"
-        assert render(effective["deploy"]["hosts"], **variables) == "unraid"
+        assert effective["runtime"] == "podman"
+        assert render(effective["deploy"]["hosts"], **variables) == "rocky"
         assert any(render(path["path"], **variables).endswith(path_suffix) for path in effective["paths"])
         assert declarations.count("postgres_user") == 1
         assert declarations.count("postgres_pass") == 1

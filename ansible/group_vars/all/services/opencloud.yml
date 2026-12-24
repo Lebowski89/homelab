@@ -4,28 +4,21 @@ opencloud:
   ################################
   # IDENTITY
   ################################
+  # Choose the verified recovery dataset and restore existing state before activation.
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [opencloud]
   name: opencloud
-  stack: opencloud
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: opencloudeu/opencloud-rolling:7.5.0
+  image: docker.io/opencloudeu/opencloud-rolling:7.5.0@sha256:6db1cfb06d430a663f16e9f33dcd4596d82a4875be0b4df233c26ce5f667ea74
   user: "1000:1000"
-  entrypoint:
-    - /bin/sh
-  command:
-    - -c
-    - "test -f /etc/opencloud/opencloud.yaml || opencloud init; exec opencloud server"
+  command: [server]
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
   env_file:
-    - /opt/stacks/opencloud.env
+    - "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/config/.opencloud.env"
   infisical:
     secrets_map:
       - var: opencloud_admin_pass
@@ -46,79 +39,58 @@ opencloud:
       - var: smtp_username
         path: "/Porkbun"
         name: SMTP_USER
-  swarm_env_templates:
-    - src: configs/opencloud/opencloud.env.j2
-      no_log: true
-      dest: /opt/stacks/opencloud.env
-      mode: "0600"
-      force: true
-  ################################
-  # CONNECTIVITY
-  ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    opencloud:
+      driver: bridge
   ports:
     web_backend:
       published: 22604
       target: 9200
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
+      exposure: private
+      callers: [traefik]
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/opencloud"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud"
       state: directory
-      owner: "1000"
-      group: "1000"
       mode: "0751"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/opencloud/config"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/config"
       state: directory
-      owner: "1000"
-      group: "1000"
       mode: "0751"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/opencloud/apps"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/apps"
       state: directory
-      owner: "1000"
-      group: "1000"
-      mode: "0751"
-    - path: /mnt/user/opencloud/data
-      state: directory
-      owner: "1000"
-      group: "1000"
       mode: "0751"
   templates:
+    - src: configs/opencloud/opencloud.env.j2
+      no_log: true
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/config/.opencloud.env"
+      mode: "0600"
+      force: true
     - src: configs/opencloud/csp.yaml.j2
-      dest: "{{ hostvars[services_storage_host].container_host_appdata_root }}/opencloud/config/csp.yaml"
-      owner: "1000"
-      group: "1000"
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/config/csp.yaml"
       mode: "0664"
       force: true
     - src: configs/opencloud/banned-password-list.txt.j2
-      dest: "{{ hostvars[services_storage_host].container_host_appdata_root }}/opencloud/config/banned-password-list.txt"
-      owner: "1000"
-      group: "1000"
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/config/banned-password-list.txt"
       mode: "0664"
       force: true
   volumes:
     opencloud_config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/opencloud/config"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/config"
       target: /etc/opencloud
       read_only: false
+      selinux: shared
     opencloud_data:
       type: bind
-      source: /mnt/user/opencloud/data
+      source: /mnt/matrix/opencloud/data
       target: /var/lib/opencloud
       read_only: false
+      selinux: preserve
     opencloud_apps:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/opencloud/apps"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/opencloud/apps"
       target: /var/lib/opencloud/web/assets/apps
       read_only: false
+      selinux: shared
   ################################
   # INTEGRATIONS
   ################################
@@ -126,17 +98,22 @@ opencloud:
     enable: true
     exposure: private
     port: 22604
+    backend_mode: host
+    backend_host_inventory: "rocky"
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-    backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: careful
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-opencloud
+      host_id: 24121
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_mount:
+        dataset: matrix/opencloud
+        mountpoint: /mnt/matrix/opencloud

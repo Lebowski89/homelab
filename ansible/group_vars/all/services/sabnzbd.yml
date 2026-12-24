@@ -5,22 +5,19 @@ sabnzbd:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [usenet, sabnzbd]
   name: sabnzbd
-  stack: sabnzbd
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: ghcr.io/hotio/sabnzbd:release-v5.2.0
+  image: ghcr.io/hotio/sabnzbd:release-v5.1.3@sha256:470101a02fdbf5cee23fc83d535fb1e0a98c0def43ae246d26615a10834d70d4
+  user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
-    UMASK: "022"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
     WEBUI_PORTS: "8080/tcp,8080/udp"
   infisical:
     secrets_map:
@@ -58,81 +55,39 @@ sabnzbd:
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    sabnzbd:
+      driver: bridge
   ports:
     web_backend:
       published: 22613
       target: 8080
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
+      exposure: private
+      callers: [traefik]
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sabnzbd"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd"
       state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/watch"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/.nzb"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/incomplete"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete/lidarr"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete/radarr"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete/radarr-4k"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete/sonarr"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete/sonarr-4k"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete/sportarr"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete/whisparr"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet/complete/nzbhydra"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sabnzbd/sabnzbd.ini.bak"
+      mode: "0700"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd/sabnzbd.ini.bak"
       state: absent
   templates:
     - src: configs/sabnzbd.ini.j2
-      dest: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sabnzbd/sabnzbd.ini"
-      mode: "0664"
-      force: true
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd/sabnzbd.ini"
+      mode: "0600"
+      force: false
       no_log: true
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sabnzbd"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/sabnzbd"
       target: /config
       read_only: false
+      selinux: shared
     downloads:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}/usenet"
+      source: "{{ hostvars['rocky'].container_host_data_root }}/usenet"
       target: /data/usenet
       read_only: false
+      selinux: preserve
   ################################
   # INTEGRATIONS
   ################################
@@ -140,17 +95,23 @@ sabnzbd:
     enable: true
     exposure: private
     port: 22613
+    backend_mode: host
+    backend_host_inventory: "rocky"
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-    backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-sabnzbd
+      host_id: 24134
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

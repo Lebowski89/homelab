@@ -46,7 +46,7 @@ def availability_model(services=None):
     if services is None:
         services = load_services()
     selected = catalog.service_catalog_effective(services, "mgt")
-    host_names = ["dns01", "dns02", "dns03", "mgt", "unraid", "plex", "pve1", "pg95", "pg96", "pg97"]
+    host_names = ["dns01", "dns02", "dns03", "mgt", "unraid", "rocky", "plex", "pve1", "pg95", "pg96", "pg97"]
     hostvars = {host: {"local_ip": f"192.0.2.{index}"} for index, host in enumerate(host_names, start=1)}
     variables = {
         **services,
@@ -140,6 +140,25 @@ def test_catalogue_variants_special_urls_and_categories_are_preserved():
     assert targets["http.wallos-private"]["labels"]["category"] == "Finance"
 
 
+def test_blackbox_probe_address_follows_canonical_exporter_placement():
+    exporter = load_services()["blackbox_exporter"]
+    expression = yaml.safe_load(PROMETHEUS_VARS_PATH.read_text())["prometheus_blackbox_exporter_address"]
+    rendered = (
+        NativeEnvironment(undefined=StrictUndefined)
+        .from_string(expression)
+        .render(
+            blackbox_exporter=exporter,
+            services_storage_host="unraid",
+            hostvars={
+                "unraid": {"local_ip": "192.0.2.20"},
+                "rocky": {"local_ip": "192.0.2.46"},
+            },
+        )
+    )
+    assert exporter["deploy"]["hosts"] == "rocky"
+    assert rendered == f"192.0.2.46:{exporter['ports']['probe']['published']}"
+
+
 def test_host_and_tcp_targets_come_from_inventory_and_prometheus_configuration():
     model = availability_model()
     assert "unraid" not in model["vars"]["prometheus_availability_icmp_hosts"]
@@ -176,7 +195,7 @@ def test_blackbox_modules_capability_and_prometheus_file_sd_wiring():
     env = Environment(undefined=StrictUndefined)
     env.filters["regex_escape"] = re.escape
     rendered = env.from_string(
-        (REPO_ROOT / "ansible/roles/docker_services/templates/configs/prometheus/blackbox.yml.j2").read_text()
+        (REPO_ROOT / "ansible/roles/service_common/templates/configs/prometheus/blackbox.yml.j2").read_text()
     ).render(
         prometheus_blackbox_dns_query_name="adminer.internal.example",
         prometheus_blackbox_dns_expected_a="192.0.2.1",
@@ -260,7 +279,7 @@ def test_alerting_validator_workflow_uses_repository_ansible_core_constraint():
     assert workflow_text.count("      - ansible/filter_plugins/service_catalog.py") == 2
     assert workflow_text.count("      - ansible/group_vars/all/prometheus.yml") == 2
     assert workflow_text.count("      - ansible/group_vars/all/services/**") == 2
-    assert workflow_text.count("      - ansible/roles/docker_services/templates/configs/prometheus/blackbox.yml.j2") == 2
+    assert workflow_text.count("      - ansible/roles/service_common/templates/configs/prometheus/blackbox.yml.j2") == 2
     assert "ansible/group_vars/all/services/alertmanager.yml" not in workflow_text
     assert "ansible/group_vars/all/services/prometheus.yml" not in workflow_text
 

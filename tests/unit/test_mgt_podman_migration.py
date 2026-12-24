@@ -46,12 +46,18 @@ def context():
             "container_host_puid": "1000",
             "container_host_pgid": "1000",
         }
-        for name, number in [("mgt", 10), ("unraid", 11), ("plex", 12)]
+        for name, number in [("mgt", 10), ("unraid", 11), ("plex", 12), ("rocky", 13)]
     }
+    hosts["rocky"]["container_host_data_root"] = "/mnt/matrix/data"
+    for host, number in [("pg95", 95), ("pg96", 96), ("pg97", 97)]:
+        hosts[host] = {"local_ip": f"192.0.2.{number}"}
     return {
         **catalog(),
         "hostvars": hosts,
-        "groups": {"all": ["mgt", "unraid", "plex", "blacktop", "worker", "manager"]},
+        "groups": {
+            "all": ["mgt", "unraid", "plex", "rocky", "blacktop", "worker", "manager"],
+            "tags_postgres": ["pg95", "pg96", "pg97"],
+        },
         "local_ip": hosts["mgt"]["local_ip"],
         "inventory_hostname": "mgt",
         "services_controller_host": "mgt",
@@ -62,6 +68,7 @@ def context():
         "services_plex_host": "plex",
         "services_log_root": "/var/log/skynet",
         "services_internal_zone": "int.example.test",
+        "services_lan_cidr": "192.0.2.0/24",
         "services_private_https_port": 8443,
         "timezone": "Australia/Melbourne",
         "podman_shared_network_name": "mgt-services",
@@ -244,6 +251,24 @@ def test_worker_routes_match_unique_published_ports_without_changing_container_l
         assert worker["stack"] == name
         assert worker["deploy"]["mode"] == "global"
         assert "node.labels.ansible_host != {{ services_controller_host }}" in worker["deploy"]["constraints"]
+    qbittorrent = resolve(CATALOG.service_catalog_merge_target(services["qbittorrent"], None), context())
+    port = qbittorrent["ports"]["web_backend"]
+    env = Environment(loader=FileSystemLoader(ROOT / "ansible/roles/service_common/templates"), undefined=StrictUndefined)
+    rendered = env.get_template("configs/qbittorrent/qBittorrent.env.j2").render(
+        service_common_service=qbittorrent, services_lan_cidr="192.0.2.0/24"
+    )
+    assert f"WEBUI_PORTS={port['target']}/tcp,{port['target']}/udp" in rendered
+    conf = env.get_template("configs/qbittorrent/qBittorrent.conf.j2").render(
+        service_common_service=qbittorrent,
+        service_common_infisical_values={"qbittorrent_user": "NONPRODUCTION", "qbittorrent_api": "NONPRODUCTION_API"},
+        service_common_template_vars={"qbittorrent_pass_pbkdf2": "NONPRODUCTION"},
+        **context(),
+    )
+    assert f"WebUI\\Port={port['target']}" in conf
+    assert "WebUI\\APIKey=NONPRODUCTION_API" in conf
+    assert f"Session\\DefaultSavePath={qbittorrent['volumes']['media']['target']}/completed" in conf
+    assert f"Session\\TempPath={qbittorrent['volumes']['media']['target']}/incoming" in conf
+    assert "172.98.0.0/24;192.0.2.10" in conf
 
 
 def test_dotenv_is_literal_quoted_and_ordered_with_explicit_overrides():

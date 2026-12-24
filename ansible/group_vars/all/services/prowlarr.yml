@@ -5,27 +5,24 @@ prowlarr:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [arrs, pgsql, prowlarr]
   name: prowlarr
-  stack: prowlarr
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: ghcr.io/hotio/prowlarr:release-2.7.0.5723
+  image: ghcr.io/hotio/prowlarr:release-2.6.5.5623@sha256:e8728c6c4c8d11cade29349113f5041bb78cb3ef474d491d78e6b60156af24fe
+  user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
-    UMASK: "022"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
     PROWLARR__APP__INSTANCENAME: "Prowlarr"
     PROWLARR__SERVER__PORT: "9696"
     PROWLARR__AUTH__METHOD: "External"
     FILE__PROWLARR__AUTH__APIKEY: /run/secrets/prowlarr_api_secret
-    PROWLARR__POSTGRES__HOST: "haproxy"
+    PROWLARR__POSTGRES__HOST: "{{ hostvars['rocky'].local_ip }}"
     PROWLARR__POSTGRES__PORT: "5432"
     FILE__PROWLARR__POSTGRES__USER: /run/secrets/postgres_user_secret
     FILE__PROWLARR__POSTGRES__PASSWORD: /run/secrets/postgres_pass_secret
@@ -38,50 +35,54 @@ prowlarr:
         name: API
         secret:
           name: prowlarr_api_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
       - var: postgres_user
         path: "/Postgres"
         name: USER
         secret:
           name: postgres_user_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
       - var: postgres_pass
         path: "/Postgres"
         name: PASS
         secret:
           name: postgres_pass_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
   ################################
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    prowlarr:
+      driver: bridge
   ports:
     web_backend:
       exposure: private
       callers: [traefik]
       published: 22605
       target: 9696
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/prowlarr"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/prowlarr"
       state: directory
       mode: "0755"
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/prowlarr"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/prowlarr"
       target: /config
       read_only: false
+      selinux: shared
     media:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}"
+      source: "{{ hostvars['rocky'].container_host_data_root }}"
       target: /data
       read_only: false
+      selinux: preserve
   ################################
   # INTEGRATIONS
   ################################
@@ -90,24 +91,31 @@ prowlarr:
     exposure: private
     port: 22605
     backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
-  themepark:
-    app: prowlarr
-    theme: hotline
+    backend_host_inventory: "rocky"
+    themepark:
+      app: prowlarr
+      theme: hotline
   postgres:
-    enable: true
+    enable: false
+    host_inventory: rocky
     databases:
       - prowlarr-main
       - prowlarr-log
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-prowlarr
+      host_id: 24115
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

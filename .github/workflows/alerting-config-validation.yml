@@ -9,7 +9,7 @@ on:
       - ansible/group_vars/all/services/**
       - ansible/roles/service_common/templates/configs/alertmanager.yml.j2
       - ansible/roles/service_common/templates/configs/prometheus/**
-      - ansible/roles/docker_services/templates/configs/prometheus/blackbox.yml.j2
+      - ansible/roles/service_common/templates/configs/prometheus/blackbox.yml.j2
       - ansible/roles/docker_services/scripts/validate-alerting-configs.sh
       - ansible/filter_plugins/availability.py
       - ansible/filter_plugins/service_catalog.py
@@ -21,7 +21,7 @@ on:
       - ansible/group_vars/all/services/**
       - ansible/roles/service_common/templates/configs/alertmanager.yml.j2
       - ansible/roles/service_common/templates/configs/prometheus/**
-      - ansible/roles/docker_services/templates/configs/prometheus/blackbox.yml.j2
+      - ansible/roles/service_common/templates/configs/prometheus/blackbox.yml.j2
       - ansible/roles/docker_services/scripts/validate-alerting-configs.sh
       - ansible/filter_plugins/availability.py
       - ansible/filter_plugins/service_catalog.py

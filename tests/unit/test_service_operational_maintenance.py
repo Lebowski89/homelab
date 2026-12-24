@@ -40,7 +40,7 @@ def metadata(name):
 
 
 def worker_fixture():
-    cfg = metadata("whisparr")
+    cfg = metadata("syncthing")
     variables = FIXTURE.context()
     policy = {
         "schema": 1,
@@ -53,23 +53,24 @@ def worker_fixture():
     }
     observed = {
         "Spec": {
-            "Name": "whisparr_whisparr",
-            "Labels": {"com.docker.stack.namespace": "whisparr"},
+            "Name": "syncthing_syncthing",
+            "Labels": {"com.docker.stack.namespace": "syncthing"},
             "TaskTemplate": {"Placement": {"Constraints": cfg["deploy"]["constraints"]}},
         },
         "ports": [
             {
-                "PublishedPort": policy["ports"][0],
-                "TargetPort": cfg["ports"]["web_backend"]["target"],
-                "Protocol": "tcp",
-                "PublishMode": "host",
+                "PublishedPort": port["published"],
+                "TargetPort": port["target"],
+                "Protocol": port.get("protocol", "tcp"),
+                "PublishMode": port.get("mode", "ingress"),
             }
+            for port in cfg["ports"].values()
         ],
     }
     return cfg, variables, policy, observed
 
 
-def test_real_whisparr_endpoint_and_placement_changes_require_explicit_reconciliation(monkeypatch):
+def test_real_syncthing_endpoint_and_placement_changes_require_explicit_reconciliation(monkeypatch):
     cfg, variables, policy, observed = worker_fixture()
     assert CHECK.docker_contract(cfg, observed)["managed"]
     # Inspect a raw catalogue declaration against the existing service's predicate.
@@ -88,7 +89,7 @@ def test_real_whisparr_endpoint_and_placement_changes_require_explicit_reconcili
     action.runtime = lambda metadata, check_ports: CHECK.docker_contract(metadata, observed, check_ports)
     assert action.run(task_vars=variables)["managed"]
     plan = CHECK.WORKER.build_plan(
-        {"whisparr": cfg}, ["unraid", "plex"], variables["hostvars"]["mgt"]["local_ip"], lambda value: value, FIXTURE.context()["groups"]
+        {"syncthing": cfg}, ["unraid", "plex"], variables["hostvars"]["mgt"]["local_ip"], lambda value: value, FIXTURE.context()["groups"]
     )
     CHECK.worker_contract(policy, plan, "unraid", policy["inventory_address"], policy["sources"])
     for field in ["published", "target"]:
@@ -301,7 +302,7 @@ class ActionModule(m.ActionModule):
     variables = {k: variables[k] for k in ["services_controller_host", "services_storage_host", "services_plex_host"]}
     variables.update(
         service_common_service=cfg,
-        service_common_name="whisparr",
+        service_common_name="syncthing",
         service_common_action="recreate",
         service_common_controller_host="mgt",
         # This fixture audits runtime/firewall state; operator entry has its own fixture.

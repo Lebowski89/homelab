@@ -16,6 +16,15 @@ podman_docker_iptables_compatibility: true
 # Podman shared binds. Fedora Plex and other hosts keep runtime-only labels.
 podman_services_persist_shared_selinux: true
 
+# Rocky hosts the migrated callers and providers together; use the managed
+# local identity firewall profile rather than transitional custom guards.
+service_firewall_local_identity: true
+
+# Guard the accepted FireCuda appdata and rootful Podman graphroot at startup.
+podman_services_host_zfs_paths:
+  - {dataset: firecuda, mountpoint: /mnt/firecuda, path: /mnt/firecuda/appdata}
+  - {dataset: firecuda, mountpoint: /mnt/firecuda, path: /mnt/firecuda/appdata/podman/rootful}
+
 # Exact-GUID boot storage sequencing while upstream ZFS import/mount units stay
 # masked. skynet and the phase-1 rehearsal pool are intentionally excluded.
 system_storage_boot_enabled: true

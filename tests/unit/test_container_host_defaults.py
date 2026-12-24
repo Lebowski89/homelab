@@ -477,16 +477,23 @@ def test_real_arr_targets_use_canonical_host_values_and_preserve_inheritance(ser
                     "container_host_appdata_root": "/mnt/user/appdata",
                     "container_host_data_root": "/mnt/user/data",
                 },
+                "rocky": {
+                    "container_host_puid": "1000",
+                    "container_host_pgid": "1000",
+                    "container_host_appdata_root": "/mnt/firecuda/appdata",
+                    "container_host_data_root": "/mnt/matrix/data",
+                    "local_ip": "192.0.2.46",
+                },
                 "manager": {"local_ip": "192.0.2.10"},
             },
         },
     )
     declarations = [entry["var"] for entry in rendered["infisical"]["secrets_map"]]
 
-    assert rendered["environment"]["PUID"] == 99
-    assert rendered["environment"]["PGID"] == 100
-    assert any(path["path"] == f"/mnt/user/appdata{path_suffix}" for path in rendered["paths"])
-    assert rendered["postgres"]["enable"] is True
+    assert rendered["environment"]["PUID"] == "1000"
+    assert rendered["environment"]["PGID"] == "1000"
+    assert any(path["path"] == f"/mnt/firecuda/appdata{path_suffix}" for path in rendered["paths"])
+    assert rendered["postgres"]["enable"] is False
     assert declarations.count("postgres_user") == 1
     assert declarations.count("postgres_pass") == 1
     assert declarations.count(api_var) == 1
