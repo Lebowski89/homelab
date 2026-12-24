@@ -1,0 +1,58 @@
+# Rocky NetBox and OpenTofu reconciliation plan
+
+This is a read-only comparison and planning record. It does not change NetBox,
+OpenTofu state, Proxmox VM configuration, VM100/VM104, cloud-init media,
+snapshots or DNS records. Apply any provider-side change only after separate
+explicit authorization and a reviewed dry run (`tofu plan`) with preserved
+rollback material.
+
+## Observed drift
+
+| Area | Repository input/state | Accepted live Rocky state | Required treatment |
+| --- | --- | --- | --- |
+| Proxmox VM9100 CPU | `terraform/proxmox/vms/rocky/terraform.tfvars`: `vm_cpu_cores = 4` | 8 cores | Change only in a reviewed Proxmox reconciliation with a plan proving no replacement/disk/PCI side effects. |
+| Proxmox VM9100 memory | `vm_memory_mb = 4096` | 28672 MiB | Same; memory change is not a storage migration and must be applied with explicit authorization. |
+| VM9100 boot/power | `vm_started = true`, `vm_on_boot = false`, `vm_protection = false` | Running, `onboot=0`, protection 0 | `onboot` remains false until controlled Rocky reboot acceptance passes. |
+| PCI passthrough | No PCI mapping variables/resources in the Rocky root/module | Three live mappings: `UnRaid-Cache`, `UnRaid-HBA`, `UnRaid-NIC` | Do not synthesize mappings or apply; model/import would be a separate reviewed hardware transition preserving exclusive ownership and console access. |
+| Scratch disk | No `scsi1` declaration in the module | 8 GiB `local-lvm:vm-9100-disk-2`, serial `PHASE1ZFS9100` | Decide explicit retention/detach disposition before any plan/apply; never remove it as cleanup without backup/approval. |
+| Rocky NetBox `container_host_appdata_root` | Repository private input sample still shows `/opt`; live NetBox/private runtime drift was recorded as `/opt` | Accepted runtime `/mnt/firecuda/appdata` | Set through the approved NetBox provider workflow; verify generated inventory renders `/mnt/firecuda/appdata`. |
+| Rocky NetBox `container_host_data_root` | Repository sample/private runtime drift recorded `/opt` vs accepted `/mnt/matrix/data` | Accepted runtime `/mnt/matrix/data` | Set through the approved NetBox provider workflow together with the appdata root. |
+| Rocky native tags | `terraform/netbox/locals.tf` now declares `technitium_native` in addition to `keepalived`, DNS and container tags | Live host belongs to native Technitium/Keepalived roles; NetBox provider snapshot lacks the tag until applied | Apply repository tag change under provider authorization, then verify `tags_technitium_native` includes Rocky and generated `skynet limit rocky check technitium-native` selects it. |
+| Controller/Swarm tag ownership | NetBox still models mgt as `service_controller`/Swarm manager and Rocky with Docker tags | Runtime controller is Rocky in the private reconciled inventory; mgt/Unraid source infrastructure remains preserved | Do not move/retire source tags until source-retirement approval; verify controller placement and rollback inventory separately. |
+| DNS records | Terraform/NetBox DNS records still reference the pre-cutover primary | Rocky holds DNS native service/listeners and accepted VIPs; DNS sync/records remain under source-retirement decision | Reconcile `.48 -> .46` only through a reviewed provider workflow after fresh DNS backup/restore proof and explicit approval. |
+| NetBox remote state | `enable_netbox_remote_state = false` in the recorded private Proxmox context | No live provider contact during reconciliation | Re-enable only for an authorized read-only plan with approved snapshot path and no state writes. |
+
+The live VM facts above were recorded in the private migration checkpoint
+(`rocky-pve-config-private.txt`) and the reconciled operations receipt. This
+document intentionally does not contact Proxmox, NetBox or provider APIs.
+
+## Planned offline/read-only validation before any provider change
+
+1. Confirm the accepted Rocky runtime roots appear in generated inventory and
+   service catalogue previews using `/mnt/firecuda/appdata` and
+   `/mnt/matrix/data`, without mutating NetBox.
+2. Verify the committed NetBox locals render the intended host tags, including
+   `technitium_native` and retained source-host tags. No `tofu apply` belongs in
+   this phase.
+3. For the Proxmox root, inspect the current module/state and private inputs and
+   prepare an explicit dry-run plan only under separate authorization. The plan
+   must show exact in-place CPU/memory changes and explicitly call out any
+   replacement, PCI mapping change, scratch-disk change or cloud-init media
+   change; stop and review if replacement is proposed.
+4. Confirm VM9100 `onboot` remains disabled until the controlled reboot
+   acceptance runbook (`docs/rocky-reboot-acceptance.md`) passes. Any change to
+   `vm_on_boot`, `onboot`, protection or scratch disk needs its own approval.
+5. Preserve both source VMs, VM100/VM104 snapshots, original Unraid USB,
+   recovery repositories and 52 held legacy inode classes throughout. No source
+   retirement is authorized here.
+
+## Rollback and safety boundary
+
+- Repository-only changes in the stacked reconciliation PRs are reversible by
+  revert; they do not contact providers.
+- A future NetBox tag/root update requires a captured pre-change snapshot and
+  generated inventory comparison; DNS changes additionally require DNS
+  backup/restore validation.
+- A future OpenTofu plan/apply requires preserved state/plan artifacts and must
+  not run destructive operations or alter source VMs, Proxmox storage mappings or
+  backups without explicit approval.
