@@ -1,14 +1,50 @@
 """Value-free endpoint declarations shared by lifecycle planning and helpers."""
 
+import ipaddress
 import re
+from collections.abc import Mapping
 from copy import deepcopy
 
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\Z")
+INTERFACE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}\Z")
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def ingress_sources(value):
+    ingress = value.get("ingress", [])
+    require(isinstance(ingress, list), "publication ingress must be a list of interface/CIDR sources")
+    result = []
+    seen = set()
+    for index, source in enumerate(ingress):
+        require(
+            isinstance(source, Mapping) and set(source) == {"interface", "cidr"},
+            f"publication ingress[{index}] must contain exactly interface and cidr",
+        )
+        interface = source["interface"]
+        require(isinstance(interface, str) and INTERFACE.fullmatch(interface), f"publication ingress[{index}].interface is invalid")
+        cidr = source["cidr"]
+        require(isinstance(cidr, str), f"publication ingress[{index}].cidr must be a normalized CIDR string")
+        try:
+            network = ipaddress.ip_network(cidr, strict=True)
+        except ValueError:
+            raise ValueError(f"publication ingress[{index}].cidr must be a normalized CIDR network") from None
+        require(
+            str(network) == cidr
+            and network.prefixlen > 0
+            and not network.is_unspecified
+            and not network.is_loopback
+            and not network.is_multicast,
+            f"publication ingress[{index}].cidr must be a bounded unicast CIDR network",
+        )
+        key = (interface, str(network))
+        require(key not in seen, "publication ingress sources must be unique")
+        seen.add(key)
+        result.append({"interface": interface, "cidr": str(network)})
+    return result
 
 
 def publication(value):
@@ -25,6 +61,8 @@ def publication(value):
         bool(callers) if exposure == "private" else not callers,
         "private publications need callers; public publications cannot have callers",
     )
+    ingress = ingress_sources(value)
+    require(exposure == "private" or not ingress, "publication ingress requires private exposure")
     for key in ["published", "target"]:
         require(
             isinstance(value.get(key), int) and not isinstance(value[key], bool) and 1 <= value[key] <= 65535,
@@ -33,7 +71,104 @@ def publication(value):
     if exposure == "private":
         require(value.get("protocol", "tcp") == "tcp", "private UDP publications are unsupported by the current firewall profiles")
         require(value.get("mode", "host") == "host", "private Swarm ingress/routing-mesh publications are unsupported; use host mode")
-    return exposure, callers
+    return exposure, callers, ingress
+
+
+def local_callers(hostvars, host):
+    host_config = hostvars.get(host, {}) if isinstance(hostvars, Mapping) else {}
+    require(isinstance(host_config, Mapping), f"hostvars[{host!r}] must be a mapping")
+    declared = host_config.get("service_firewall_local_callers", {})
+    require(isinstance(declared, Mapping), "service_firewall_local_callers must be a mapping")
+    result = {}
+    for name, raw in declared.items():
+        require(isinstance(name, str) and NAME.fullmatch(name), "local firewall caller names must be valid identifiers")
+        require(isinstance(raw, Mapping), f"local firewall caller {name} must be a mapping")
+        allowed = {"kind", "phase", "account", "uid", "cgroup", "verified", "restart_verified"}
+        require(not (set(raw) - allowed), f"local firewall caller {name} contains unsupported fields")
+        require(
+            raw.get("kind") == "local" and raw.get("phase") == "native", f"local firewall caller {name} must be a native local identity"
+        )
+        account = raw.get("account")
+        require(isinstance(account, str) and NAME.fullmatch(account), f"local firewall caller {name}.account is invalid")
+        uid = raw.get("uid")
+        require(
+            isinstance(uid, int) and not isinstance(uid, bool) and uid >= 0,
+            f"local firewall caller {name}.uid must be a non-negative integer",
+        )
+        require(
+            raw.get("verified") is True and raw.get("restart_verified") is True,
+            f"local firewall caller {name} requires verified and restart_verified true",
+        )
+        binding = {"kind": "local", "phase": "native", "account": account, "uid": uid, "verified": True, "restart_verified": True}
+        cgroup = raw.get("cgroup")
+        if cgroup is not None:
+            require(
+                isinstance(cgroup, str) and cgroup.endswith(".slice") and all(NAME.fullmatch(part) for part in cgroup.split("/")),
+                f"local firewall caller {name}.cgroup must be an explicit persistent slice path",
+            )
+            binding["cgroup"] = cgroup
+        if not cgroup and (uid == 0 or not account.startswith("podman-")):
+            raise ValueError(f"local firewall caller {name} requires an exclusive persistent cgroup slice")
+        result[name] = binding
+    return result
+
+
+def egress_records(selected, cfg, service, hostvars, groups):
+    firewall = cfg.get("firewall")
+    if firewall is None:
+        return []
+    require(isinstance(firewall, Mapping), "firewall must be a mapping")
+    require(not (set(firewall) - {"egress"}), "firewall contains unsupported fields")
+    declarations = firewall.get("egress", [])
+    require(isinstance(declarations, list), "firewall.egress must be a list")
+    if not declarations:
+        return []
+    require(isinstance(groups, Mapping), "firewall egress planning requires inventory groups")
+    result = []
+    seen_ids = set()
+    for index, declaration in enumerate(declarations):
+        require(isinstance(declaration, Mapping), f"firewall.egress[{index}] must be a mapping")
+        require(set(declaration) == {"name", "port", "group"}, f"firewall.egress[{index}] must contain exactly name, port and group")
+        name = declaration["name"]
+        require(isinstance(name, str) and NAME.fullmatch(name), f"firewall.egress[{index}].name is invalid")
+        port = declaration["port"]
+        require(isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535, f"firewall.egress[{index}].port is invalid")
+        group = declaration["group"]
+        require(isinstance(group, str) and NAME.fullmatch(group), f"firewall.egress[{index}].group is invalid")
+        members = groups.get(group)
+        require(
+            isinstance(members, list) and members and all(isinstance(host, str) and host for host in members),
+            f"firewall.egress[{index}].group has no inventory hosts",
+        )
+        addresses = []
+        for host in sorted(members):
+            require(
+                host in hostvars and isinstance(hostvars[host], Mapping),
+                f"firewall.egress[{index}].group references host {host} without hostvars",
+            )
+            address = hostvars[host].get("local_ip")
+            require(isinstance(address, str), f"firewall.egress[{index}].group host {host} has no local_ip")
+            parsed = ipaddress.ip_address(address)
+            require(
+                not parsed.is_unspecified and not parsed.is_multicast and not parsed.is_loopback,
+                f"firewall.egress[{index}].group host {host} local_ip is invalid",
+            )
+            addresses.append(str(parsed))
+        identity = f"{selected}/{name}"
+        require(identity not in seen_ids, "firewall egress declaration aliases must be unique")
+        seen_ids.add(identity)
+        result.append(
+            {
+                "ids": [identity],
+                "owner": selected,
+                "service": service,
+                "port": port,
+                "protocol": "tcp",
+                "addresses": sorted(set(addresses)),
+                "callers": [service],
+            }
+        )
+    return result
 
 
 def identity(name, cfg, controller):
@@ -87,7 +222,9 @@ def identity(name, cfg, controller):
     }
 
 
-def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None, provider_endpoints=None, include_providers=True):
+def plan(
+    selected, catalog, controller, workers, hostvars, legacy_endpoints=None, provider_endpoints=None, include_providers=True, groups=None
+):
     """Resolve logical callers, placement and collisions without secret fields."""
     require(selected in catalog, "selected service is absent from the effective catalog")
     records = {name: identity(name, cfg, controller) for name, cfg in catalog.items() if cfg.get("enabled", True)}
@@ -101,13 +238,28 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
     aliases = {}
     for name, record in records.items():
         aliases.setdefault(record["service"], []).append(name)
+    local_entries = {}
+    if len(records[selected]["hosts"]) == 1:
+        local_entries = local_callers(hostvars, records[selected]["hosts"][0])
 
     def resolve(name):
         if name in records:
             return name
         matches = aliases.get(name, [])
-        require(len(matches) == 1, f"caller {name}: unknown or ambiguous; use service:target")
-        return matches[0]
+        if matches:
+            require(len(matches) == 1, f"caller {name}: unknown or ambiguous; use service:target")
+            return matches[0]
+        require(name in local_entries, f"caller {name}: unknown or ambiguous; use service:target")
+        return name
+
+    def caller_service(name):
+        return records[name]["service"] if name in records else name
+
+    def resolve_known_caller(name):
+        if name in records:
+            return name
+        matches = aliases.get(name, [])
+        return matches[0] if len(matches) == 1 else None
 
     collisions = {}
     endpoints = []
@@ -123,6 +275,7 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
     ports = cfg.get("ports", {})
     ports = dict(enumerate(ports)) if isinstance(ports, list) else ports
     managed = legacy_endpoints is not None or (bool(ports) and any("exposure" in p or "callers" in p for p in ports.values()))
+    egress = egress_records(selected, cfg, selected_record["service"], hostvars, groups)
     for name, entry in catalog.items():
         if name not in records:
             continue
@@ -156,19 +309,26 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
     for label, port in ports.items():
         if not managed or legacy_endpoints is not None:
             continue
-        exposure, callers = publication(port)
+        exposure, callers, ingress = publication(port)
         if exposure == "public":
             continue
         caller_keys = sorted(resolve(name) for name in callers)
-        callers = [records[name]["service"] for name in caller_keys]
+        callers = [caller_service(name) for name in caller_keys]
         require(
-            all(records[c]["network_mode"] != "host" for c in caller_keys),
+            all(records[c]["network_mode"] != "host" for c in caller_keys if c in records),
             "new host-network callers require an explicit verified socket/cgroup binding; automatic shared host UID authorisation is unsupported",
         )
         for host in selected_record["hosts"]:
             require(host in identity_hosts or host in workers, f"{host}: unsupported private endpoint host")
             caller_host = host if host in identity_hosts else controller
             for caller in caller_keys:
+                if caller in local_entries:
+                    require(
+                        host == selected_record["hosts"][0] and host in identity_hosts,
+                        "local callers require a verified local identity host",
+                    )
+                    require(host in hostvars and controller in hostvars, "endpoint/controller inventory identity missing")
+                    continue
                 require(
                     records[caller]["hosts"] == [caller_host],
                     "private callers must have a verified local identity or use the existing mgt-to-worker boundary",
@@ -176,17 +336,18 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
                 require(host in hostvars and controller in hostvars, "endpoint/controller inventory identity missing")
             if cfg.get("runtime", "docker") == "docker" and cfg.get("deploy", {}).get("type", "swarm") == "swarm":
                 require(port.get("mode") == "host", "private Swarm publications require explicit host mode")
-            endpoints.append(
-                {
-                    "ids": [f"{selected}/{label}"],
-                    "service": selected_record["service"],
-                    "port": port["published"],
-                    "destination": port["target"],
-                    "callers": callers,
-                    "purpose": "declared private publication",
-                    "host": host,
-                }
-            )
+            endpoint = {
+                "ids": [f"{selected}/{label}"],
+                "service": selected_record["service"],
+                "port": port["published"],
+                "destination": port["target"],
+                "callers": callers,
+                "purpose": "declared private publication",
+                "host": host,
+            }
+            if ingress:
+                endpoint["ingress"] = deepcopy(ingress)
+            endpoints.append(endpoint)
     require(
         legacy_endpoints is not None or not managed or all("exposure" in port for port in ports.values()),
         "every publication must explicitly declare exposure",
@@ -231,10 +392,36 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
             values = entry.get("ports", {})
             values = list(values.values()) if isinstance(values, dict) else values
             explicit = any("exposure" in value or "callers" in value for value in values)
-            if explicit and not any(selected == resolve(caller) for value in values for caller in value.get("callers", [])):
+            if explicit and not any(selected == resolve_known_caller(caller) for value in values for caller in value.get("callers", [])):
                 continue
             if explicit:
-                available = plan(name, catalog, controller, workers, hostvars, include_providers=False)["endpoints"]
+                available = []
+                provider_ports = entry.get("ports", {})
+                provider_ports = dict(enumerate(provider_ports)) if isinstance(provider_ports, list) else provider_ports
+                for label, value in provider_ports.items():
+                    if not isinstance(value, Mapping) or ("exposure" not in value and "callers" not in value):
+                        continue
+                    exposure, declared_callers, ingress = publication(value)
+                    if exposure != "private":
+                        continue
+                    if not any(
+                        selected_record["service"] == caller
+                        or (resolve_known_caller(caller) is not None and selected == resolve_known_caller(caller))
+                        for caller in declared_callers
+                    ):
+                        continue
+                    for host in record["hosts"]:
+                        available.append(
+                            {
+                                "ids": [f"{name}/{label}"],
+                                "service": record["service"],
+                                "port": value["published"],
+                                "destination": value["target"],
+                                "callers": [selected_record["service"]],
+                                "purpose": "declared private publication",
+                                "host": host,
+                            }
+                        )
             else:
                 available = [e for e in (provider_endpoints or []) if e["service"] == record["service"] and e["host"] in record["hosts"]]
             wanted = []
@@ -276,11 +463,29 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
                 "no declared protected PostgreSQL provider matches this client's host/port; declare and deploy the provider first",
             )
         managed = managed or bool(providers)
+    managed = managed or bool(egress)
     access_hosts = {e["host"] for provider in providers for e in provider["endpoints"]}
     local_identity = len(selected_record["hosts"]) == 1 and selected_record["hosts"][0] in identity_hosts
     probe_host = selected_record["hosts"][0] if local_identity else controller
     if local_identity:
         access_hosts.add(probe_host)
+    caller_names = sorted({n for e in endpoints for n in e["callers"]} | {n for e in egress for n in e["callers"]})
+
+    def caller_record(name):
+        found = next(
+            (
+                record
+                for record in records.values()
+                if record["service"] == name and record["hosts"] == [probe_host] and record["network_mode"] != "host"
+            ),
+            None,
+        )
+        if found is not None:
+            return found
+        if name in local_entries:
+            return {"binding": deepcopy(local_entries[name]), "legacy": False, "name": name}
+        return {"binding": None, "legacy": True, "name": name}
+
     return {
         "providers": providers,
         "access_hosts": sorted(access_hosts),
@@ -288,17 +493,8 @@ def plan(selected, catalog, controller, workers, hostvars, legacy_endpoints=None
         "service": selected,
         "runtime": selected_record,
         "endpoints": endpoints,
-        "callers": {
-            name: next(
-                (
-                    record
-                    for record in records.values()
-                    if record["service"] == name and record["hosts"] == [probe_host] and record["network_mode"] != "host"
-                ),
-                {"binding": None, "legacy": True, "name": name},
-            )
-            for name in sorted({n for e in endpoints for n in e["callers"]})
-        },
+        "egress": egress,
+        "callers": {name: caller_record(name) for name in caller_names},
         "controller": controller,
         "probe_host": probe_host,
         "hosts": selected_record["hosts"],

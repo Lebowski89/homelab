@@ -891,3 +891,95 @@ def test_authelia_existing_users_preservation_uses_actual_tasks_without_generati
     if case == "existing":
         assert source.read_text() == body
         assert "Build selected-runtime password-hash request" not in output
+
+
+@pytest.mark.integration
+def test_real_bazarr_handler_converges_postgresql_settings_from_supported_declaration(tmp_path):
+    catalog = load_module(REPO_ROOT / "ansible/filter_plugins/service_catalog.py", "service_catalog_bazarr_handler_real")
+    effective = catalog.service_catalog_merge_target(load_service("bazarr"), None)
+    service = render_repository_value(effective)
+    assert service["postgres"]["enable"] is True
+    assert service["prep"]["postgres"]["host"]
+    assert service["prep"]["postgres"]["port"] == "5432"
+
+    yedit = load_module(ROLE / "library/yedit.py", "service_prepare_yedit_bazarr")
+    configure = yaml.safe_load((ROLE / "tasks/applications/bazarr/configure.yml").read_text())
+    set_pg = task_named(configure, "Prep - Bazarr | Set postgres vars")["ansible.builtin.set_fact"]
+    context = {
+        "service_prepare_context": {
+            "service": service,
+            "lookup_values": {
+                "bazarr_api": "NONPRODUCTION",
+                "radarr_api": "NONPRODUCTION",
+                "sonarr_api": "NONPRODUCTION",
+                "postgres_user": "NONPRODUCTION_USER",
+                "postgres_pass": "NONPRODUCTION_PASS",
+            },
+            "filesystem_hosts": ["rocky"],
+        },
+        "services_internal_zone": "private.example.internal",
+        "services_private_https_port": 9443,
+    }
+    environment = NativeEnvironment(undefined=StrictUndefined)
+    environment.filters["ternary"] = lambda value, true_value, false_value: true_value if value else false_value
+    environment.filters["bool"] = bool
+    facts = {}
+    for key, expression in set_pg.items():
+        facts[key] = environment.from_string(str(expression)).render(**context)
+    assert facts["service_prepare_bazarr_pg_host"] == service["prep"]["postgres"]["host"]
+    assert str(facts["service_prepare_bazarr_pg_port"]) == "5432"
+
+    postgres_task = task_named(configure, "Prep - Bazarr | Configure postgres settings")
+    values = postgres_task["vars"]["_bazarr_postgres_config"]
+    rendered = {key: str(environment.from_string(str(value)).render(**context, **facts)) for key, value in values.items()}
+    assert rendered == {
+        "postgresql.database": "bazarr",
+        "postgresql.enabled": "true",
+        "postgresql.host": service["prep"]["postgres"]["host"],
+        "postgresql.port": "5432",
+        "postgresql.username": "NONPRODUCTION_USER",
+        "postgresql.password": "NONPRODUCTION_PASS",
+    }
+
+    target = tmp_path / "config.yaml"
+    target.write_text("postgresql:\n  enabled: false\n  host: old.invalid\n")
+
+    def edit(key, value):
+        return yedit.Yedit.run_ansible(
+            {
+                "src": str(target),
+                "content": None,
+                "content_type": "yaml",
+                "state": "present",
+                "key": key,
+                "value": value,
+                "value_type": "",
+                "update": False,
+                "append": False,
+                "insert": False,
+                "index": None,
+                "curr_value": None,
+                "curr_value_format": "yaml",
+                "backup": False,
+                "backup_ext": ".bak",
+                "separator": ".",
+                "edits": [],
+            }
+        )
+
+    changes = [edit(key, value)["changed"] for key, value in rendered.items()]
+    assert any(changes)
+    config = yaml.safe_load(target.read_text())
+    for key, expected in (
+        ("enabled", True),
+        ("host", service["prep"]["postgres"]["host"]),
+        ("port", 5432),
+        ("username", "NONPRODUCTION_USER"),
+        ("password", "NONPRODUCTION_PASS"),
+        ("database", "bazarr"),
+    ):
+        assert config["postgresql"][key] == expected
+    converged = target.read_bytes()
+    second = [edit(key, value)["changed"] for key, value in rendered.items()]
+    assert second == [False] * len(rendered)
+    assert target.read_bytes() == converged

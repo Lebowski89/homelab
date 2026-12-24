@@ -77,7 +77,13 @@ haproxy:
       tags:
         - mgt-haproxy
       name: haproxy
+      image: "docker.io/library/haproxy:3.4-alpine@sha256:7af8255207ee9964ccb4eec8ce4b7a40b777769665e3ae83897fb01b24d8a43a"
       user: "99:99"
+      command:
+        - "-W"
+        - "-db"
+        - "-f"
+        - "/usr/local/etc/haproxy/haproxy.cfg"
       named_networks:
         haproxy:
           driver: bridge
@@ -92,14 +98,19 @@ haproxy:
           published: 18405
           target: 8405
           protocol: tcp
+      firewall:
+        egress:
+          - name: postgres_backends
+            port: 5432
+            group: tags_postgres
       paths:
         - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/haproxy"
           state: directory
-          mode: "0755"
+          mode: "0750"
       templates:
         - src: configs/haproxy.cfg.j2
           dest: "{{ hostvars[services_controller_host].container_host_appdata_root }}/haproxy/haproxy.cfg"
-          mode: "0644"
+          mode: "0440"
           force: true
       volumes:
         config:
@@ -107,7 +118,11 @@ haproxy:
           source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/haproxy"
           target: /usr/local/etc/haproxy
           read_only: true
-      no_new_privileges: false
+          selinux: private
+      cap_drop:
+        - ALL
+      no_new_privileges: true
+      read_only: true
       operational_requirements:
         acl: [mgt_backends]
         ownership_transition: true
@@ -118,6 +133,7 @@ haproxy:
         execution:
           mode: rootless
           host_user: podman-haproxy
+          host_id: 1001
           userns:
             mode: keep-id
             uid: "99"

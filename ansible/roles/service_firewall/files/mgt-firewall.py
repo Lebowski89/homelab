@@ -108,7 +108,9 @@ def guard_units(policy, account_lookup):
     withdraws ports without creating a second systemd ownership mechanism.
     """
     units = {path.parent.name.removesuffix(".d") for path in managed_dropins() if path.parent.name != "docker.service.d"}
-    required = {name for endpoint in policy["endpoints"] for name in endpoint["callers"]}
+    required = {name for endpoint in policy["endpoints"] for name in endpoint["callers"]} | {
+        name for entry in policy.get("egress", []) for name in entry["callers"]
+    }
     accounts = {
         binding["account"]
         for name in required
@@ -181,6 +183,79 @@ def validate_policy(policy, require_verified=True):
         if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
             raise ValueError("each endpoint needs its declared callers")
         required.update(names)
+        ingress = endpoint.get("ingress", [])
+        if not isinstance(ingress, list):
+            raise ValueError("endpoint ingress must be a list of interface/CIDR sources")
+        seen_ingress = set()
+        for source in ingress:
+            if not isinstance(source, dict) or set(source) != {"interface", "cidr"}:
+                raise ValueError("endpoint ingress entries must contain exactly interface and cidr")
+            interface, cidr = source["interface"], source["cidr"]
+            if not isinstance(interface, str) or not NAME.fullmatch(interface) or len(interface) > 15:
+                raise ValueError("endpoint ingress interface is invalid")
+            if not isinstance(cidr, str):
+                raise ValueError("endpoint ingress cidr must be a normalized CIDR string")
+            try:
+                network = ipaddress.ip_network(cidr, strict=True)
+            except ValueError:
+                raise ValueError("endpoint ingress cidr must be a normalized CIDR network") from None
+            if str(network) != cidr or network.prefixlen == 0 or network.is_unspecified or network.is_loopback or network.is_multicast:
+                raise ValueError("endpoint ingress cidr must be a bounded unicast CIDR network")
+            key = (interface, cidr)
+            if key in seen_ingress:
+                raise ValueError("endpoint ingress sources must be unique")
+            seen_ingress.add(key)
+    egress = policy.get("egress", [])
+    if not isinstance(egress, list):
+        raise ValueError("egress must be a list")
+    egress_callers = set()
+    egress_destinations = set()
+    egress_ids = set()
+    for entry in egress:
+        if not isinstance(entry, dict) or set(entry) != {"ids", "owner", "service", "port", "protocol", "addresses", "callers"}:
+            raise ValueError("egress entries must contain ids, owner, service, port, protocol, addresses and callers")
+        identities = entry.get("ids")
+        if (
+            not isinstance(identities, list)
+            or not identities
+            or any(not isinstance(identity, str) or not identity for identity in identities)
+            or len(set(identities)) != len(identities)
+            or egress_ids.intersection(identities)
+        ):
+            raise ValueError("egress entries need unique generated identities")
+        egress_ids.update(identities)
+        if not isinstance(entry.get("owner"), str) or not entry["owner"]:
+            raise ValueError("egress owner must be a non-empty string")
+        if not isinstance(entry.get("service"), str) or not NAME.fullmatch(entry["service"]):
+            raise ValueError("egress service must be a valid service name")
+        port = entry.get("port")
+        if not integer(port) or not 1 <= port <= 65535:
+            raise ValueError("egress ports must be valid TCP ports")
+        if entry.get("protocol") != "tcp":
+            raise ValueError("egress only supports TCP")
+        addresses = entry.get("addresses")
+        if (
+            not isinstance(addresses, list)
+            or not addresses
+            or any(not isinstance(address, str) for address in addresses)
+            or len(set(addresses)) != len(addresses)
+        ):
+            raise ValueError("egress entries need unique destination addresses")
+        for address in addresses:
+            destination = (exact_address(address), port)
+            if destination in egress_destinations:
+                raise ValueError("egress destinations must be unique")
+            egress_destinations.add(destination)
+        names = entry.get("callers")
+        if (
+            not isinstance(names, list)
+            or not names
+            or any(not isinstance(name, str) or not name for name in names)
+            or len(set(names)) != len(names)
+        ):
+            raise ValueError("egress entries need declared caller identities")
+        required.update(names)
+        egress_callers.update(names)
     for name in required:
         values = bindings.get(name)
         if not isinstance(values, list) or not values:
@@ -193,6 +268,11 @@ def validate_policy(policy, require_verified=True):
             kind = binding.get("kind")
             if kind not in {"local", "container", "remote", "disabled", "elsewhere", "service"}:
                 raise ValueError(f"{name}: unsupported caller identity")
+            if name in egress_callers and (
+                kind not in {"local", "service"}
+                or (kind == "service" and not (binding.get("runtime") == "podman" and binding.get("mode") == "rootless"))
+            ):
+                raise ValueError(f"{name}: provider egress callers require a local or rootless Podman identity")
             if kind == "service":
                 if policy.get("lifecycle") is not True:
                     raise ValueError("automatic identities require a lifecycle-managed policy")
@@ -601,7 +681,10 @@ def container_identities(binding, run):
 def resolve_callers(policy, run=OWNED.execute, allow_pending=False, account_lookup=pwd.getpwnam, deny_runtime=False):
     """Re-resolve each principal; failed identities never retain an old allow rule."""
     resolved, pending = {}, []
-    for name in sorted({name for endpoint in policy["endpoints"] for name in endpoint["callers"]}):
+    required_names = {name for endpoint in policy["endpoints"] for name in endpoint["callers"]} | {
+        name for entry in policy.get("egress", []) for name in entry["callers"]
+    }
+    for name in sorted(required_names):
         resolved[name] = []
         if not policy["callers"].get(name):
             pending.append(f"{name}: no caller identity supplied")
@@ -672,6 +755,9 @@ def desired_rules(policy, family, addresses, callers):
     Local loopback packets have already passed the account-specific OUTPUT
     guard. Only protected endpoint tuples return on lo, never unrelated traffic
     or a blanket source-IP exemption. Owner is never evaluated on forwarding.
+    Explicit publication ingress allows only exact interface/CIDR network
+    sources before the final endpoint drop. Provider egress denies remote
+    backend tuples for every local identity except the declared provider UID.
     """
     locals_ = sorted(
         {
@@ -686,6 +772,11 @@ def desired_rules(policy, family, addresses, callers):
         native = ["-p", "tcp", "-m", "addrtype", "--dst-type", "LOCAL", "--dport", port]
         original = [["-p", "tcp", "-m", "conntrack", "--ctdir", "ORIGINAL", "--ctorigdst", ip, "--ctorigdstport", port] for ip in locals_]
         identities = [binding for name in endpoint["callers"] for binding in callers[name]]
+        ingress = []
+        for source in endpoint.get("ingress", []):
+            network = ipaddress.ip_network(source["cidr"])
+            if network.version == family:
+                ingress.append(["-i", source["interface"], "-s", str(network)])
         for chain, matches, local in [
             ("SKY-MGT-PRE", [native], False),
             ("SKY-MGT-OUT", [native], True),
@@ -696,8 +787,24 @@ def desired_rules(policy, family, addresses, callers):
             for match in matches:
                 if not local:
                     rules[chain].append(["-i", "lo"] + match + ["-j", "RETURN"])
+                    for source in ingress:
+                        rules[chain].append(source + match + ["-j", "RETURN"])
                 for binding in identities:
                     identity = caller_match(binding, family, local)
+                    if identity is not None:
+                        rules[chain].append(identity + match + ["-j", "RETURN"])
+                rules[chain].append(match + ["-j", "DROP"])
+    for entry in policy.get("egress", []):
+        port = str(entry["port"])
+        identities = [binding for name in entry["callers"] for binding in callers.get(name, [])]
+        for raw in entry["addresses"]:
+            address = ipaddress.ip_address(raw)
+            if address.version != family:
+                continue
+            match = ["-p", "tcp", "-d", str(address), "--dport", port]
+            for chain in ["SKY-MGT-OUT", "SKY-MGT-LOCAL"]:
+                for binding in identities:
+                    identity = caller_match(binding, family, True)
                     if identity is not None:
                         rules[chain].append(identity + match + ["-j", "RETURN"])
                 rules[chain].append(match + ["-j", "DROP"])

@@ -66,6 +66,27 @@ def legacy_docker_service(catalog, name):
     return service
 
 
+def legacy_publication_catalog(catalog):
+    """Keep the whole fixture on the retained legacy publication contract.
+
+    These integration tests intentionally project promoted Rocky entries back
+    onto the legacy Docker/Swarm placement. The current explicit Traefik local
+    caller list belongs to the reconciled local-identity topology and must not
+    be mixed into that worker-placement legacy fixture.
+    """
+
+    catalog["bazarr"] = legacy_docker_service(catalog, "bazarr")
+    catalog["recyclarr"] = legacy_docker_service(catalog, "recyclarr")
+    traefik = deepcopy(catalog["traefik"])
+    for port in traefik.get("ports", {}).values():
+        if isinstance(port, dict):
+            port.pop("exposure", None)
+            port.pop("callers", None)
+            port.pop("ingress", None)
+    catalog["traefik"] = traefik
+    return catalog
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("service_name", ["qbittorrent", "qui"])
 def test_real_swarm_environment_preview_uses_current_service_context(tmp_path, service_name):
@@ -519,9 +540,7 @@ def test_legacy_publication_inspection_handoff(tmp_path, inspection):
             }
         )
     )
-    catalog = F.REAL.catalog()
-    catalog["bazarr"] = legacy_docker_service(catalog, "bazarr")
-    catalog["recyclarr"] = legacy_docker_service(catalog, "recyclarr")
+    catalog = legacy_publication_catalog(F.REAL.catalog())
     variables.update(
         svcfiles=catalog,
         service_catalog_action="recreate",
@@ -790,9 +809,7 @@ m.exit_json(changed=True)
             }
         )
     )
-    catalog = F.REAL.catalog()
-    catalog["bazarr"] = legacy_docker_service(catalog, "bazarr")
-    catalog["recyclarr"] = legacy_docker_service(catalog, "recyclarr")
+    catalog = legacy_publication_catalog(F.REAL.catalog())
     variables.update(
         svcfiles=catalog,
         service_catalog_action="recreate",

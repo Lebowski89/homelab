@@ -37,16 +37,49 @@ traefik:
   network_mode: pasta
   ports:
     web_secure_private:
+      exposure: private
+      callers:
+        - controller
+        - alloy-native
+        - alertmanager
+        - alloy-mgt
+        - bazarr
+        - blackbox-exporter
+        - grafana
+        - lidarr
+        - loki
+        - nzbhydra2
+        - prometheus
+        - prowlarr
+        - qui
+        - radarr
+        - radarr-4k
+        - recyclarr
+        - scraparr
+        - seerr
+        - sonarr
+        - sonarr-4k
+        - sportarr
+        - unpackerr
+        - upbrr
+        - whisparr
+      ingress:
+        - interface: eth0
+          cidr: "{{ services_lan_cidr }}"
+        - interface: tailscale0
+          cidr: "100.64.0.0/10"
       published: "{{ services_private_https_port }}"
       target: "{{ services_private_https_port }}"
-  ################################
-  # FILESYSTEM
-  ################################
     metrics:
+      exposure: private
+      callers: [prometheus]
       host_ip: "{{ local_ip }}"
       published: 18084
       target: 8082
       protocol: tcp
+  ################################
+  # FILESYSTEM
+  ################################
   paths:
     - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/traefik"
       state: directory

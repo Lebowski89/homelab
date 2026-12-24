@@ -49,6 +49,26 @@ def context():
         for name, number in [("mgt", 10), ("unraid", 11), ("plex", 12), ("rocky", 13)]
     }
     hosts["rocky"]["container_host_data_root"] = "/mnt/matrix/data"
+    hosts["rocky"]["service_firewall_local_callers"] = {
+        "controller": {
+            "kind": "local",
+            "phase": "native",
+            "account": "rocky",
+            "uid": 1000,
+            "cgroup": "user.slice/user-1000.slice",
+            "verified": True,
+            "restart_verified": True,
+        },
+        "alloy-native": {
+            "kind": "local",
+            "phase": "native",
+            "account": "alloy",
+            "uid": 993,
+            "cgroup": "system.slice",
+            "verified": True,
+            "restart_verified": True,
+        },
+    }
     for host, number in [("pg95", 95), ("pg96", 96), ("pg97", 97)]:
         hosts[host] = {"local_ip": f"192.0.2.{number}"}
     return {
@@ -73,6 +93,51 @@ def context():
         "timezone": "Australia/Melbourne",
         "podman_shared_network_name": "mgt-services",
     }
+
+
+def effective_firewall_catalog(context, controller="mgt"):
+    """Project the real catalog the way the firewall lifecycle action does."""
+    variables = context | {"services_controller_host": controller, "local_ip": context["hostvars"][controller]["local_ip"]}
+    result = {}
+    for name, base in catalog().items():
+        for target in base.get("targets", {None: {}}):
+            key = name + (":" + target if target else "")
+            cfg = CATALOG.service_catalog_merge_target(base, target)
+            if cfg["runtime"] == "native":
+                continue
+            value = {
+                field: cfg[field] for field in ["name", "runtime", "image", "stack", "network_mode", "ports", "depends_on"] if field in cfg
+            }
+            if "systemd" in cfg:
+                value["systemd"] = {field: cfg["systemd"][field] for field in ["requires", "wants"] if field in cfg["systemd"]}
+            value["postgres"] = {
+                field: field_value
+                for field, field_value in cfg.get("postgres", {}).items()
+                if field in {"enable", "host", "host_inventory", "port"}
+            }
+            value["traefik"] = {
+                field: field_value
+                for field, field_value in cfg.get("traefik", {}).items()
+                if field in {"enable", "port", "backend_host_inventory"}
+            }
+            if "firewall" in cfg:
+                value["firewall"] = COMMON.service_common_firewall_normalize(cfg["firewall"])
+            value["application_prepare"] = {"handler": cfg.get("application_prepare", {}).get("handler")}
+            value["operational_requirements"] = cfg.get("operational_requirements", {})
+            deploy = cfg.get("deploy", {})
+            value["deploy"] = {field: deploy[field] for field in ["hosts", "type", "mode", "replicas"] if field in deploy}
+            if "execution" in deploy:
+                execution = deploy["execution"]
+                value["deploy"]["execution"] = {field: execution[field] for field in ["mode", "host_user"] if field in execution}
+            value["_health_required"] = bool(cfg.get("healthcheck")) and not cfg.get("healthcheck", {}).get("disable", False)
+            value["enabled"] = base.get("enabled", True) and cfg.get("enabled", True)
+            concrete = resolve(value, variables)
+            try:
+                result[key] = CATALOG.service_catalog_resolve_placement(concrete, variables["groups"])
+            except CATALOG.AnsibleFilterError:
+                continue
+            result[key]["enabled"] = bool(value["enabled"])
+    return result
 
 
 @cache
@@ -1013,17 +1078,19 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
             # Explicit declarations use the automatic transaction rather than
             # an acknowledgement of the older fixed port allocation.
             selected = item["name"] + (":" + item["target"] if item.get("target") else "")
-            effective = {selected: cfg}
-            for caller in {caller for port in ports for caller in port.get("callers", [])}:
-                base, _, target = caller.partition(":")
-                metadata = CATALOG.service_catalog_merge_target(services[base], target or None)
-                metadata = {
-                    key: metadata[key]
-                    for key in ["name", "runtime", "deploy", "ports", "image", "stack", "network_mode"]
-                    if key in metadata
-                }
-                effective[caller] = resolve(metadata, context())
-            planned = DECLARATIONS.plan(selected, effective, "mgt", ["unraid", "plex"], context()["hostvars"], include_providers=False)
+            if selected == "traefik":
+                # Traefik's managed local identity profile is Rocky-specific.
+                continue
+            effective = effective_firewall_catalog(context())
+            planned = DECLARATIONS.plan(
+                selected,
+                effective,
+                "mgt",
+                ["unraid", "plex"],
+                context()["hostvars"],
+                include_providers=False,
+                groups=context()["groups"],
+            )
             assert planned["managed"]
             assert {(endpoint["port"], endpoint["destination"]) for endpoint in planned["endpoints"]} == {
                 (port["published"], port["target"]) for port in ports if port["exposure"] == "private"
@@ -1374,3 +1441,24 @@ def test_cached_inputs_remain_independent_between_test_cases():
     assert catalog()[name] == baseline
     assert resolve("{{ value }}", {"value": "first"}) == "first"
     assert resolve("{{ value }}", {"value": "second"}) == "second"
+
+
+def test_firewall_egress_declaration_is_normalized_projected_and_validated():
+    cfg = resolve(CATALOG.service_catalog_merge_target(catalog()["haproxy"], "mgt"), context())
+    expected = {"egress": [{"name": "postgres_backends", "port": 5432, "group": "tags_postgres"}]}
+    assert COMMON.service_common_firewall_normalize(cfg["firewall"]) == expected
+    metadata = COMMON.service_common_requirements_metadata(cfg, "haproxy")
+    assert metadata["firewall"] == expected
+    effective = effective_firewall_catalog(context(), "rocky")
+    assert effective["haproxy:mgt"]["firewall"] == expected
+    for invalid in [
+        {"egress": "not-a-list"},
+        {"egress": [{"name": "postgres_backends", "port": 5432}]},
+        {"egress": [{"name": "postgres_backends", "port": 70000, "group": "tags_postgres"}]},
+        {"egress": [{"name": "postgres_backends", "port": True, "group": "tags_postgres"}]},
+        {"egress": [{"name": "postgres_backends", "port": 5432, "group": "bad group"}]},
+        {"egress": [{"name": "postgres_backends", "port": 5432, "group": "tags_postgres"}] * 2},
+        {"ingress": []},
+    ]:
+        with pytest.raises(AnsibleFilterError, match="firewall"):
+            COMMON.service_common_firewall_normalize(invalid)

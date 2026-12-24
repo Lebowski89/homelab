@@ -772,6 +772,37 @@ def service_common_requirements_normalize(value: Any) -> dict[str, Any]:
     return {"acl": list(dict.fromkeys(acl)), "ownership_transition": ownership}
 
 
+def service_common_firewall_normalize(value: Any) -> dict[str, Any]:
+    """Validate runtime-neutral firewall egress metadata before planning."""
+    firewall = _mapping(value, name="firewall")
+    unsupported = set(firewall) - {"egress"}
+    if unsupported:
+        raise AnsibleFilterError(f"firewall contains unsupported fields: {', '.join(sorted(unsupported))}")
+    egress = firewall.get("egress", [])
+    if not isinstance(egress, list):
+        raise AnsibleFilterError("firewall.egress must be a list")
+    normalized = []
+    seen = set()
+    for index, item in enumerate(egress):
+        item_name = f"firewall.egress[{index}]"
+        declaration = _mapping(item, name=item_name)
+        if set(declaration) != {"name", "port", "group"}:
+            raise AnsibleFilterError(f"{item_name} must contain exactly name, port and group")
+        name = _resource_name(declaration["name"], name=f"{item_name}.name")
+        port = declaration["port"]
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise AnsibleFilterError(f"{item_name}.port must be an integer from 1 through 65535")
+        group = _nonempty_text(declaration["group"], name=f"{item_name}.group")
+        if not _RESOURCE_NAME_RE.fullmatch(group):
+            raise AnsibleFilterError(f"{item_name}.group must be a valid inventory group name")
+        key = (name, port, group)
+        if key in seen:
+            raise AnsibleFilterError(f"{item_name} duplicates an earlier egress declaration")
+        seen.add(key)
+        normalized.append({"name": name, "port": port, "group": group})
+    return {"egress": normalized}
+
+
 def service_common_requirements_metadata(service: Any, name: str) -> dict[str, Any]:
     """Project only value-free runtime/endpoint and ownership declarations."""
     service = _mapping(service, name="service_common_service")
@@ -780,6 +811,8 @@ def service_common_requirements_metadata(service: Any, name: str) -> dict[str, A
         for key in ("runtime", "image", "stack", "user", "ports", "volumes", "named_networks", "network_mode")
         if key in service
     }
+    if "firewall" in service:
+        result["firewall"] = service_common_firewall_normalize(service["firewall"])
     if "paths" in service:
         result["paths"] = [
             {key: path[key] for key in ("path", "state", "owner", "group", "mode") if key in path} for path in service["paths"]
@@ -1024,6 +1057,7 @@ class FilterModule:
         return {
             "service_common_file_contexts": service_common_file_contexts,
             "service_common_file_context_local_conflicts": service_common_file_context_local_conflicts,
+            "service_common_firewall_normalize": service_common_firewall_normalize,
             "service_common_requirements_normalize": service_common_requirements_normalize,
             "service_common_requirements_validate": service_common_requirements_validate,
             "service_common_requirements_metadata": service_common_requirements_metadata,

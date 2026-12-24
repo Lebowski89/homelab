@@ -83,7 +83,7 @@ sportarr:
     backend_mode: host
     backend_host_inventory: "rocky"
   postgres:
-    enable: false
+    enable: true
     host_inventory: rocky
     databases:
       - sportarr

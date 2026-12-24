@@ -66,7 +66,7 @@ _PODMAN_SERVICE_FIELDS = frozenset(
     }
 )
 _SERVICE_COMMON_FIELDS = frozenset(
-    {"copies", "environment", "infisical", "operational_requirements", "paths", "postgres", "templates", "traefik"}
+    {"copies", "environment", "firewall", "infisical", "operational_requirements", "paths", "postgres", "templates", "traefik"}
 )
 _SERVICE_PREPARE_FIELDS = frozenset({"application_prepare", "paths_vault", "prep", "settings"})
 _SUPPORTED_TOP_LEVEL_FIELDS = _CATALOG_METADATA_FIELDS | _PODMAN_SERVICE_FIELDS | _SERVICE_COMMON_FIELDS | _SERVICE_PREPARE_FIELDS
@@ -437,7 +437,7 @@ def _ports(value: Any, *, name: str) -> list[dict[str, Any]]:
         item_name = f"{name}[{index}]"
         if not isinstance(port, Mapping):
             raise AnsibleFilterError(f"{item_name} must be a mapping")
-        supported_fields = {"published", "target", "protocol", "host_ip", "exposure", "callers"}
+        supported_fields = {"published", "target", "protocol", "host_ip", "exposure", "callers", "ingress"}
         for field in port:
             if field not in supported_fields:
                 raise AnsibleFilterError(f"{item_name}.{field} is not supported by Podman Quadlets in this phase")
