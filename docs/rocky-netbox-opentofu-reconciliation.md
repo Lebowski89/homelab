@@ -15,8 +15,8 @@ rollback material.
 | VM9100 boot/power | `vm_started = true`, `vm_on_boot = false`, `vm_protection = false` | Running, `onboot=0`, protection 0 | `onboot` remains false until controlled Rocky reboot acceptance passes. |
 | PCI passthrough | No PCI mapping variables/resources in the Rocky root/module | Three live mappings: `UnRaid-Cache`, `UnRaid-HBA`, `UnRaid-NIC` | Do not synthesize mappings or apply; model/import would be a separate reviewed hardware transition preserving exclusive ownership and console access. |
 | Scratch disk | No `scsi1` declaration in the module | 8 GiB `local-lvm:vm-9100-disk-2`, serial `PHASE1ZFS9100` | Decide explicit retention/detach disposition before any plan/apply; never remove it as cleanup without backup/approval. |
-| Rocky NetBox `container_host_appdata_root` | Repository private input sample still shows `/opt`; live NetBox/private runtime drift was recorded as `/opt` | Accepted runtime `/mnt/firecuda/appdata` | Set through the approved NetBox provider workflow; verify generated inventory renders `/mnt/firecuda/appdata`. |
-| Rocky NetBox `container_host_data_root` | Repository sample/private runtime drift recorded `/opt` vs accepted `/mnt/matrix/data` | Accepted runtime `/mnt/matrix/data` | Set through the approved NetBox provider workflow together with the appdata root. |
+| Rocky NetBox `container_host_appdata_root` | Repository private input sample sets `/opt`; recorded runtime/private NetBox drift is `/opt` | Accepted runtime `/mnt/firecuda/appdata` | Set through the approved NetBox provider workflow; verify generated inventory renders `/mnt/firecuda/appdata`. |
+| Rocky NetBox `container_host_data_root` | Repository private input sample sets `/mnt/matrix/data`; recorded runtime/private NetBox drift is `/opt` | Accepted runtime `/mnt/matrix/data` | Set through the approved NetBox provider workflow together with the appdata root. |
 | Rocky native tags | `terraform/netbox/locals.tf` now declares `technitium_native` in addition to `keepalived`, DNS and container tags | Live host belongs to native Technitium/Keepalived roles; NetBox provider snapshot lacks the tag until applied | Apply repository tag change under provider authorization, then verify `tags_technitium_native` includes Rocky and generated `skynet limit rocky check technitium-native` selects it. |
 | Controller/Swarm tag ownership | NetBox still models mgt as `service_controller`/Swarm manager and Rocky with Docker tags | Runtime controller is Rocky in the private reconciled inventory; mgt/Unraid source infrastructure remains preserved | Do not move/retire source tags until source-retirement approval; verify controller placement and rollback inventory separately. |
 | DNS records | Terraform/NetBox DNS records still reference the pre-cutover primary | Rocky holds DNS native service/listeners and accepted VIPs; DNS sync/records remain under source-retirement decision | Reconcile `.48 -> .46` only through a reviewed provider workflow after fresh DNS backup/restore proof and explicit approval. |
@@ -39,9 +39,12 @@ document intentionally does not contact Proxmox, NetBox or provider APIs.
    must show exact in-place CPU/memory changes and explicitly call out any
    replacement, PCI mapping change, scratch-disk change or cloud-init media
    change; stop and review if replacement is proposed.
-4. Confirm VM9100 `onboot` remains disabled until the controlled reboot
-   acceptance runbook (`docs/rocky-reboot-acceptance.md`) passes. Any change to
-   `vm_on_boot`, `onboot`, protection or scratch disk needs its own approval.
+4. Confirm VM9100 `onboot` remains disabled until a controlled reboot passes
+   the approved reboot acceptance procedure. That procedure is pending in this
+   stack and is prepared separately in PR #799 (`docs/rocky-reboot-acceptance.md`
+   on `fix/rocky-gate6-monitoring`), so it is not present in this revision. Any
+   change to `vm_on_boot`, `onboot`, protection or scratch disk needs its own
+   approval.
 5. Preserve both source VMs, VM100/VM104 snapshots, original Unraid USB,
    recovery repositories and 52 held legacy inode classes throughout. No source
    retirement is authorized here.
