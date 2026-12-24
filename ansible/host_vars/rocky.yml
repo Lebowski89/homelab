@@ -44,6 +44,11 @@ service_firewall_local_callers:
 ansible_python_interpreter: /usr/bin/python3
 service_common_postgres_operator_context: false
 
+# Reconcile unicast VRRP peer allowances through the native Keepalived role.
+# Technitium DNS/cluster HTTPS firewalld access remains the explicit
+# operator-managed policy documented in rocky-dns-reconciliation.md.
+native_services_keepalived_manage_firewalld: true
+
 # Guard the accepted FireCuda appdata and rootful Podman graphroot at startup.
 podman_services_host_zfs_paths:
   - {dataset: firecuda, mountpoint: /mnt/firecuda, path: /mnt/firecuda/appdata}

@@ -512,6 +512,7 @@ locals {
         "node_exporter",
         "dns",
         "technitium",
+        "technitium_native",
         "keepalived",
       ]
     }

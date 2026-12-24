@@ -248,9 +248,16 @@ archive, runtime and service checks. RPM Technitium does not require a pre-exist
 service account or application binary in check mode. It never starts/stops DNS,
 changes resolver state or contacts upstream downloads in that mode.
 
-No firewalld rules are added. Before live rollout, arrange approved DNS access and
-peer-scoped IP protocol 112 (VRRP), then verify the check script under enforcing
-SELinux and failover between actual peers. Starting Keepalived alone does not
+Keepalived peer allowances are managed only when the host opts in with
+`native_services_keepalived_manage_firewalld: true` (enabled for Rocky in
+`host_vars/rocky.yml`); the role records only the peer rules it creates/updates.
+Technitium DNS/cluster HTTPS firewalld rules remain an explicit operator-managed
+policy because the current firewall lifecycle cannot verify a native host listener
+and exclusive caller identity; see
+[Rocky DNS reconciliation](../rocky-dns-reconciliation.md) for the exact Rocky
+allowlist and recovery procedure. Before live rollout, confirm approved DNS and
+cluster access plus peer-scoped IP protocol 112 (VRRP), then verify the check
+script under enforcing SELinux and failover between actual peers. Starting Keepalived alone does not
 prove firewall reachability or safe VIP ownership. Use the existing selectors:
 
 ```bash
