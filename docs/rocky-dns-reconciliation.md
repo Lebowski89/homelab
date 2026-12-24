@@ -25,7 +25,7 @@ Read-only checks on Rocky on 2026-12-24 found:
   retained until source retirement is approved; blacktop is not a VRRP peer.
 - The live firewalld rich rules include the explicit operator-managed Technitium
   access below. They are not owned by a native role or `service_firewall`:
-  - TCP/UDP 53 from `192.168.80.0/24`;
+  - TCP/UDP 53 from the inventory `services_lan_cidr` (private LAN CIDR);
   - TCP 53443 from dns03 `.81/32`, Plex `.59/32`, mgt `.48/32` and blacktop
     `.23/32`;
   - VRRP (IP protocol 112) from dns03 `.81/32`, mgt `.48/32` and Plex `.59/32`.
@@ -60,7 +60,7 @@ rather than silently adding them to a container firewall plan:
 
 | Purpose | Source | Destination/port | Protocol |
 | --- | --- | --- | --- |
-| LAN DNS service | inventory `services_lan_cidr` (`192.168.80.0/24`) | Rocky 53 | TCP and UDP |
+| LAN DNS service | inventory `services_lan_cidr` (private LAN CIDR) | Rocky 53 | TCP and UDP |
 | Cluster HTTPS / peer API | dns03 `192.168.80.81/32` | Rocky 53443 | TCP |
 | Cluster HTTPS / peer API | Plex `192.168.80.59/32` | Rocky 53443 | TCP |
 | Cluster HTTPS / peer API | mgt fallback `192.168.80.48/32` | Rocky 53443 | TCP |
