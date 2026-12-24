@@ -5,14 +5,10 @@ romm:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [gaming, romm]
   name: romm
-  stack: romm
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: ghcr.io/rommapp/romm:5.5.2
+  image: ghcr.io/rommapp/romm:5.3.1@sha256:0d66b4ea152a237c7f24b95e87459f46d3c596a7c0b35a82f26bc971487278b3
   ################################
   # ENVIRONMENT/SECRETS
   ################################
@@ -20,7 +16,7 @@ romm:
     TZ: "{{ timezone }}"
     ROMM_PORT: "8080"
     ROMM_DB_DRIVER: postgresql
-    DB_HOST: "haproxy"
+    DB_HOST: "{{ hostvars['rocky'].local_ip }}"
     DB_PORT: "5432"
     DB_NAME: "romm"
     DB_USER_FILE: /run/secrets/postgres_user_secret
@@ -41,139 +37,114 @@ romm:
         name: BASE_URL
         secret:
           name: romm_base_url_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
       - var: romm_auth_key
         path: "/RomM"
         name: AUTH_KEY
         secret:
           name: romm_auth_key_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
       - var: postgres_user
         path: "/Postgres"
         name: USER
         secret:
           name: postgres_user_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
       - var: postgres_pass
         path: "/Postgres"
         name: PASS
         secret:
           name: postgres_pass_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
   application_prepare:
     handler: romm
   ################################
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    romm:
+      driver: bridge
   ports:
     web_backend:
       published: 22612
       target: 8080
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
+      exposure: private
+      callers: [traefik]
   paths:
     # RomM application data root.
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/romm"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm"
       state: directory
       mode: "0755"
     # RomM downloaded metadata, artwork/cache resources, and internal app resources.
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/romm/resources"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/resources"
       state: directory
       mode: "0755"
     # Persistent data for RomM's built-in Redis instance.
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/romm/redis-data"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/redis-data"
       state: directory
       mode: "0755"
     # Required RomM filesystem config mounted into /romm/config.
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/romm/config"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/config"
       state: directory
       mode: "0755"
     # Host-side root for the overall RomM gaming workflow.
     # Contains Igir script, inbox, DATs, reports, library, and assets.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/persistent"
       state: directory
-      mode: "0755"
-    # RomM library root mounted into the container as /romm/library.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/library"
-      state: directory
-      mode: "0755"
-    # Actual ROM collection root.
-    # Platform folders live under here, e.g. gba, snes, n64, psx.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/library/roms"
-      state: directory
-      mode: "0755"
-    # BIOS collection root for systems that require BIOS files.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/library/bios"
-      state: directory
-      mode: "0755"
-    # RomM user assets such as uploaded saves, states, screenshots, and related files.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/assets"
-      state: directory
-      mode: "0755"
-    # Igir intake folder for unsorted/unverified ROM files.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/inbox"
-      state: directory
-      mode: "0755"
-    # Igir DAT folder for No-Intro, Redump, and similar DAT/XML files.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/dats"
-      state: directory
-      mode: "0755"
-    # Igir report output folder.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/reports"
-      state: directory
-      mode: "0755"
-    # Cache root for helper tooling used by the RomM workflow.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/.cache"
-      state: directory
-      mode: "0755"
-    # npm cache used by the ephemeral Node container that runs Igir.
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/.cache/npm"
-      state: directory
-      mode: "0755"
+      mode: '0750'
   copies:
     # Seed only; service_prepare merges required filesystem settings on every update.
     - src: files/romm/config.yml
-      dest: "{{ hostvars[services_storage_host].container_host_appdata_root }}/romm/config/config.yml"
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/config/config.yml"
       mode: "0644"
       force: false
       wait: true
       wait_timeout: 30
-    - src: files/romm/igir-romm.sh
-      dest: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/igir-romm.sh"
-      mode: "0755"
-      force: true
-      wait: true
-      wait_timeout: 30
   volumes:
+    persistent:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/persistent"
+      target: /romm
+      read_only: false
+      selinux: shared
     resources:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/romm/resources"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/resources"
       target: /romm/resources
       read_only: false
+      selinux: shared
     redis_data:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/romm/redis-data"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/redis-data"
       target: /redis-data
       read_only: false
+      selinux: shared
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/romm/config"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/config"
       target: /romm/config
       read_only: false
+      selinux: shared
     library:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/library"
+      source: "{{ hostvars['rocky'].container_host_data_root }}/games/romm/library"
       target: /romm/library
       read_only: false
+      selinux: preserve
     assets:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}/games/romm/assets"
+      source: "{{ hostvars['rocky'].container_host_data_root }}/games/romm/assets"
       target: /romm/assets
       read_only: false
+      selinux: preserve
   ################################
   # INTEGRATIONS
   ################################
@@ -182,20 +153,27 @@ romm:
     exposure: private
     port: 22612
     backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
+    backend_host_inventory: "rocky"
   postgres:
-    enable: true
+    enable: false
+    host_inventory: rocky
     databases:
       - romm
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-romm
+      host_id: 24122
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

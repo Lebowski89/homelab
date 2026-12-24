@@ -713,7 +713,7 @@ def test_native_nfs_guard_rejects_missing_wrong_or_overmounted_exports(tmp_path,
 
 @pytest.mark.parametrize("service_name", ["bazarr", "nzbhydra2", "romm"])
 def test_rocky_rootless_config_preparation_uses_the_real_service_contract(service_name):
-    catalog = REPO_ROOT / "ansible/cutover/rocky/services"
+    catalog = REPO_ROOT / "ansible/group_vars/all/services"
     raw = yaml.safe_load((catalog / f"{service_name}.yml").read_text())[service_name]
     service = render_structure(
         raw,
@@ -803,7 +803,7 @@ def test_quadlet_dependencies_guard_storage_before_creation(tmp_path, template):
 
 @pytest.mark.parametrize("name", ["romm", "lidarr", "sportarr"])
 def test_rocky_file_credentials_render_with_mapped_owner_and_private_mode(name):
-    path = REPO_ROOT / f"ansible/cutover/rocky/services/{name}.yml"
+    path = REPO_ROOT / f"ansible/group_vars/all/services/{name}.yml"
     cfg = render_structure(
         yaml.safe_load(path.read_text())[name],
         {

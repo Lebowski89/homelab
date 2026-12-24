@@ -36,6 +36,10 @@ TEST_HOST_CONTEXT = {
     "hostvars": {
         "mgt": {"container_host_appdata_root": "/srv/apps"},
         "unraid": {"container_host_appdata_root": "/mnt/user/appdata"},
+        "rocky": {
+            "container_host_appdata_root": "/mnt/user/appdata",
+            "container_host_data_root": "/mnt/user/data",
+        },
         "plex": {"container_host_appdata_root": "/mnt/plex-apps"},
     },
 }

@@ -174,7 +174,7 @@ def test_blackbox_modules_capability_and_prometheus_file_sd_wiring():
     env = Environment(undefined=StrictUndefined)
     env.filters["regex_escape"] = re.escape
     rendered = env.from_string(
-        (REPO_ROOT / "ansible/roles/docker_services/templates/configs/prometheus/blackbox.yml.j2").read_text()
+        (REPO_ROOT / "ansible/roles/service_common/templates/configs/prometheus/blackbox.yml.j2").read_text()
     ).render(
         prometheus_blackbox_dns_query_name="adminer.internal.example",
         prometheus_blackbox_dns_expected_a="192.0.2.1",
@@ -258,7 +258,7 @@ def test_alerting_validator_workflow_uses_repository_ansible_core_constraint():
     assert workflow_text.count("      - ansible/filter_plugins/service_catalog.py") == 2
     assert workflow_text.count("      - ansible/group_vars/all/prometheus.yml") == 2
     assert workflow_text.count("      - ansible/group_vars/all/services/**") == 2
-    assert workflow_text.count("      - ansible/roles/docker_services/templates/configs/prometheus/blackbox.yml.j2") == 2
+    assert workflow_text.count("      - ansible/roles/service_common/templates/configs/prometheus/blackbox.yml.j2") == 2
     assert "ansible/group_vars/all/services/alertmanager.yml" not in workflow_text
     assert "ansible/group_vars/all/services/prometheus.yml" not in workflow_text
 

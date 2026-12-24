@@ -47,7 +47,12 @@ def local_deployment(tmp_path):
             "localhost": {
                 "container_host_appdata_root": str(appdata),
                 "container_host_data_root": str(tmp_path / "data"),
-            }
+            },
+            "rocky": {
+                "container_host_appdata_root": str(appdata),
+                "container_host_data_root": str(tmp_path / "data"),
+                "local_ip": "192.0.2.46",
+            },
         },
         "services_storage_host": "localhost",
         "timezone": "Etc/UTC",

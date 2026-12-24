@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "ansible/roles/service_firewall"
 
 
-INVENTORY = {"all": ["manager", "storage", "media", "blacktop", "dns03"]}
+INVENTORY = {"all": ["manager", "storage", "media", "rocky", "blacktop", "dns03"]}
 
 
 def execute_account_probe(argv, read):
@@ -86,7 +86,12 @@ def template(value, defaults=None):
         "inventory_hostname": "manager",
         "local_ip": "192.0.2.48",
         "services_private_https_port": 10443,
-        "hostvars": {"manager": {"local_ip": "192.0.2.48"}, "storage": {"local_ip": "192.0.2.20"}, "media": {"local_ip": "192.0.2.59"}},
+        "hostvars": {
+            "manager": {"local_ip": "192.0.2.48"},
+            "storage": {"local_ip": "192.0.2.20"},
+            "media": {"local_ip": "192.0.2.59"},
+            "rocky": {"local_ip": "192.0.2.46"},
+        },
     }
     if isinstance(value, dict):
         return {key: template(item, defaults) for key, item in value.items()}
@@ -110,6 +115,20 @@ def bootstrap():
         defaults = yaml.safe_load((ROOT / f"ansible/roles/{role}/defaults/main.yml").read_text())
         result.extend(PLAN.bootstrap_metadata(role, defaults, template, INVENTORY))
     return result
+
+
+def legacy_worker_catalog(*names):
+    services = catalog()
+    for name in names:
+        services[name] = {
+            "enabled": True,
+            "runtime": "docker",
+            "name": name,
+            "stack": name,
+            "postgres": {"enable": True},
+            "deploy": {"type": "swarm", "hosts": "storage"},
+        }
+    return services
 
 
 def test_real_catalog_and_bootstrap_project_only_metadata_and_ignore_tags():
@@ -1148,7 +1167,7 @@ def test_batched_preflight_projects_only_metadata_and_uses_nologin_accounts(monk
 
 
 def test_preflight_candidates_preserve_accepted_stage_and_block_shared_worker_routes():
-    plan = PLAN.build_plan(catalog(), "manager", template, bootstrap(), INVENTORY)
+    plan = PLAN.build_plan(legacy_worker_catalog("qui"), "manager", template, bootstrap(), INVENTORY)
     endpoint = next(entry for entry in plan["endpoints"] if "haproxy/postgres" in entry["ids"])
     worker_name = next(name for name in endpoint["callers"] if plan["principals"][name].get("future_runtime") == "docker")
     worker_host = plan["principals"][worker_name]["inventory_hosts"]
@@ -1304,8 +1323,8 @@ def test_actual_optional_network_projection_reaches_candidates_and_keeps_unknown
         )
         reports.append(report)
     existing = {"mgt_firewall_active_endpoints": ["homepage/backend"], "mgt_firewall_callers": {"traefik": [container()]}}
-    plan = PLAN.build_plan(catalog(), "manager", template, bootstrap(), INVENTORY)
-    # Bind the real catalog's inventory references to this fixture's distinct
+    plan = PLAN.build_plan(legacy_worker_catalog("qui"), "manager", template, bootstrap(), INVENTORY)
+    # Bind the catalog's inventory references to this fixture's distinct
     # host names, as the production playbook resolves the inventory groups.
     for principal in plan["principals"].values():
         hosts = principal["inventory_hosts"]
@@ -1366,7 +1385,7 @@ def test_captured_technitium_addressless_vips_do_not_block_haproxy_candidates():
         {"name": "technitium-second", "vips": [{"NetworkID": "ooatvl1rjxogql9p7gtqwy9bo"}]},
     ]
     existing = {"mgt_firewall_active_endpoints": ["homepage/backend"], "mgt_firewall_callers": {"traefik": [container()]}}
-    plan = PLAN.build_plan(catalog(), "manager", template, bootstrap(), INVENTORY)
+    plan = PLAN.build_plan(legacy_worker_catalog("qui"), "manager", template, bootstrap(), INVENTORY)
     for principal in plan["principals"].values():
         hosts = principal["inventory_hosts"]
         if isinstance(hosts, str):
@@ -2012,7 +2031,7 @@ def test_worker_local_database_route_is_explicit_and_never_grants_mgt_access():
 
 
 def test_handoff_routes_wait_for_mgt_exclusion_and_idle_clients_without_confirming_inputs():
-    plan = PLAN.build_plan(catalog(), "manager", template, bootstrap(), INVENTORY)
+    plan = PLAN.build_plan(legacy_worker_catalog("bazarr", "romm", "qui"), "manager", template, bootstrap(), INVENTORY)
     reports = []
     for host in PreflightHost.addresses:
         fixture = PreflightHost(host)

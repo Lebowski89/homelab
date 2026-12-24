@@ -193,7 +193,7 @@ render(
     out / "alertmanager.yml",
 )
 render(
-    root / "ansible/roles/docker_services/templates/configs/prometheus/blackbox.yml.j2",
+    root / "ansible/roles/service_common/templates/configs/prometheus/blackbox.yml.j2",
     out / "blackbox.yml",
 )
 

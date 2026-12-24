@@ -5,22 +5,19 @@ bazarr:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [arrs, pgsql, bazarr]
   name: bazarr
-  stack: bazarr
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: ghcr.io/hotio/bazarr:release-v1.6.3
+  image: ghcr.io/hotio/bazarr:release-v1.6.2@sha256:86b76c5c66a839ca6f6dd15ddb16b43f074dc71d41907b720e176bdede4b6562
+  user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
-    UMASK: "022"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
     WEBUI_PORTS: "6767/tcp,6767/udp"
   infisical:
     secrets_map:
@@ -49,45 +46,40 @@ bazarr:
     handler: bazarr
   prep:
     postgres:
-      host: "haproxy"
+      host: "{{ hostvars['rocky'].local_ip }}"
       port: "5432"
   ################################
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    bazarr:
+      driver: bridge
   ports:
     web_backend:
       exposure: private
       callers: [traefik]
       published: 22601
       target: 6767
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/bazarr"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/bazarr"
       state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/bazarr/config"
+      mode: "0700"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/bazarr/config"
       state: directory
       mode: "0755"
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/bazarr"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/bazarr"
       target: /config
       read_only: false
+      selinux: shared
     media:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}"
+      source: "{{ hostvars['rocky'].container_host_data_root }}"
       target: /data
       read_only: false
+      selinux: preserve
   ################################
   # INTEGRATIONS
   ################################
@@ -96,23 +88,30 @@ bazarr:
     exposure: private
     port: 22601
     backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
-  themepark:
-    app: bazarr
-    theme: hotline
+    backend_host_inventory: "rocky"
+    themepark:
+      app: bazarr
+      theme: hotline
   postgres:
-    enable: true
+    enable: false
+    host_inventory: rocky
     databases:
       - bazarr
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-bazarr
+      host_id: 24113
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

@@ -5,23 +5,24 @@ radarr:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [arrs, pgsql, radarr]
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/hotio/radarr:nightly-7.0.1.10833
+  image: ghcr.io/hotio/radarr:nightly-7.0.1.10833@sha256:bf79adaeac8b7d1d8f67e46a1ecd804eb3b28ef3a6ba7c7510152a87c3028e1f
+  user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
-    UMASK: "022"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
     RADARR__SERVER__PORT: "7878"
     RADARR__AUTH__METHOD: "External"
-    RADARR__POSTGRES__HOST: "haproxy"
+    RADARR__POSTGRES__HOST: "{{ hostvars['rocky'].local_ip }}"
     RADARR__POSTGRES__PORT: "5432"
     FILE__RADARR__POSTGRES__USER: /run/secrets/postgres_user_secret
     FILE__RADARR__POSTGRES__PASSWORD: /run/secrets/postgres_pass_secret
@@ -32,26 +33,33 @@ radarr:
         name: USER
         secret:
           name: postgres_user_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
       - var: postgres_pass
         path: "/Postgres"
         name: PASS
         secret:
           name: postgres_pass_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
   ################################
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
+    radarr:
+      driver: bridge
   ################################
   # FILESYSTEM
   ################################
   volumes:
     media:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}"
+      source: "{{ hostvars['rocky'].container_host_data_root }}"
       target: /data
       read_only: false
+      selinux: preserve
   ################################
   # INTEGRATIONS
   ################################
@@ -59,18 +67,24 @@ radarr:
     enable: true
     exposure: private
     port: 7878
-  themepark:
-    app: radarr
-    theme: hotline
+    themepark:
+      app: radarr
+      theme: hotline
   ################################
   # RUNTIME/LIFECYCLE
   ################################
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: rocky
+    execution:
+      mode: rootless
+      userns: {mode: keep-id, uid: "1000", gid: "1000"}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data
   ################################
   # TARGETS (INSTANCES)
   ################################
@@ -84,7 +98,6 @@ radarr:
       ################################
       tags: [radarr-1080p]
       name: radarr
-      stack: radarr
       ################################
       # ENVIRONMENT/SECRETS
       ################################
@@ -100,6 +113,9 @@ radarr:
             name: API
             secret:
               name: radarr_api_secret
+              uid: "1000"
+              gid: "1000"
+              mode: "0400"
       ################################
       # FILESYSTEM
       ################################
@@ -109,27 +125,24 @@ radarr:
           callers: [traefik]
           published: 22610
           target: 7878
-          mode: host
       paths:
-        - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/radarr"
-          state: directory
-          mode: "0755"
-        - path: "{{ hostvars[services_storage_host].container_host_data_root }}/media/movies"
+        - path: "{{ hostvars['rocky'].container_host_appdata_root }}/radarr"
           state: directory
           mode: "0755"
       volumes:
         config:
           type: bind
-          source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/radarr"
+          source: "{{ hostvars['rocky'].container_host_appdata_root }}/radarr"
           target: /config
           read_only: false
+          selinux: shared
       ################################
       # HEALTH
       ################################
       healthcheck:
         test:
           - "CMD-SHELL"
-          - "touch /data/media/movies/.healthcheck && rm -f /data/media/movies/.healthcheck || exit 1"
+          - "s6-setuidgid 1000:1000 /bin/sh -c 'touch /data/media/movies/.healthcheck && rm -f /data/media/movies/.healthcheck || exit 1'"
       ################################
       # INTEGRATIONS
       ################################
@@ -138,17 +151,21 @@ radarr:
         exposure: private
         port: 22610
         backend_mode: host
-        backend_host_inventory: "{{ services_storage_host }}"
+        backend_host_inventory: rocky
       postgres:
-        enable: true
+        enable: false
+        host_inventory: rocky
         databases:
           - radarr-main
           - radarr-log
+      deploy:
+        execution:
+          host_user: podman-radarr
+          host_id: 24131
+
     ################################
     # RADARR 2160p SERVICE
     ################################
-      operational_requirements:
-        acl: [worker_backends]
 
     radarr_4k:
       ################################
@@ -156,7 +173,6 @@ radarr:
       ################################
       tags: [radarr-4k]
       name: radarr-4k
-      stack: radarr-4k
       ################################
       # ENVIRONMENT/SECRETS
       ################################
@@ -172,6 +188,9 @@ radarr:
             name: API
             secret:
               name: radarr_4k_api_secret
+              uid: "1000"
+              gid: "1000"
+              mode: "0400"
       ################################
       # FILESYSTEM
       ################################
@@ -181,27 +200,24 @@ radarr:
           callers: [traefik]
           published: 22611
           target: 7878
-          mode: host
       paths:
-        - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/radarr-4k"
-          state: directory
-          mode: "0755"
-        - path: "{{ hostvars[services_storage_host].container_host_data_root }}/media/movies-4k"
+        - path: "{{ hostvars['rocky'].container_host_appdata_root }}/radarr-4k"
           state: directory
           mode: "0755"
       volumes:
         config:
           type: bind
-          source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/radarr-4k"
+          source: "{{ hostvars['rocky'].container_host_appdata_root }}/radarr-4k"
           target: /config
           read_only: false
+          selinux: shared
       ################################
       # HEALTH
       ################################
       healthcheck:
         test:
           - "CMD-SHELL"
-          - "touch /data/media/movies-4k/.healthcheck && rm -f /data/media/movies-4k/.healthcheck || exit 1"
+          - "s6-setuidgid 1000:1000 /bin/sh -c 'touch /data/media/movies-4k/.healthcheck && rm -f /data/media/movies-4k/.healthcheck || exit 1'"
       ################################
       # INTEGRATIONS
       ################################
@@ -210,11 +226,14 @@ radarr:
         exposure: private
         port: 22611
         backend_mode: host
-        backend_host_inventory: "{{ services_storage_host }}"
+        backend_host_inventory: rocky
       postgres:
-        enable: true
+        enable: false
+        host_inventory: rocky
         databases:
           - radarr-4k-main
           - radarr-4k-log
-      operational_requirements:
-        acl: [worker_backends]
+      deploy:
+        execution:
+          host_user: podman-radarr-4k
+          host_id: 24111

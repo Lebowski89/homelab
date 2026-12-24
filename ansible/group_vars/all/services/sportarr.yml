@@ -5,24 +5,20 @@ sportarr:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [arrs, sportarr]
   name: sportarr
-  stack: sportarr
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: sportarr/sportarr:4.1.15.1125
+  image: docker.io/sportarr/sportarr:4.1.11.1121@sha256:5747ba701adac29fdf3c5139e4a9437c4b9d4f61ce8cddfe7a8b8194bd8fc46a
   ################################
   # ENVIRONMENT/SECRETS
   ################################
   environment:
     TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
-    UMASK: "022"
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
     Sportarr__Database__Provider: "postgres"
-    Sportarr__Database__Host: "haproxy"
+    Sportarr__Database__Host: "{{ hostvars['rocky'].local_ip }}"
     Sportarr__Database__Port: "5432"
     Sportarr__Database__Name: "sportarr"
     FILE__Sportarr__Database__Username: /run/secrets/postgres_user_secret
@@ -34,51 +30,49 @@ sportarr:
         name: USER
         secret:
           name: postgres_user_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
       - var: postgres_pass
         path: "/Postgres"
         name: PASS
         secret:
           name: postgres_pass_secret
+          uid: "1000"
+          gid: "1000"
+          mode: "0400"
   ################################
   # CONNECTIVITY
   ################################
   named_networks:
-    overlay:
-      external: true
-  ################################
-  # FILESYSTEM
-  ################################
+    sportarr:
+      driver: bridge
   ports:
     web_backend:
       exposure: private
       callers: [traefik]
       published: 22616
       target: 1867
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sportarr"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sportarr"
       state: directory
       mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sportarr/config"
-      state: directory
-      mode: "0755"
-    - path: "{{ hostvars[services_storage_host].container_host_data_root }}/media/sport"
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/sportarr/config"
       state: directory
       mode: "0755"
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/sportarr/config"
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/sportarr/config"
       target: /config
       read_only: false
+      selinux: shared
     media:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}"
+      source: "{{ hostvars['rocky'].container_host_data_root }}"
       target: /data
       read_only: false
+      selinux: preserve
   ################################
   # INTEGRATIONS
   ################################
@@ -87,20 +81,27 @@ sportarr:
     exposure: private
     port: 22616
     backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
+    backend_host_inventory: "rocky"
   postgres:
-    enable: true
+    enable: false
+    host_inventory: rocky
     databases:
       - sportarr
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-  operational_requirements:
-    acl: [worker_backends]
 
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootless
+      host_user: podman-sportarr
+      host_id: 24116
+      userns: {mode: keep-id, uid: '1000', gid: '1000'}
+      storage_groups: [skynet-storage-media]
+      storage_mount:
+        dataset: matrix/data
+        mountpoint: /mnt/matrix/data

@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from ansible.errors import AnsibleFilterError
 from jinja2 import StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
@@ -63,7 +62,14 @@ def render_repository_value(value):
                 "container_host_puid": "1000",
                 "container_host_pgid": "1000",
                 "local_ip": "192.0.2.10",
-            }
+            },
+            "rocky": {
+                "container_host_appdata_root": "/opt/appdata",
+                "container_host_data_root": "/mnt/matrix/data",
+                "container_host_puid": "1000",
+                "container_host_pgid": "1000",
+                "local_ip": "192.0.2.10",
+            },
         },
     }
     if isinstance(value, dict):
@@ -204,7 +210,7 @@ def test_real_preparation_workflows_materialize_through_the_canonical_catalog():
         effective = catalog.service_catalog_merge_target(services[entry["name"]], entry.get("target"))
         handler = (effective.get("application_prepare") or {}).get("handler")
         if handler:
-            assert entry["runtime"] == ("podman" if entry["name"] in {"authelia", "vaultwarden"} else "docker")
+            assert entry["runtime"] == "podman"
             assert effective["image"]
             assert "targets" not in effective
             actual.add((entry["name"], entry.get("target"), handler))
@@ -212,27 +218,28 @@ def test_real_preparation_workflows_materialize_through_the_canonical_catalog():
     assert actual == expected
 
 
-def test_remaining_docker_preparation_services_require_explicit_podman_migration():
+def test_promoted_podman_preparation_services_normalize_without_docker_only_fields():
     catalog = load_module(REPO_ROOT / "ansible/filter_plugins/service_catalog.py", "service_catalog_prepare_runtime_real")
     podman = load_module(
         REPO_ROOT / "ansible/roles/podman_services/filter_plugins/podman_services.py",
         "podman_prepare_runtime_real",
     )
     cases = {
-        ("bazarr", None): ["stack", "themepark"],
-        ("nzbhydra2", None): ["stack"],
+        ("bazarr", None): "bazarr",
+        ("nzbhydra2", None): "nzbhydra2",
+        ("qbittorrent", None): "qbittorrent",
+        ("romm", None): "romm",
     }
 
-    for (service_name, target), unsupported in cases.items():
+    for (service_name, target), handler in cases.items():
         effective = catalog.service_catalog_merge_target(load_service(service_name), target)
-        docker_effective = render_repository_value(effective)
-        runtime_only_edit = render_repository_value({**effective, "runtime": "podman"})
+        rendered = render_repository_value(effective)
 
-        assert docker_effective["application_prepare"]["handler"] == service_name
-        with pytest.raises(AnsibleFilterError) as error:
-            podman.podman_service_normalize(runtime_only_edit, service_name)
-        assert str(error.value).endswith(", ".join(unsupported))
-        assert "targets" not in docker_effective
+        assert rendered["runtime"] == "podman"
+        assert rendered["application_prepare"]["handler"] == handler
+        assert "stack" not in rendered and "themepark" not in rendered
+        normalized = podman.podman_service_normalize(rendered, service_name)
+        assert normalized["name"] == service_name
 
 
 def test_qbittorrent_preparation_uses_current_service_credentials():
@@ -243,8 +250,10 @@ def test_qbittorrent_preparation_uses_current_service_credentials():
     declarations = instance["infisical"]["secrets_map"]
     assert instance["application_prepare"]["handler"] == "qbittorrent"
     assert [entry["var"] for entry in declarations].count("qbittorrent_pass") == 1
-    assert len(instance["templates"]) == 1
-    assert instance["templates"][0]["src"] == "configs/qbittorrent/qBittorrent.conf.j2"
+    assert {template["src"] for template in instance["templates"]} == {
+        "configs/qbittorrent/qBittorrent.env.j2",
+        "configs/qbittorrent/qBittorrent.conf.j2",
+    }
     assert {entry["path"] for entry in declarations if entry["var"] in {"qbittorrent_user", "qbittorrent_pass"}} == {"/qBittorrent"}
     assert {entry["path"] for entry in declarations if entry["var"].startswith("qbittorrent_pia_")} == {"/PIA"}
 

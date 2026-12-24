@@ -168,11 +168,32 @@ def test_podman_shared_labels_request_persistent_host_policy_while_private_and_m
         STORAGE.service_storage_plan(service("shared"), "podman", persistent_podman="true")
 
 
-def test_rocky_cutover_owned_appdata_binds_request_persistent_podman_policy_and_preserve_media():
+PROMOTED_ROCKY_APPLICATION_SERVICES = (
+    "bazarr",
+    "blackbox-exporter",
+    "lidarr",
+    "nzbhydra2",
+    "opencloud",
+    "prowlarr",
+    "qbittorrent",
+    "qui",
+    "radarr",
+    "recyclarr",
+    "romm",
+    "sabnzbd",
+    "sonarr",
+    "sportarr",
+    "stash",
+    "unpackerr",
+    "upbrr",
+    "whisparr",
+)
+
+
+def test_promoted_rocky_owned_appdata_binds_request_persistent_podman_policy_and_preserve_media():
     variables = {
         "playbook_dir": str(ROOT / "ansible"),
         "timezone": "UTC",
-        "rocky_opencloud_mountpoint": "/mnt/firecuda/opencloud",
         "local_ip": "192.0.2.46",
         "hostvars": {
             "rocky": {
@@ -182,7 +203,8 @@ def test_rocky_cutover_owned_appdata_binds_request_persistent_podman_policy_and_
             }
         },
     }
-    for path in sorted((ROOT / "ansible/cutover/rocky/services").glob("*.yml")):
+    for name in PROMOTED_ROCKY_APPLICATION_SERVICES:
+        path = ROOT / f"ansible/group_vars/all/services/{name}.yml"
         raw = yaml.safe_load(path.read_text())
         name = next(iter(raw))
         for target in [None, *raw[name].get("targets", {})]:
@@ -458,7 +480,6 @@ def test_rootless_podman_shared_bind_labels_only_owned_appdata_not_media_or_runt
     variables = {
         "playbook_dir": str(ROOT / "ansible"),
         "timezone": "UTC",
-        "rocky_opencloud_mountpoint": "/mnt/firecuda/opencloud",
         "local_ip": "192.0.2.46",
         "hostvars": {
             "rocky": {
@@ -468,7 +489,7 @@ def test_rootless_podman_shared_bind_labels_only_owned_appdata_not_media_or_runt
             }
         },
     }
-    raw = yaml.safe_load((ROOT / "ansible/cutover/rocky/services/bazarr.yml").read_text())["bazarr"]
+    raw = yaml.safe_load((ROOT / "ansible/group_vars/all/services/bazarr.yml").read_text())["bazarr"]
     cfg = CATALOG.service_catalog_merge_target(raw, None)
     for key in ("volumes", "paths", "templates"):
         if key in cfg:

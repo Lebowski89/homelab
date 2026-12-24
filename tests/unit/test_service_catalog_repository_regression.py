@@ -51,7 +51,7 @@ def catalog_items(filters, services, manager, groups=None):
             if "hosts" in cfg.get("deploy", {}):
                 cfg["deploy"]["hosts"] = render_structure(cfg["deploy"]["hosts"], variables)
     inventory = {
-        "all": [manager, "mgt", "unraid", "plex", "blacktop", "molecule-controller", "docker-a", "docker-b"],
+        "all": [manager, "mgt", "unraid", "plex", "rocky", "blacktop", "molecule-controller", "docker-a", "docker-b"],
         **NATIVE_GROUPS,
         **(groups or {}),
     }
@@ -183,6 +183,13 @@ def test_real_podman_definitions_use_only_canonical_adapter_inputs():
                         "container_host_puid": 1000,
                         "container_host_pgid": 1000,
                         "local_ip": "192.0.2.10",
+                    },
+                    "rocky": {
+                        "container_host_appdata_root": "/opt/appdata",
+                        "container_host_data_root": "/mnt/matrix/data",
+                        "container_host_puid": 1000,
+                        "container_host_pgid": 1000,
+                        "local_ip": "192.0.2.46",
                     },
                     "dns03": {"local_ip": "192.0.2.81"},
                     "blacktop": {
@@ -359,7 +366,7 @@ def test_real_arr_targets_inherit_base_credentials_once_and_keep_target_api(serv
     effective = catalog_filters.service_catalog_merge_target(service, target_name)
     declarations = [entry["var"] for entry in effective["infisical"]["secrets_map"]]
 
-    assert effective["runtime"] == service["runtime"] == "docker"
+    assert effective["runtime"] == service["runtime"] == "podman"
     assert declarations.count("postgres_user") == 1
     assert declarations.count("postgres_pass") == 1
     assert declarations.count(api_var) == 1
@@ -427,8 +434,9 @@ def test_real_common_templates_consume_declared_infisical_values_through_common_
         "availability_patroni_file_sd",
         "availability_etcd_file_sd",
         "to_nice_json",
+        "regex_escape",
     ):
-        environment.filters[filter_name] = lambda value, *args, **kwargs: value
+        environment.filters[filter_name] = re.escape if filter_name == "regex_escape" else (lambda value, *args, **kwargs: value)
     checked = []
 
     for item in catalog_items(catalog_filters, services, "manager", NATIVE_GROUPS):

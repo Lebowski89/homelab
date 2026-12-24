@@ -5,49 +5,50 @@ blackbox_exporter:
   # IDENTITY
   ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [monitoring, blackbox_exporter]
   name: blackbox-exporter
-  stack: blackbox-exporter
-  ################################
-  # IMAGE/PROCESS
-  ################################
-  image: prom/blackbox-exporter:v0.30.0
+  image: docker.io/prom/blackbox-exporter:v0.28.0@sha256:e753ff9f3fc458d02cca5eddab5a77e1c175eee484a8925ac7d524f04366c2fc
+  user: "65534:65534"
   command:
     - "--config.file=/etc/blackbox_exporter/config.yml"
   ################################
   # ENVIRONMENT/SECRETS
   ################################
-  swarm_configs:
-    - name: blackbox_exporter_config
-      src: templates/configs/prometheus/blackbox.yml.j2
-      data_is_template: true
-  configs:
-    - source: blackbox_exporter_config
-      target: /etc/blackbox_exporter/config.yml
-      mode: "0444"
-  ################################
-  # CONNECTIVITY
-  ################################
   named_networks:
-    overlay:
-      external: true
+    blackbox-exporter:
+      driver: bridge
   ports:
     probe:
       published: 22622
       target: 9115
-      mode: host
-  cap_add:
-    - NET_RAW
+      exposure: private
+      callers: [prometheus]
   ################################
   # RUNTIME/LIFECYCLE
   ################################
-  operational_requirements:
-    acl: [worker_backends]
+  paths:
+    - path: "{{ hostvars['rocky'].container_host_appdata_root }}/blackbox-exporter"
+      state: directory
+      mode: '0755'
+  templates:
+    - src: "configs/prometheus/blackbox.yml.j2"
+      dest: "{{ hostvars['rocky'].container_host_appdata_root }}/blackbox-exporter/config.yml"
+      mode: '0644'
+  volumes:
+    config:
+      type: bind
+      source: "{{ hostvars['rocky'].container_host_appdata_root }}/blackbox-exporter"
+      target: /etc/blackbox_exporter
+      read_only: true
+      selinux: shared
 
+  cap_add:
+    - NET_RAW
   deploy:
-    type: swarm
+    type: container
     mode: replicated
     replicas: 1
-    profile: careful
-    hosts: "{{ services_storage_host }}"
+    hosts: "rocky"
+    execution:
+      mode: rootful

@@ -119,18 +119,19 @@ final freeze and resolve these differences before rendering Rocky. Preserve
 existing Infisical declarations, database names, DNS names, Traefik paths
 and published port numbers. Replace Docker overlay aliases with explicit
 managed Rocky endpoints only after proving their protected routes.
-Keep the reviewed candidate declarations in
-`ansible/cutover/rocky/services/` until the approved handoff. The normal
-inventory does not load these files. The handoff commit replaces the
-corresponding canonical files under `ansible/group_vars/all/services/`
-after deployable candidate review and source writer withdrawal. Retain the
-original Git revision for rollback. From the repository root, use the
-workstation Ansible environment to load the candidate file directly with
-the same catalogue filter as the playbook. This preview reads candidate
-metadata locally and performs no dispatch. The candidate stays disabled.
+The accepted Rocky application declarations are now canonical under
+`ansible/group_vars/all/services/`; the former
+`ansible/cutover/rocky/services/` staging copies are retired. The promotion
+replaced the 18 Docker/Swarm declarations with their accepted Rocky Podman
+definitions while preserving live image digests, identities, UID/GID
+assignments, data paths, secrets, database names, published port numbers
+and private endpoint restrictions. Retain the original Git revision for
+rollback. From the repository root, use the workstation Ansible environment
+to inspect a canonical definition with the same catalogue filter as the
+playbook. This preview reads metadata locally and performs no dispatch.
 
 ```bash
-python - ansible/cutover/rocky/services/qui.yml <<'PYTHON'
+python - ansible/group_vars/all/services/qui.yml <<'PYTHON'
 import json
 from pathlib import Path
 import sys
@@ -142,7 +143,7 @@ from service_catalog import service_catalog_effective
 
 candidate = yaml.safe_load(Path(sys.argv[1]).read_text())
 for entry in service_catalog_effective(candidate, "rocky", {"all": ["rocky"]}):
-    assert entry["enabled"] is False
+    assert entry["enabled"] is True
     assert entry["runtime"] == "podman"
     assert entry["resolved_hosts"] == ["rocky"]
     print(json.dumps({key: entry.get(key) for key in ("name", "target", "enabled", "runtime", "resolved_hosts")}))
@@ -172,7 +173,7 @@ Keep configuration and `/config` paths private per application.
 | Radarr 4K, Sonarr 4K | 24111, 24112 | Rootless. Separate config, database and library paths from the standard instances. |
 | Bazarr, Lidarr, Prowlarr, Sportarr, Whisparr | 24113–24117 | Rootless. Reconcile real read/write consumers for subtitles, media and downloads rather than applying full media access to all five. |
 | NZBHydra2, Recyclarr, Upbrr | 24118–24120 | Rootless. Keep config private and grant only required Arr, indexer and download integrations. |
-| OpenCloud, RomM, Stash | 24121–24123 | Rootless candidates. Reconcile OpenCloud datasets separately, export RomM's anonymous `/romm` Docker volume, preserve its named submounts, and confirm Stash's private storage and existing routes. |
+| OpenCloud, RomM, Stash | 24121–24123 | Rootless. Reconcile OpenCloud datasets separately, export RomM's anonymous `/romm` Docker volume, preserve its named submounts, and confirm Stash's private storage and existing routes. |
 | HAProxy worker, Blackbox Exporter, Alloy worker | Separate review | Verify dependent clients before replacing the worker HAProxy or probe target. Prefer native Alloy for journals, preserve explicit application sources, and export the existing Docker Alloy named state volume with the corresponding component IDs and paths. Reuse existing node monitoring. |
 
 The 18 December NSS check found the scratch accounts still occupying
@@ -200,13 +201,13 @@ with the freeze receipt before bringing their Rocky replacements online.
 Standalone cross-seed remains absent. Keep its retained data available
 for recovery.
 
-The isolated candidate directory holds 20 disabled Rocky instances.
-The live catalogue keeps the production placements through the handoff.
-Reuse the mgt catalogue definitions on Rocky by
-changing the controller inventory placement only during the approved
-handoff. Preserve target names, service accounts, native service state and
-the existing endpoints. Confirm each digest against the freeze receipt
-before activation.
+The 18 accepted Rocky application instances are promoted in the canonical
+catalogue with their accepted Rocky placements and live image pins. Keep
+the source VMs and their private recovery copies through rollback approval.
+Reuse the mgt catalogue definitions on Rocky by changing the controller
+inventory placement only during the approved handoff. Preserve target
+names, service accounts, native service state and the existing endpoints.
+Confirm each digest against the freeze receipt before activation.
 
 At cutover, set Rocky's NetBox `container_host_data_root` to
 `/mnt/matrix/data` and `container_host_appdata_root` to
@@ -285,10 +286,10 @@ Capture both dataset trees with their paired app configuration and
 verify in an isolated restore which underlying source or combination
 reproduces the former view. Verify representative file opens through the
 restored application. Stop if paths overlap or the verified combined view
-fails to account for the old view. Preserve both original datasets. Set the
-inactive declaration's `rocky_opencloud_dataset` and
-`rocky_opencloud_mountpoint` only after proving the selected dataset
-mapping. Keep OpenCloud disabled until the restored application can open files.
+fails to account for the old view. Preserve both original datasets. The
+accepted canonical declaration records the verified `matrix/opencloud`
+dataset and `/mnt/matrix/opencloud` mountpoint explicitly. Keep OpenCloud
+disabled until the restored application can open files.
 The isolated December 19 restore found files unique to each dataset and
 no overlapping file paths. It reproduced the combined view under the
 dedicated Fedora restore workspace. Use Matrix as the candidate backing
