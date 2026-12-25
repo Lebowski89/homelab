@@ -4,7 +4,9 @@ This runbook records the prerequisite order for Rocky VM9100 before the
 [Rocky VM9100 reboot acceptance test](rocky-reboot-acceptance.md) or any
 managed reconciliation rollout. It is repository preparation only: do not
 reboot the host, export or destroy a production pool, apply OpenTofu changes or
-roll out images while following the preparation stages.
+roll out images while following the preparation stages. If a live preflight
+fails, prepare and approve the next actions using the
+[Rocky Gate 0 live remediation sequence](rocky-gate0-live-remediation.md).
 
 ## Guardrails
 
