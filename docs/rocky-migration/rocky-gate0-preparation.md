@@ -35,9 +35,31 @@ archives.
 - Confirm the isolated application-state backup stream has a current successful
   publication, protected copy and isolated restore validation, and that the
   Fedora-media protected mirror has completed a successful cycle through the
-  current receiver endpoint.
+  current receiver endpoint. An enabled or active timer is not evidence that the
+  current cycle succeeded; verify the latest successful attempt and recovery
+  point directly.
 - Record the latest successful evidence privately. Do not copy repository IDs,
   snapshot IDs or recovery point identifiers into repository files.
+
+Triage a failed cycle read-only before any approved retry:
+
+- Compare the failed unit's `systemctl show` result, exit status and exit time
+  with the stream metrics (`app_state_backup_last_attempt`,
+  `app_state_backup_last_success`, `app_state_backup_last_run_success` and
+  `app_state_backup_recovery_point`). A current failed attempt with an older
+  successful timestamp means the previous verified point is preserved, but the
+  fresh-recovery prerequisite still fails.
+- Distinguish a primary-readiness or capture-deadline failure from a protected
+  receiver failure, capacity probe failure or restic exit status. Check for an
+  active or queued backup unit and conflicting inhibitors before proposing an
+  approved rerun; use the sleep-inhibitor/resume guidance in
+  [Destinations that normally suspend](../application-state-backups.md#destinations-that-normally-suspend)
+  when the failure occurred while waking or resuming.
+- If the failure involves the protected endpoint, check the receiver ordering,
+  mount guard, exact sender allowlist, pinned host key and alias, and available
+  capacity. Do not automatically retry, prune, reset, delete or re-initialise
+  repositories; require a new successful cycle and restore evidence before
+  Gate 0 can return GO.
 
 ## 2. Commission the isolated `rocky-apps` application-state stream
 
@@ -46,9 +68,10 @@ for the stream contract and private bundle layout.
 
 - Use new independent primary and protected repositories with dedicated
   credentials, SFTP identities, keys and host-key pins, separate from the
-  migration archives and the Fedora-media stream. Keep the schedule disabled,
-  `app_state_backup_isolate_stream: true`, and the Rocky ZFS capture profile
-  until initial acceptance passes.
+  migration archives and the Fedora-media stream. During initial commissioning,
+  keep the schedule disabled with `app_state_backup_isolate_stream: true` and
+  the Rocky ZFS capture profile until initial capture, protected copy, isolated
+  restore and maintain acceptance pass.
 - Select only reviewed application appdata and both OpenCloud datasets.
   Exclude bulk Matrix media, the forbidden pools, container image stores and
   reviewed runtime caches. Do not include the protected-mirror dataset in this
@@ -63,9 +86,11 @@ for the stream contract and private bundle layout.
 - Treat per-dataset snapshots and the native export as separate consistency
   points. For state requiring an atomic recovery set, validate a coordinated
   or quiesced capture separately before a storage-ownership change.
-- Register the stream's metrics and freshness/failure alerts. Enable recurring
-  timers only after initial validation and schedule/wake approval, and retain
-  the maintenance exclusion required by the reboot acceptance procedure.
+- Register the stream's metrics and freshness/failure alerts. After initial
+  stream acceptance and separate schedule/wake approval, recurring timers may
+  be enabled for normal operation; they do not have to wait for reboot
+  acceptance. Record their enabled state and next elapse times, and retain the
+  maintenance exclusion required by the reboot acceptance procedure.
 
 ## 3. Protected-mirror receiver and failure handling
 
@@ -76,6 +101,15 @@ complete managed storage-boot unit, with a restricted SFTP account, dedicated
 client key, receiver host key, Restic password and a fail-closed mount guard.
 The source stream identity must not reach the protected repository. Never
 store keys, passwords or repository identifiers in tracked files.
+
+The managed `system` role writes the validated receiver ownership marker
+`/etc/skynet-storage-sftp-receivers.json` unconditionally before provisioning
+when `system_storage_sftp_receivers` is non-empty and updates it during receiver
+retirement. If the managed receiver unit is installed, active and guarded but
+that marker is missing, treat the host as not converged with the current role
+rather than assuming the receiver is unmanaged or optionally configured.
+Reconcile it through an approved system-role convergence and verify the marker
+is root-owned mode `0600` before reboot acceptance.
 
 Before switching the destination endpoint:
 
@@ -141,6 +175,18 @@ Validate before reboot acceptance:
   succeed idempotently without import or mount commands on the second run;
   forbidden pools must not be imported and snapshots must remain intact. Do not
   reboot production or export a production pool to test the sequence.
+- Confirm `systemctl --failed` has no unexpected failed unit. If the legacy
+  isolated DNS rehearsal transient unit `skynet-phase3-dns-isolated.service`
+  appears, confirm it read-only before clearing it in an approved cleanup:
+  `systemctl show skynet-phase3-dns-isolated.service -p LoadState,ActiveState,SubState,Result,FragmentPath,Description`
+  and `systemctl list-units --all 'skynet-phase3-dns-isolated*'`. Require a
+  failed transient fragment under `/run/systemd/transient/` whose description
+  identifies the phase-3 isolated DNS rehearsal path, and confirm production
+  `dns.service` is active and unaffected. Then clear only that stale failed
+  state with an approved `systemctl reset-failed skynet-phase3-dns-isolated.service`
+  and recheck `systemctl --failed --no-pager --plain`. If the unit is active or
+  not transient, stop and escalate rather than clearing it. Never restart or
+  reset production DNS as part of this cleanup.
 
 ## 5. Reboot-window ordering
 
@@ -155,10 +201,13 @@ Perform the reboot acceptance only after sections 1-4 pass:
 4. Run the [Rocky VM9100 reboot acceptance test](rocky-reboot-acceptance.md)
    in the approved maintenance window.
 
-Verify the first unattended backup cycle after the reboot acceptance checks
-pass, and only then declare recurring commissioning complete. That cycle runs
-after the reboot window; it is not a prerequisite for entering reboot
-acceptance.
+Confirm whether the first unattended backup cycle has already succeeded before
+the reboot window or will run after it. Verify the first successful unattended
+cycle before declaring recurring commissioning complete; it is not a
+prerequisite for entering reboot acceptance. Recurring timers may already be
+enabled from approved stream acceptance, but only a current successful cycle
+satisfies section 1. During the reboot window, exclude or pause maintenance
+timers as described above and restore only after acceptance checks pass.
 
 Keep VM9100 `onboot=0` during preparation. Enabling automatic startup remains a
 separate, explicitly authorised OpenTofu change only after the reboot
