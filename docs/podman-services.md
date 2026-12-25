@@ -324,10 +324,21 @@ state. Leave persistent container storage and network definitions in place.
 Recreate the service and check application readiness after a successful DNS probe.
 
 Generated rootful `.container` files use
-`[Install] WantedBy=multi-user.target`; rootless files use
+`[Install] WantedBy=multi-user.target`; rootless files normally use
 `WantedBy=default.target`. Quadlet generators connect them to the appropriate
-system or user manager, so the role does not separately enable each generated
-service.
+system or user manager. An ordinary rootless lifecycle run checks and enables
+linger for its dedicated account, starts its user manager and verifies
+`Linger=yes` so the manager can boot without a login.
+
+For a rootless service that must remain off during boot and bulk maintenance,
+declare `systemd.manual_start: true`. The generated unit stays manually
+startable and has no `[Install]` linkage. Bulk or shared-tag deploy, update,
+recreate and bootstrap exclude it unless the service is named explicitly.
+An explicitly named normal lifecycle operation still follows the protected
+start and verification contract. When adopting this policy for an installed
+service, reconcile its Quadlet in approved scoped maintenance, stop it after
+the runtime verification, and check that the user default target no longer
+wants it. Removal and drift alone do not start a manual-start service.
 
 The role records the successfully started execution owner and its non-sensitive
 generated-resource metadata in root-owned state. `remove` and `drift` use that

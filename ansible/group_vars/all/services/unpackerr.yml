@@ -134,3 +134,5 @@ unpackerr:
       storage_mount:
         dataset: matrix/data
         mountpoint: /mnt/matrix/data
+  systemd:
+    manual_start: true

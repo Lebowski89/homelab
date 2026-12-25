@@ -768,6 +768,46 @@ def test_host_zfs_paths_guard_appdata_and_container_store_for_both_executions():
         podman_services_filters.podman_host_zfs_paths([{**paths[0], "path": "/opt-backup"}])
 
 
+@pytest.mark.integration
+def test_manual_rootless_quadlet_is_generated_without_a_default_target_link(tmp_path):
+    generator = Path("/usr/lib/systemd/user-generators/podman-user-generator")
+    if not generator.is_file():
+        pytest.skip("Local isolated Quadlet generator unavailable")
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    source.mkdir()
+    output.mkdir()
+    value = service()
+    value.update(execution={"mode": "rootless"}, network=None, volumes=[], secrets=[], env={})
+    value["container"] = {}
+    (source / "demo.container").write_text(render("container.container.j2", value))
+    value["unit_name"] = "manual"
+    value["container"]["systemd"] = {"manual_start": True}
+    (source / "manual.container").write_text(render("container.container.j2", value))
+    result = subprocess.run(
+        [str(generator), str(output), str(output), str(output)],
+        env={**os.environ, "QUADLET_UNIT_DIRS": str(source)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (output / "manual.service").is_file()
+    assert (output / "default.target.wants/demo.service").is_symlink()
+    assert not (output / "default.target.wants/manual.service").is_symlink()
+
+
+@pytest.mark.parametrize(
+    "value, error",
+    [("true", "manual_start must be a boolean"), (True, "manual_start is only supported for rootless services")],
+)
+def test_manual_start_rejects_untyped_or_unsupported_policy(value, error):
+    cfg = canonical_service()
+    cfg["systemd"] = {"manual_start": value}
+    with pytest.raises(AnsibleFilterError, match=error):
+        podman_services_filters.podman_service_normalize(cfg, "portable")
+
+
 @pytest.mark.parametrize("template", ["network.network.j2", "volume.volume.j2"])
 @pytest.mark.integration
 def test_quadlet_dependencies_guard_storage_before_creation(tmp_path, template):
