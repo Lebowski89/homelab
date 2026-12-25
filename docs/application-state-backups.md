@@ -5,7 +5,9 @@ one named recovery stream. A separate destination host copies verified points,
 maintains both repositories and restores data for validation. PostgreSQL
 continues to use its [logical backup workflow](postgresql-logical-backups.md).
 Use an independently scoped repository and credentials for each future Rocky
-stream.
+stream. For the end-to-end Rocky ordering of fresh recovery points, the
+isolated `rocky-apps` stream, the FireCuda protected receiver and storage-boot
+verification, see [Rocky Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md).
 
 ## Prepare the destinations
 
@@ -490,3 +492,12 @@ and Matrix. A Matrix device or mount failure therefore also blocks access to
 the FireCuda protected repository even when FireCuda data is intact. This
 fail-closed availability coupling is accepted for this rollout; a more
 elaborate independent storage dependency design is deferred.
+
+If the receiver is unavailable or a mirror readiness deadline expires, preserve
+the last verified recovery point and both repositories: do not prune, delete,
+re-initialise, bypass the mount guard or fall back to the historical receiver.
+Check the storage-boot unit and mount, receiver ordering, pinned host key and
+alias, exact sender allowlist, capacity/free space and source/protected
+identity separation before retrying. Keep the schedule and receiver silence
+safe until the corrected receiver completes a successful cycle; see the
+[Rocky Gate 0 backup and boot bootstrap runbook](rocky-gate0-preparation.md).

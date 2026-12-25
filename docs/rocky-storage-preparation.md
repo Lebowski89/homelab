@@ -5,10 +5,12 @@ workloads. The Rocky OS disk remains independent of ZFS. The only ZFS pool on
 Rocky during the rehearsal is `phase1rocky`, created on the disposable 8 GiB
 virtual disk with serial `PHASE1ZFS9100`. Guest power state and the scratch disk
 are temporary Proxmox changes outside the VM's OpenTofu configuration.
-See [application rehearsal and cutover](rocky-storage-cutover.md) for the
-later bridge repair, application acceptance and production gates, and
-[Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) for the prepared
-reboot test that must pass before enabling automatic VM startup.
+See [Rocky Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md) for
+the prerequisite ordering, validation gates and failure handling before the
+[Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) test. See
+[application rehearsal and cutover](rocky-storage-cutover.md) for the later
+bridge repair, application acceptance and production gates. The reboot test
+must pass before enabling automatic VM startup.
 
 ## OpenZFS and NFS
 

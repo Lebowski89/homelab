@@ -491,7 +491,9 @@ available filesystem space alongside the existing Fedora backup stream
 and normal operating reserve. Measure the complete source seeds and
 retained change rate before enabling retention. Keep the existing
 14 daily, 8 weekly and 12 monthly retention and 36-hour freshness target.
-[Restic commissioning and endpoint handover](application-state-backups.md)
+See [Restic commissioning and endpoint handover](application-state-backups.md)
+and the [Rocky Gate 0 backup and boot bootstrap runbook](rocky-gate0-preparation.md)
+for commissioning order, receiver failure handling and boot-readiness checks.
 
 Require remote PostgreSQL upload and isolated restore validation, and
 independent restores of representative application and native state.
