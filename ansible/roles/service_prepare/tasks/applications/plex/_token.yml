@@ -4,6 +4,17 @@
 # FACTS
 ################################
 
+- name: Prep - Plex Token | Gather the controller facts needed for the Plex device header
+  when: >-
+    hostvars[service_prepare_plex_controller_host].ansible_facts.distribution_version is not defined
+    or hostvars[service_prepare_plex_controller_host].ansible_facts.kernel is not defined
+  ansible.builtin.setup:
+    gather_subset: ['!all', distribution, kernel]
+    filter: [ansible_distribution_version, ansible_kernel]
+  delegate_to: "{{ service_prepare_plex_controller_host }}"
+  delegate_facts: true
+  run_once: true
+
 - name: Prep - Plex Token | Set file ownership facts
   ansible.builtin.set_fact:
     service_prepare_plex_ini_owner: >-

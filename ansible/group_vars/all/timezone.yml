@@ -1,0 +1,3 @@
+---
+# Application timezone, independent of which inventory hosts are selected.
+timezone: Australia/Melbourne

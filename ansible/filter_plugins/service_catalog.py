@@ -425,6 +425,13 @@ def service_catalog_effective(
     def placement(item, service_cfg, target_cfg):
         if runtimes is not None and item["runtime"] not in runtimes:
             return None
+        if item["runtime"] == "podman":
+            systemd = _effective_section(service_cfg, target_cfg, "systemd", name=item["name"])
+            manual_start = systemd.get("manual_start", False)
+            if not isinstance(manual_start, bool):
+                raise AnsibleFilterError(f"{item['name']}.systemd.manual_start must be a boolean")
+            if manual_start:
+                item["manual_start"] = True
         if not resolve_hosts:
             return item
         deploy = _effective_section(service_cfg, target_cfg, "deploy", name=item["name"])
@@ -519,12 +526,14 @@ def service_catalog_select(
     run_all: bool = False,
     allow_disabled: bool = False,
     action: str | None = None,
+    dispatch_hosts: list[str] | None = None,
 ) -> dict[str, Any]:
     """Select catalog metadata by service name, tag, and enabled state.
 
     An empty requested-tag list matches every supplied item. ``run_all`` also
     matches all items. Disabled matches are retained only when
-    ``allow_disabled`` is true.
+    ``allow_disabled`` is true. A manual-start service must be named explicitly
+    for actions that can start it, even when ``run_all`` is true.
 
     Args:
         items: Lightweight catalog records in processing order.
@@ -534,6 +543,8 @@ def service_catalog_select(
         action: Optional lifecycle action. Drift/bootstrap select container
             entries only; a selector referring exclusively to native entries
             fails instead of silently ignoring an explicit native request.
+        dispatch_hosts: For bulk operations, the in-scope dispatch hosts.
+            Invalid placements must still reach normal validation.
 
     Returns:
         ``matched`` and ``selected`` lists plus ``disabled_only``, which is true
@@ -559,8 +570,15 @@ def service_catalog_select(
         item_name = str(item.get("name", "")).strip()
         _runtime(item.get("runtime"), name=f"{item_name}.runtime")
         item_tags = set(_as_list(item.get("tags", []), name=f"{item_name}.tags"))
-        if not (run_all_bool or not run_tags_set or item_name in run_tags_set or bool(item_tags.intersection(run_tags_set))):
+        explicitly_named = item_name in run_tags_set or _catalog_label(_catalog_identity(item)) in run_tags_set
+        if not (run_all_bool or not run_tags_set or explicitly_named or item_tags & run_tags_set):
             continue
+        if item.get("manual_start") and action in {"deploy", "update", "recreate", "bootstrap"} and not explicitly_named:
+            continue
+        if dispatch_hosts is not None and not explicitly_named and not item.get("placement_error"):
+            targets = item["resolved_hosts"] if item["runtime"] == "native" else [item["dispatch_host"]]
+            if not set(targets).intersection(dispatch_hosts):
+                continue
         matched.append(item)
         item_enabled = _as_bool(item.get("enabled", True), name=f"{item_name}.enabled", default=True)
         if item_enabled or allow_disabled_bool:

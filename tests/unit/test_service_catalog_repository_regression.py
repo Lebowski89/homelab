@@ -94,7 +94,18 @@ def test_real_repository_catalog_contains_only_lightweight_selection_metadata():
     assert all("config" not in item for item in effective)
     assert all(
         set(item)
-        <= {"name", "target", "runtime", "tags", "enabled", "dispatch_host", "resolved_hosts", "podman_lifecycle", "placement_error"}
+        <= {
+            "name",
+            "target",
+            "runtime",
+            "tags",
+            "enabled",
+            "dispatch_host",
+            "resolved_hosts",
+            "podman_lifecycle",
+            "placement_error",
+            "manual_start",
+        }
         for item in effective
     )
     assert all("podman_lifecycle" not in item for item in effective if item["runtime"] == "docker")

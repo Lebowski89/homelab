@@ -196,6 +196,78 @@ def test_repository_service_host_contract_uses_real_netbox_groups_and_explicit_p
     )
 
 
+@pytest.mark.integration
+def test_limited_update_preflight_resolves_application_timezone_without_controller_facts(tmp_path):
+    source = REPO_ROOT / "ansible"
+    play = next(play for play in yaml.safe_load((source / "playbook.yml").read_text()) if play.get("name") == "Deploy homelab services")
+    (tmp_path / "tasks").symlink_to(source / "tasks", target_is_directory=True)
+    group_vars = tmp_path / "group_vars/all"
+    catalog = group_vars / "services"
+    catalog.mkdir(parents=True)
+    for name in ("services.yml", "timezone.yml"):
+        (group_vars / name).symlink_to(source / "group_vars/all" / name)
+    service = yaml.safe_load((source / "group_vars/all/services/qbittorrent.yml").read_text())
+    (catalog / "qbittorrent.yml").write_text(yaml.safe_dump(service))
+    control_service = {
+        "runtime": "podman",
+        "image": "registry.example.invalid/control:1",
+        "deploy": {"hosts": "controller"},
+    }
+    (catalog / "control.yml").write_text(yaml.safe_dump({"control_service": control_service}))
+    inventory = tmp_path / "inventory.yml"
+    write_inventory(inventory, controllers=["controller"], storage_hosts=["rocky"])
+    recipe = tmp_path / "preflight.yml"
+    first = next(i for i, task in enumerate(play["tasks"]) if task["name"] == "Resolve runtime-neutral service controller host")
+    last = next(i for i, task in enumerate(play["tasks"]) if task["name"] == "Assert selected service processing list was built")
+    play.update(
+        hosts="all",
+        connection="local",
+        become=False,
+        vars={"docker_services_run_all": True},
+        tasks=play["tasks"][first : last + 1]
+        + [
+            {
+                "ansible.builtin.assert": {
+                    "that": [
+                        "ansible_play_hosts_all == ['rocky']",
+                        "services_controller_host == 'controller'",
+                        "service_catalog_controller_host == 'controller'",
+                        "service_catalog_selected | map(attribute='name') | list == ['qbittorrent']",
+                        "hostvars['controller'].ansible_facts | length == 0",
+                        "svcfiles.qbittorrent.environment.TZ == 'Australia/Melbourne'",
+                    ]
+                },
+                "tags": ["update"],
+            }
+        ],
+    )
+    recipe.write_text(yaml.safe_dump([play]))
+    env = {
+        **os.environ,
+        "ANSIBLE_CONFIG": str(source / "ansible.cfg"),
+        "ANSIBLE_FILTER_PLUGINS": str(FILTER_PLUGINS_PATH),
+        "ANSIBLE_LOCAL_TEMP": str(tmp_path / "ansible-local"),
+    }
+    result = subprocess.run(
+        [
+            str(Path(sys.executable).with_name("ansible-playbook")),
+            "-i",
+            str(inventory),
+            str(recipe),
+            "--check",
+            "--limit",
+            "rocky",
+            "--tags",
+            "update",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_netbox_terraform_config_context_matches_inventory_topology_contract():
     main = (REPO_ROOT / "terraform/netbox/main.tf").read_text()
     locals_source = (REPO_ROOT / "terraform/netbox/locals.tf").read_text()
