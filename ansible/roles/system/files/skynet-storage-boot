@@ -284,7 +284,7 @@ def ensure_pools(pools):
 
 
 def mount_options(mountpoint):
-    output = run(["findmnt", "-rn", "-o", "SOURCE,FSTYPE,OPTIONS", "--mountpoint", mountpoint])
+    output = run(["findmnt", "-rn", "-o", "SOURCE,FSTYPE,VFS-OPTIONS", "--mountpoint", mountpoint])
     lines = [line for line in output.splitlines() if line.strip()]
     if len(lines) != 1:
         raise RuntimeError(f"Expected one exact mount at {mountpoint}; found {len(lines)}")
@@ -298,11 +298,10 @@ def verify_mount(dataset, mountpoint, read_only):
     source, fstype, options = mount_options(mountpoint)
     if source != dataset or fstype != "zfs":
         raise RuntimeError(f"{mountpoint} is mounted from {source} ({fstype}); expected ZFS dataset {dataset}")
-    has_ro = "ro" in options
-    if read_only and not has_ro:
-        raise RuntimeError(f"{mountpoint} must be mounted read-only for {dataset}")
-    if not read_only and has_ro:
-        raise RuntimeError(f"{mountpoint} must be mounted read-write for {dataset}")
+    expected, opposite = ("ro", "rw") if read_only else ("rw", "ro")
+    if expected not in options or opposite in options:
+        mode = "read-only" if read_only else "read-write"
+        raise RuntimeError(f"{mountpoint} must be mounted {mode} for {dataset}")
 
 
 def ensure_mounts(mounts):
@@ -314,15 +313,16 @@ def ensure_mounts(mounts):
         actual_mountpoint, readonly_property, mounted = datasets[1], datasets[2], datasets[3]
         if actual_mountpoint != mountpoint:
             raise RuntimeError(f"Dataset {dataset} has mountpoint {actual_mountpoint}; expected {mountpoint}")
-        expected_readonly = "on" if read_only else "off"
-        if readonly_property != expected_readonly:
-            raise RuntimeError(f"Dataset {dataset} has readonly={readonly_property}; expected {expected_readonly}")
+        if not read_only and readonly_property != "off":
+            raise RuntimeError(f"Dataset {dataset} has readonly={readonly_property}; refusing to override it")
         if mounted == "yes":
             verify_mount(dataset, mountpoint, read_only)
             continue
         if mounted != "no":
             raise RuntimeError(f"Dataset {dataset} has unexpected mounted state {mounted}")
-        run(["zfs", "mount", dataset])
+        # Set the mount mode without changing persistent or inherited ZFS properties.
+        options = ["-o", "ro"] if read_only else []
+        run(["zfs", "mount", *options, dataset])
         verify_mount(dataset, mountpoint, read_only)
 
 

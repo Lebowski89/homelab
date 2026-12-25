@@ -135,6 +135,8 @@ Delegate=yes
 {% if container_systemd.timeout_start_sec is defined %}
 TimeoutStartSec={{ container_systemd.timeout_start_sec }}
 {% endif %}
+{% if not (container_systemd.manual_start | default(false)) %}
 
 [Install]
 WantedBy={{ 'default.target' if (podman_service.execution | default({'mode': 'rootful'})).mode == 'rootless' else 'multi-user.target' }}
+{% endif %}

@@ -151,9 +151,10 @@ exact-GUID boot sequencer. Confirm the private host declaration provides:
 - reviewed pools identified by exact decimal GUID and stable `/dev/disk/by-id`
   devices, with forbidden rehearsal pools rejected;
 - the complete approved dataset mount list, exact mountpoints and
-  read-only/read-write modes;
-- ordering before rootful Podman units, rootless queued user managers, NFS
-  service and the restricted protected-mirror receiver;
+  effective read-only/read-write modes (`read_only` describes the mount);
+- ordering before guarded rootful containers and their managed network units,
+  the actual rootless user managers, NFS and the restricted protected-mirror
+  receiver;
 - no mutable device cache, no automatic import of unapproved pools and no
   upstream ZFS auto-import/mount behaviour.
 
@@ -168,7 +169,8 @@ Validate before reboot acceptance:
   absent, and NFS/receiver ordering includes the boot unit.
 - Confirm the upstream ZFS import/mount/share units and mount generator remain
   masked, `/etc/zfs/zpool.cache` is empty, and service/receiver mount guards
-  remain fail-closed.
+  remain fail-closed. Rule out separate fstab, generated and native mount
+  units with the [read-only boot checks](rocky-reboot-acceptance.md#read-only-boot-checks).
 - Use read-only checks to confirm only approved pools are imported healthy and
   only the declared mounts exist with their approved source and mode.
   Validate the generated unit and effective ordering with
@@ -177,9 +179,11 @@ Validate before reboot acceptance:
 - Before any production reboot, complete an isolated disposable or synthetic
   cold-boot rehearsal plus the fake-tool failure matrix: wrong GUID, missing
   device, degraded or dirty pool, already-imported pool with a
-  GUID/name/health/readonly/cachefile mismatch and partial mount must fail
-  closed. A matching already-imported pool and complete declared mount set must
-  succeed idempotently without import or mount commands on the second run;
+  GUID/name/health/readonly/cachefile mismatch and a wrong existing mount source
+  or mode must fail closed. Rehearse a cold read-only mount with an on-disk
+  `readonly=off`: it must still mount `ro` with no property change. A matching
+  already-imported pool and complete declared mount set must succeed idempotently
+  without import or mount commands on the second run;
   forbidden pools must not be imported and snapshots must remain intact. Do not
   reboot production or export a production pool to test the sequence.
 - Confirm `systemctl --failed` has no unexpected failed unit. If the legacy
@@ -201,7 +205,9 @@ Perform the reboot acceptance only after sections 1-4 pass:
 
 1. Confirm the fresh recovery points and protected-mirror cycle are verified.
 2. Confirm the storage-boot configuration, installed unit and isolated
-   rehearsal are accepted.
+   rehearsal are accepted. Verify boot-persistent linger, generated
+   default-target membership, the held inactive services, and the accepted
+   service placement before scheduling the reboot.
 3. Exclude or record an approved pause of backup maintenance timers for the
    full reboot window, including catch-up executions, and record the exact
    restoration steps.

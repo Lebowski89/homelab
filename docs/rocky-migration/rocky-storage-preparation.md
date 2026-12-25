@@ -31,8 +31,13 @@ uses `zpool import -a`, and rejects `skynet` and the `phase1rocky` rehearsal
 pool. The sequencer mounts only the declared `system_storage_boot_mounts`,
 verifies each dataset mountpoint, read-only/read-write mode and ZFS source,
 and fails closed on an absent device, wrong GUID, degraded pool or mismatched
-mount. Containers, rootless user managers and NFS remain ordered after it and
-retain their exact `skynet-require-zfs` guards.
+mount. `read_only: true` requests `zfs mount -o ro`; the helper verifies the
+effective VFS mode and does not rewrite the ZFS `readonly` property. A
+read-write declaration never overrides `readonly=on`. An existing mount
+with the wrong source or mode fails verification without remounting. Guarded
+rootful containers, networks and volumes order against the sequencer directly.
+Rocky's boot unit orders the rootless managers before they can start their
+own guarded Quadlets. NFS and the receiver retain their exact mount guards.
 
 Keep the upstream `zfs-import-cache`, `zfs-import-scan`, `zfs-mount`,
 `zfs-mount@`, `zfs-share` units and the ZFS mount generator masked on the

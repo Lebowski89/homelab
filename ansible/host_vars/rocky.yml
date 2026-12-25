@@ -90,7 +90,9 @@ system_storage_boot_mounts:
     mountpoint: /mnt/matrix/opencloud
     read_only: false
 system_storage_boot_before_units:
+  - qbittorrent-network.service
   - qbittorrent.service
+  - blackbox-exporter-network.service
   - blackbox-exporter.service
   - alloy-mgt.service
   - nfs-server.service

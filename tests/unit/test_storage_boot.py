@@ -73,6 +73,7 @@ def fake_backend(
     discovered=None,
     strip_cachefile_override=False,
     device_identities=None,
+    dataset_readonly=None,
 ):
     imported = dict(imported or {})
     mounts = dict(mounts or {})
@@ -91,8 +92,9 @@ def fake_backend(
             "devices": pool_devices.get("firecuda", default_pool_devices["firecuda"]),
             "datasets": {
                 "firecuda": ("/mnt/firecuda", "off"),
-                "firecuda/data": ("/mnt/firecuda/data", "on"),
-                "firecuda/opencloud": ("/mnt/firecuda/opencloud", "on"),
+                "firecuda/data": ("/mnt/firecuda/data", "off"),
+                "firecuda/opencloud": ("/mnt/firecuda/opencloud", "off"),
+                "firecuda/fedora-media-protected": ("/mnt/firecuda/fedora-media-protected", "off"),
             },
         },
         "matrix": {
@@ -204,14 +206,18 @@ def fake_backend(
                 for pool in pools.values():
                     if dataset in pool["datasets"]:
                         mountpoint, readonly = pool["datasets"][dataset]
+                        readonly = (dataset_readonly or {}).get(dataset, readonly)
                         return f"{dataset}\t{mountpoint}\t{readonly}\t{'yes' if mountpoint in mounts else 'no'}"
                 raise RuntimeError("dataset missing")
             if argv[1] == "mount":
-                dataset = argv[2]
+                dataset = argv[-1]
+                assert argv[2:-1] in ([], ["-o", "ro"])
                 for pool in pools.values():
                     if dataset in pool["datasets"]:
                         mountpoint, readonly = pool["datasets"][dataset]
-                        mounts[mountpoint] = f"{dataset} zfs {'ro' if readonly == 'on' else 'rw'},noatime"
+                        readonly = (dataset_readonly or {}).get(dataset, readonly)
+                        mode = "ro" if readonly == "on" or argv[2:-1] == ["-o", "ro"] else "rw"
+                        mounts[mountpoint] = f"{dataset} zfs {mode},noatime"
                         return ""
                 raise RuntimeError("dataset missing")
         if argv[0] == "findmnt":
@@ -260,14 +266,20 @@ def run_boot(
     return module.main(), *state
 
 
-def test_storage_boot_imports_exact_guids_and_preserves_readonly_mounts(tmp_path, monkeypatch):
+def test_storage_boot_imports_exact_guids_and_mounts_readonly_even_with_property_off(tmp_path, monkeypatch):
     module = load_boot_module()
-    rc, imported, mounts, commands = run_boot(module, monkeypatch, tmp_path, boot_config(tmp_path))
+    config = boot_config(tmp_path)
+    config["mounts"].insert(
+        3, {"dataset": "firecuda/fedora-media-protected", "mountpoint": "/mnt/firecuda/fedora-media-protected", "read_only": False}
+    )
+    rc, imported, mounts, commands = run_boot(module, monkeypatch, tmp_path, config)
     assert rc == 0
     assert imported == {"firecuda": "14463941933007251993", "matrix": "7448601789742091833"}
     assert mounts["/mnt/firecuda"].endswith("rw,noatime")
     assert mounts["/mnt/firecuda/data"].endswith("ro,noatime")
     assert mounts["/mnt/firecuda/opencloud"].endswith("ro,noatime")
+    assert mounts["/mnt/firecuda/fedora-media-protected"].endswith("rw,noatime")
+    assert "/mnt/matrix" not in mounts
     assert mounts["/mnt/matrix/data"].endswith("rw,noatime")
     assert mounts["/mnt/matrix/opencloud"].endswith("rw,noatime")
     imports = [cmd for cmd in commands if cmd[:3] == ["zpool", "import", "-N"]]
@@ -297,6 +309,18 @@ def test_storage_boot_imports_exact_guids_and_preserves_readonly_mounts(tmp_path
     assert discovery < commands.index(imports[0])
     assert all("skynet" not in " ".join(cmd) and "phase1rocky" not in " ".join(cmd) for cmd in commands)
     assert not any("-a" in cmd for cmd in commands)
+    assert not any(cmd[:2] == ["zfs", "set"] for cmd in commands)
+
+
+def test_storage_boot_refuses_to_override_readonly_property_on_declared_writable_dataset(monkeypatch):
+    module = load_boot_module()
+    dataset = "firecuda/fedora-media-protected"
+    mountpoint = "/mnt/firecuda/fedora-media-protected"
+    _, mounts, commands = fake_backend(module, monkeypatch, dataset_readonly={dataset: "on"})
+    with pytest.raises(RuntimeError, match="readonly=on; refusing to override"):
+        module.ensure_mounts([{"dataset": dataset, "mountpoint": mountpoint, "read_only": False}])
+    assert not mounts
+    assert not any(cmd[1] in {"mount", "set"} for cmd in commands)
 
 
 def test_storage_boot_cold_import_requires_explicit_cachefile_none(tmp_path, monkeypatch, capsys):
