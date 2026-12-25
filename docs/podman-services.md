@@ -334,8 +334,12 @@ For a rootless service that must remain off during boot and bulk maintenance,
 declare `systemd.manual_start: true`. The generated unit stays manually
 startable and has no `[Install]` linkage. Bulk or shared-tag deploy, update,
 recreate and bootstrap exclude it unless the service is named explicitly.
-An explicitly named normal lifecycle operation still follows the protected
-start and verification contract. When adopting this policy for an installed
+An explicitly named `deploy` still starts a stopped held service and follows
+the protected start and verification contract. An explicitly named `update`
+restarts it only when material inputs changed; if it was stopped with no
+material change, update skips the start and then fails the active-state
+verification, so use a named `deploy` when the stopped service must be started.
+When adopting this policy for an installed
 service, reconcile its Quadlet in approved scoped maintenance, stop it after
 the runtime verification, and check that the user default target no longer
 wants it. Removal and drift alone do not start a manual-start service.

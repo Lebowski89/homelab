@@ -34,7 +34,13 @@ and fails closed on an absent device, wrong GUID, degraded pool or mismatched
 mount. `read_only: true` requests `zfs mount -o ro`; the helper verifies the
 effective VFS mode and does not rewrite the ZFS `readonly` property. A
 read-write declaration never overrides `readonly=on`. An existing mount
-with the wrong source or mode fails verification without remounting. Guarded
+with the wrong source or mode fails verification without remounting. Because
+`read_only: true` does not set the persistent `readonly` property, reinstalling
+the previous helper in place can reject a correctly mounted read-only dataset
+whose property is `off`. An in-place rollback therefore requires an explicit
+compatibility step or retaining the compatible helper until the approved
+rollback path is complete; the separate full rollback to the original hosts is
+unaffected. Guarded
 rootful containers, networks and volumes order against the sequencer directly.
 Rocky's boot unit orders the rootless managers before they can start their
 own guarded Quadlets. NFS and the receiver retain their exact mount guards.

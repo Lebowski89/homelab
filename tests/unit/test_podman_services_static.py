@@ -3,6 +3,8 @@ from pathlib import Path
 
 import yaml
 from ansible_task_cases import walk_tasks
+from jinja2 import StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASKS_DIR = REPO_ROOT / "ansible" / "roles" / "podman_services" / "tasks"
@@ -604,6 +606,12 @@ def test_rootless_account_preparation_is_separate_and_safe_in_check_mode():
         "{{ podman_services_execution.host_user }}",
     ]
     assert manager["ansible.builtin.systemd_service"]["name"] == "user@{{ podman_services_execution_uid }}.service"
+
+    linger_failed_when = NativeEnvironment(undefined=StrictUndefined).from_string("{{ " + verify_linger["failed_when"] + " }}")
+    for result in ({"rc": 0, "stdout": "yes\n"}, {"rc": 0, "stdout": "  yes  \r\n"}):
+        assert linger_failed_when.render(podman_services_linger_verification=result) is False
+    for result in ({"rc": 0, "stdout": "no\n"}, {"rc": 1, "stdout": "yes\n"}):
+        assert linger_failed_when.render(podman_services_linger_verification=result) is True
 
 
 def test_rootless_pasta_configuration_is_account_scoped_and_precedes_account_mutation():

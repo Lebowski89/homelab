@@ -72,10 +72,13 @@ updates during remediation.
    follows its provider runbook until handover; an application role run does
    not manage its account. For an already installed Sportarr or Unpackerr
    Quadlet, an approved, explicitly named reconciliation is needed to regenerate
-   it without `WantedBy=default.target`. A named deploy/update can start the
-   service for the normal protected runtime verification: approve that start
-   as part of the scoped maintenance, then stop the application and verify the
-   target linkage is absent. Keep data, routes and firewall ownership intact.
+   it without `WantedBy=default.target`. A named deploy can start the service
+   for the normal protected runtime verification, and a named update with
+   material changes restarts it; an unchanged named update of a stopped
+   service fails its active-state check rather than starting it. Approve that
+   start as part of the scoped maintenance, then stop the application and
+   verify the target linkage is absent. Keep data, routes and firewall
+   ownership intact.
    Subsequent bulk start-capable operations exclude these services.
 
    Correlate transient Podman health errors with the owning container and
