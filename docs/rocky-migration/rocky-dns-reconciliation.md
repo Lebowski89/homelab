@@ -85,8 +85,11 @@ permanent firewalld queries; do not use firewalld Direct rules or flowtables.
   before and after any restore; never print private key/password material.
 - Confirm the current `rocky-apps` recovery stream/export has captured the native
   host paths above and restore-test a representative `/etc/dns` tree in an
-  isolated destination before relying on it. Do not alter live DNS sync, force a
-  zone transfer, overwrite production zones or transfer both VIPs together.
+  isolated destination before relying on it; see
+  [Rocky Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md) for the
+  stream commissioning order and freshness prerequisites. Do not alter live DNS
+  sync, force a zone transfer, overwrite production zones or transfer both VIPs
+  together.
 - Before any controlled reboot or DNS cutover, verify `dns.service` and
   `keepalived.service` active/enabled, both VIPs and peer VRRP state, authoritative
   zone answers, cert/SPKI/TLSA match, the explicit firewalld rules above, 53/53443

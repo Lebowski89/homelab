@@ -30,7 +30,7 @@ files or operator extra-var. Other controllers retain the default false unless
 explicitly configured. Rocky VM9100 explicitly uses its system
 `/usr/bin/python3` (with psycopg2) and `service_common_postgres_operator_context:
 false`, so it does not require this mgt-only wrapper; see the
-[Rocky provider reconciliation](rocky-postgresql-provider.md). Selection reads the controller's setting, with the existing
+[Rocky provider reconciliation](rocky-migration/rocky-postgresql-provider.md). Selection reads the controller's setting, with the existing
 scoped opt-in as fallback; Ansible extra-vars still override inventory values.
 Only the database task's delegated interpreter changes to
 `/usr/local/libexec/skynet-mgt-operator/postgres-python`. Shared preflight validates

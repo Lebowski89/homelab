@@ -40,9 +40,9 @@ document intentionally does not contact Proxmox, NetBox or provider APIs.
    replacement, PCI mapping change, scratch-disk change or cloud-init media
    change; stop and review if replacement is proposed.
 4. Confirm VM9100 `onboot` remains disabled until a controlled reboot passes
-   the approved reboot acceptance procedure. That procedure is pending in this
-   stack and is prepared separately in PR #799 (`docs/rocky-reboot-acceptance.md`
-   on `fix/rocky-gate6-monitoring`), so it is not present in this revision. Any
+   the [Rocky VM9100 reboot acceptance test](rocky-reboot-acceptance.md) after
+   the [Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md)
+   prerequisites. The reboot acceptance test has not yet been executed. Any
    change to `vm_on_boot`, `onboot`, protection or scratch disk needs its own
    approval.
 5. Preserve both source VMs, VM100/VM104 snapshots, original Unraid USB,
