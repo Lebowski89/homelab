@@ -254,7 +254,7 @@ Keepalived peer allowances are managed only when the host opts in with
 Technitium DNS/cluster HTTPS firewalld rules remain an explicit operator-managed
 policy because the current firewall lifecycle cannot verify a native host listener
 and exclusive caller identity; see
-[Rocky DNS reconciliation](../rocky-dns-reconciliation.md) for the exact Rocky
+[Rocky DNS reconciliation](../rocky-migration/rocky-dns-reconciliation.md) for the exact Rocky
 allowlist and recovery procedure. Before live rollout, confirm approved DNS and
 cluster access plus peer-scoped IP protocol 112 (VRRP), then verify the check
 script under enforcing SELinux and failover between actual peers. Starting Keepalived alone does not

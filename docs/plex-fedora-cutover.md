@@ -2,7 +2,7 @@
 
 Use conventional Fedora Server 45 on the physical N100. Use conventional
 Fedora Server on the replacement Ryzen 5600 and Arc B570 host as well.
-The consolidated [Rocky VM9100 cutover](rocky-storage-cutover.md) and the
+The consolidated [Rocky VM9100 cutover](rocky-migration/rocky-storage-cutover.md) and the
 independent PostgreSQL nodes keep their existing platform decisions.
 
 This runbook records the Ubuntu-to-Fedora cutover. For repeatable Fedora

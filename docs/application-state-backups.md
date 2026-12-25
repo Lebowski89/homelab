@@ -7,7 +7,7 @@ continues to use its [logical backup workflow](postgresql-logical-backups.md).
 Use an independently scoped repository and credentials for each future Rocky
 stream. For the end-to-end Rocky ordering of fresh recovery points, the
 isolated `rocky-apps` stream, the FireCuda protected receiver and storage-boot
-verification, see [Rocky Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md).
+verification, see [Rocky Gate 0 backup and boot bootstrap](rocky-migration/rocky-gate0-preparation.md).
 
 ## Prepare the destinations
 
@@ -500,4 +500,4 @@ Check the storage-boot unit and mount, receiver ordering, pinned host key and
 alias, exact sender allowlist, capacity/free space and source/protected
 identity separation before retrying. Keep the schedule and receiver silence
 safe until the corrected receiver completes a successful cycle; see the
-[Rocky Gate 0 backup and boot bootstrap runbook](rocky-gate0-preparation.md).
+[Rocky Gate 0 backup and boot bootstrap runbook](rocky-migration/rocky-gate0-preparation.md).

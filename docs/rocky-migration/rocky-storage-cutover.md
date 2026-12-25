@@ -372,7 +372,7 @@ large production data on the OS thin pool.
 
 Use conventional Fedora Server on both the current Intel N100 and the future
 Ryzen 5600 / Arc B570 Plex and Frigate host. Rocky Linux 10 remains the
-consolidated VM9100 platform. Finish the [N100 Fedora handover](plex-fedora-cutover.md)
+consolidated VM9100 platform. Finish the [N100 Fedora handover](../plex-fedora-cutover.md)
 before retiring VM104 and VM100. Keep the current Swarm manager and storage
 worker until the combined cutover has passed its acceptance gates.
 
@@ -491,7 +491,7 @@ available filesystem space alongside the existing Fedora backup stream
 and normal operating reserve. Measure the complete source seeds and
 retained change rate before enabling retention. Keep the existing
 14 daily, 8 weekly and 12 monthly retention and 36-hour freshness target.
-See [Restic commissioning and endpoint handover](application-state-backups.md)
+See [Restic commissioning and endpoint handover](../application-state-backups.md)
 and the [Rocky Gate 0 backup and boot bootstrap runbook](rocky-gate0-preparation.md)
 for commissioning order, receiver failure handling and boot-readiness checks.
 
@@ -517,7 +517,7 @@ Require fresh independent database, application state and host recovery
 receipts. Comprehensive Matrix media and skynetz1 personal-data backups
 are deferred under the operator's accepted scope. Verify PostgreSQL
 repository identity, encrypted access, retention and capacity. Follow
-the [managed PostgreSQL backup procedure](postgresql-logical-backups.md)
+the [managed PostgreSQL backup procedure](../postgresql-logical-backups.md)
 for remote upload and isolated restore validation. Verify a recent
 successful independent restore, then refresh the backup with writers
 quiesced. Keep the original
@@ -660,7 +660,7 @@ rollback checkpoint.
    Keepalived against the reviewed zone state, testing both VIPs without
    forcing synchronization. Restore Infisical's paired appdata and local
    Redis/bootstrap inputs using the
-   [offline Infisical workflow](cheat_sheets/workstation-setup.md#infisical-recovery-when-netbox-is-unavailable). Verify
+   [offline Infisical workflow](../cheat_sheets/workstation-setup.md#infisical-recovery-when-netbox-is-unavailable). Verify
    authorised secret retrieval before allowing dependent deployments.
    Establish Traefik certificates and the approved routes, Authelia and
    NetBox. Verify equivalent identity and access through the normal HTTPS

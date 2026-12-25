@@ -41,7 +41,7 @@ archives.
 
 ## 2. Commission the isolated `rocky-apps` application-state stream
 
-Use the [Restic application-state backup guide](application-state-backups.md)
+Use the [Restic application-state backup guide](../application-state-backups.md)
 for the stream contract and private bundle layout.
 
 - Use new independent primary and protected repositories with dedicated
@@ -135,10 +135,12 @@ Validate before reboot acceptance:
   private identifiers out of the repository.
 - Before any production reboot, complete an isolated disposable or synthetic
   cold-boot rehearsal plus the fake-tool failure matrix: wrong GUID, missing
-  device, degraded or dirty pool, already-imported pool and partial mount must
-  fail closed; a second run must be idempotent; forbidden pools must not be
-  imported and snapshots must remain intact. Do not reboot production or
-  export a production pool to test the sequence.
+  device, degraded or dirty pool, already-imported pool with a
+  GUID/name/health/readonly/cachefile mismatch and partial mount must fail
+  closed. A matching already-imported pool and complete declared mount set must
+  succeed idempotently without import or mount commands on the second run;
+  forbidden pools must not be imported and snapshots must remain intact. Do not
+  reboot production or export a production pool to test the sequence.
 
 ## 5. Reboot-window ordering
 
@@ -152,6 +154,11 @@ Perform the reboot acceptance only after sections 1-4 pass:
    restoration steps.
 4. Run the [Rocky VM9100 reboot acceptance test](rocky-reboot-acceptance.md)
    in the approved maintenance window.
+
+Verify the first unattended backup cycle after the reboot acceptance checks
+pass, and only then declare recurring commissioning complete. That cycle runs
+after the reboot window; it is not a prerequisite for entering reboot
+acceptance.
 
 Keep VM9100 `onboot=0` during preparation. Enabling automatic startup remains a
 separate, explicitly authorised OpenTofu change only after the reboot
