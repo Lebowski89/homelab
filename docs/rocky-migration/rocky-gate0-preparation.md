@@ -49,8 +49,13 @@ Triage a failed cycle read-only before any approved retry:
   with the stream metrics (`app_state_backup_last_attempt`,
   `app_state_backup_last_success`, `app_state_backup_last_run_success` and
   `app_state_backup_recovery_point`). A current failed attempt with an older
-  successful timestamp means the previous verified point is preserved, but the
-  fresh-recovery prerequisite still fails.
+  successful timestamp identifies the last recorded recovery point, but it
+  does not by itself prove that point still exists: a maintenance failure can
+  remove an older point during retention before a later check fails. Confirm
+  with a separate read-only repository inspection that the recorded recovery
+  point is still present before concluding it was preserved, and still treat
+  the fresh-recovery prerequisite as failed until a new successful cycle and
+  restore evidence exist.
 - Distinguish a primary-readiness or capture-deadline failure from a protected
   receiver failure, capacity probe failure or restic exit status. Check for an
   active or queued backup unit and conflicting inhibitors before proposing an

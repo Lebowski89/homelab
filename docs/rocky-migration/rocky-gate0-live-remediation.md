@@ -37,14 +37,17 @@ updates during remediation.
    unmanaged. Verify the marker remains root-owned mode `0600` and the receiver
    remains ordered after storage boot with its mount guard effective.
 
-4. **Clear the stale rehearsal transient unit after confirmation.**
-   Confirm the legacy `skynet-phase3-dns-isolated.service` rehearsal artifact
-   is a failed transient unit using the read-only checks in the Gate 0 runbook.
-   Only if it is confirmed as the old isolated DNS rehearsal unit and the
-   production DNS service is active and unaffected, clear its stale failed
-   state with approved `systemctl reset-failed skynet-phase3-dns-isolated.service`
-   cleanup and confirm `systemctl --failed` is clean. Never restart, stop or
-   reset production DNS for this cleanup.
+4. **Clear the stale rehearsal transient unit only if present.**
+   Check whether the legacy `skynet-phase3-dns-isolated.service` unit is
+   present. If it is absent, record it as absent and continue to the
+   `systemctl --failed` check without running a reset. If it is present,
+   confirm it is the failed transient phase-3 isolated DNS rehearsal unit using
+   the read-only checks in the Gate 0 runbook. Only if it is confirmed as that
+   rehearsal unit and the production DNS service is active and unaffected,
+   clear its stale failed state with approved
+   `systemctl reset-failed skynet-phase3-dns-isolated.service` cleanup and
+   confirm `systemctl --failed` is clean. Never restart, stop or reset
+   production DNS for this cleanup.
 
 5. **Measure and decide on swap/ARC pressure.**
    Read-only inspect memory, swap activity, ARC statistics and top container
