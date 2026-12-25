@@ -64,4 +64,6 @@ the running provider:
    account with UID 1001. Probe authenticated application access through the
    managed provider, confirm unrelated local UID and direct-backend bypass
    denials, and only then remove the custom nft guard. Keep VM9100 automatic
-   startup disabled until reboot acceptance passes.
+   startup disabled until the
+   [Rocky Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md)
+   prerequisites and [reboot acceptance](rocky-reboot-acceptance.md) pass.

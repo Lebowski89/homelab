@@ -10,6 +10,23 @@ the reboot window; it has not yet been executed. The current OpenTofu default
 and live Proxmox setting remain `vm_on_boot = false` / `onboot=0`. Do not enable
 automatic startup as part of preparation.
 
+## Prerequisites
+
+Complete [Rocky Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md)
+before this test. Confirm:
+
+- fresh PostgreSQL logical backup, remote upload and isolated restore
+  validation succeeded;
+- the isolated application-state stream and the Fedora-media protected mirror
+  have verified recovery points and successful restore validation;
+- the storage-boot configuration, installed unit and isolated rehearsal passed;
+- the protected-mirror receiver ordering and fail-closed mount guard are
+  verified;
+- accepted runtime image pins are unchanged and no Renovate update has been
+  rolled out in bulk.
+
+Do not start this test while any prerequisite is failing or deferred.
+
 ## Scope and guardrails
 
 - Run only in an explicitly authorised maintenance window. The reboot causes a
@@ -34,8 +51,15 @@ automatic startup as part of preparation.
    - Confirm VM100 and VM104 are preserved and VM9100 still has
      `onboot=0` and the accepted resource/PCI/scratch-disk layout.
    - Confirm no unrelated deployment or OpenTofu operation is in progress.
-   - Record the latest successful Rocky, Fedora and Postgres backup timestamps
-     and protected recovery point IDs.
+   - Record privately the latest successful Rocky, Fedora and Postgres backup
+     timestamps and protected recovery evidence, and confirm the fresh Gate 0
+     restore validation is current.
+   - Identify the enabled/active state and next elapse time of every backup
+     timer, including Blacktop's maintenance timer units. Before entering the
+     window, either exclude scheduled and catch-up maintenance jobs for the
+     entire window or, with approval, pause/disable those timers and prevent
+     catch-up from starting them; record the exact restoration steps. Do not
+     alter retention, repository contents, snapshots or locks.
 
 2. **Managed Rocky configuration**
    - On Rocky, verify the host variables and rendered files/admin state match
@@ -67,9 +91,12 @@ automatic startup as part of preparation.
      routes and monitoring target health.
    - Confirm all application bind guards are present and no running unit
      references an unapproved mount.
-   - Confirm timers are enabled and record their current next-run times:
-     Rocky publish/mirror/maintain/restore, Fedora publish, Blacktop mirror
-     wake and PostgreSQL logical backup/upload/restore-validation.
+   - Record the current next-run times for Rocky
+     publish/mirror/maintain/restore, Fedora publish, Blacktop mirror wake,
+     protected-mirror receiver/mirror and PostgreSQL
+     logical backup/upload/restore-validation, and confirm the approved Blacktop
+     maintenance-job exclusion or timer pause is active for the full window,
+     including catch-up executions.
 
 4. **Storage and data preservation**
    - Verify both production pools are healthy and imported with
@@ -81,7 +108,9 @@ automatic startup as part of preparation.
 ## Reboot window
 
 - Announce the window and confirm no migration, OpenTofu apply, backup job or
-  image rollout is running.
+  image rollout is running. Confirm the approved Blacktop maintenance-job
+  exclusion or timer pause remains effective for the entire window, including
+  catch-up, and that every recovery point remains preserved.
 - Reboot Rocky once through the normal guest command
   (`sudo systemctl reboot`). Do not power-cycle the Proxmox host and do not
   change VM9100's `onboot` setting during the test.
@@ -127,8 +156,10 @@ Every check must pass before automatic startup is considered:
    - The restricted FireCuda receiver starts after the complete storage boot
      unit; its exact account/key/source/chroot restrictions are unchanged and
      no collision with the protected repository occurs.
-   - Monitoring targets are healthy except explicitly documented maintenance
-     conditions; alerting and silence state matches expectations.
+   - Monitoring targets are healthy for the accepted active service set. The
+     intentionally stopped source Unraid VM and retired worker HAProxy relay
+     are not expected probes; do not start them to satisfy acceptance.
+     Alerting and silence state matches expectations.
    - Held-class data, protected repository contents, snapshots and existing
      recovery points are unchanged and accessible read-only after boot.
 
