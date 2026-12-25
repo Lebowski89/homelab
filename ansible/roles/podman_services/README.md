@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/24 |
+| Readme update        | 2026/12/25 |
 
 
 
@@ -219,6 +219,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Check rootless account linger state | ansible.builtin.stat | True |  |
 | Execution ¦ Enable rootless account linger | ansible.builtin.command | True |  |
 | Execution ¦ Start rootless user systemd manager | ansible.builtin.systemd_service | True |  |
+| Execution ¦ Verify the started rootless account will retain its manager at boot | ansible.builtin.command | True |  |
 | Execution ¦ Verify rootless runtime directory exists | ansible.builtin.stat | True |  |
 | Execution ¦ Ensure rootless Podman directories exist | ansible.builtin.file | True |  |
 | Execution ¦ Manage rootless pasta network drop-in | ansible.builtin.template | True |  |

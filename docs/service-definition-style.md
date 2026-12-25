@@ -70,7 +70,8 @@ homes:
 - `named_networks` is the canonical network declaration for both adapters.
   Podman currently accepts one entry and uses `external` to distinguish a
   role-managed network from one managed elsewhere.
-- `systemd` contains Podman-native unit dependencies and restart policy.
+- `systemd` contains Podman-native unit dependencies, restart and rootless
+  [manual-start policy](podman-services.md#lifecycle-semantics).
 - `operational_requirements` declares acknowledgement requirements independently
   of selection tags and inherits through the usual base-plus-target merge.
 - `log_driver` is Podman-native, defaults to `journald`, and currently accepts

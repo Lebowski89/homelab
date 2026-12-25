@@ -51,7 +51,7 @@
       - system_storage_boot_mount.mountpoint is string
       - system_storage_boot_mount.mountpoint is match('^/mnt(/[A-Za-z0-9_-]+)+$')
       - system_storage_boot_mount.read_only is boolean
-    fail_msg: "Each boot mount must name a declared pool dataset, a normalized /mnt mountpoint and a strict read_only boolean."
+    fail_msg: "Each boot mount requires a declared dataset, a normalized /mnt mountpoint and a strict read_only mount-mode boolean."
   loop: "{{ system_storage_boot_mounts }}"
   loop_control:
     loop_var: system_storage_boot_mount

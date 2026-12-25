@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/10 |
+| Readme update        | 2026/12/25 |
 
 
 
@@ -192,6 +192,7 @@
 
 | Name | Module | Has Conditions |
 | ---- | ------ | -------------- |
+| Prep - Plex Token ¦ Gather the controller facts needed for the Plex device header | ansible.builtin.setup | True |
 | Prep - Plex Token ¦ Set file ownership facts | ansible.builtin.set_fact | False |
 | Prep - Plex Token ¦ Check if plex.ini exists | ansible.builtin.stat | False |
 | Prep - Plex Token ¦ Set client identifier fact | block | True |

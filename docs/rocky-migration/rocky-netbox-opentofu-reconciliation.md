@@ -42,9 +42,9 @@ document intentionally does not contact Proxmox, NetBox or provider APIs.
 4. Confirm VM9100 `onboot` remains disabled until a controlled reboot passes
    the [Rocky VM9100 reboot acceptance test](rocky-reboot-acceptance.md) after
    the [Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md)
-   prerequisites. The reboot acceptance test has not yet been executed. Any
-   change to `vm_on_boot`, `onboot`, protection or scratch disk needs its own
-   approval.
+    prerequisites. The 25 December attempt failed; rerun the full acceptance
+    after remediation. Any change to `vm_on_boot`, `onboot`, protection or
+    scratch disk needs its own approval.
 5. Preserve both source VMs, VM100/VM104 snapshots, original Unraid USB,
    recovery repositories and 52 held legacy inode classes throughout. No source
    retirement is authorized here.

@@ -3,6 +3,8 @@ from pathlib import Path
 
 import yaml
 from ansible_task_cases import walk_tasks
+from jinja2 import StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASKS_DIR = REPO_ROOT / "ansible" / "roles" / "podman_services" / "tasks"
@@ -574,6 +576,9 @@ def test_rootless_account_preparation_is_separate_and_safe_in_check_mode():
     account = next(task for task in tasks if task["name"] == "Execution | Create dedicated rootless account")
     linger = next(task for task in tasks if task["name"] == "Execution | Enable rootless account linger")
     manager = next(task for task in tasks if task["name"] == "Execution | Start rootless user systemd manager")
+    verify_linger = next(
+        task for task in tasks if task["name"] == "Execution | Verify the started rootless account will retain its manager at boot"
+    )
 
     assert account["ansible.builtin.user"] == {
         "name": "{{ podman_services_execution.host_user }}",
@@ -590,8 +595,10 @@ def test_rootless_account_preparation_is_separate_and_safe_in_check_mode():
     append = next(task for task in tasks if task["name"] == "Execution | Add declared storage groups to the proven account")
     assert tasks.index(marker) < tasks.index(append)
     assert not any(task.get("ansible.builtin.include_tasks", {}).get("file") == "execution_manager_groups.yml" for task in tasks)
-    for task in (account, linger, manager):
+    for task in (account, linger, manager, verify_linger):
         assert "not ansible_check_mode" in task["when"]
+    assert tasks.index(linger) < tasks.index(manager) < tasks.index(verify_linger)
+    assert verify_linger["when"] == manager["when"]
     assert "podman_services_rootless_account_plan.create | bool" in account["when"]
     assert linger["ansible.builtin.command"]["argv"] == [
         "loginctl",
@@ -599,6 +606,12 @@ def test_rootless_account_preparation_is_separate_and_safe_in_check_mode():
         "{{ podman_services_execution.host_user }}",
     ]
     assert manager["ansible.builtin.systemd_service"]["name"] == "user@{{ podman_services_execution_uid }}.service"
+
+    linger_failed_when = NativeEnvironment(undefined=StrictUndefined).from_string("{{ " + verify_linger["failed_when"] + " }}")
+    for result in ({"rc": 0, "stdout": "yes\n"}, {"rc": 0, "stdout": "  yes  \r\n"}):
+        assert linger_failed_when.render(podman_services_linger_verification=result) is False
+    for result in ({"rc": 0, "stdout": "no\n"}, {"rc": 1, "stdout": "yes\n"}):
+        assert linger_failed_when.render(podman_services_linger_verification=result) is True
 
 
 def test_rootless_pasta_configuration_is_account_scoped_and_precedes_account_mutation():

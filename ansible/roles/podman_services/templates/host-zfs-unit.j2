@@ -1,5 +1,10 @@
-{% if (podman_service | default({})).get('execution', {}).get('mode', 'rootful') == 'rootful' %}
+{% if (podman_service | default({})).get('execution', {}).get('mode', 'rootful') == 'rootful' and podman_services_host_zfs_paths_effective | default([]) %}
+{% if system_storage_boot_enabled | default(false) %}
+Wants={{ system_storage_boot_unit_name | default('skynet-storage-boot.service') }}
+After={{ system_storage_boot_unit_name | default('skynet-storage-boot.service') }}
+{% else %}
 {% for required_mount in podman_services_host_zfs_paths_effective | default([]) | map(attribute='mountpoint') | unique %}
 RequiresMountsFor={{ required_mount }}
 {% endfor %}
+{% endif %}
 {% endif %}

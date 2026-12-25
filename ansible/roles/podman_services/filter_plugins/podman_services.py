@@ -1296,9 +1296,11 @@ def _validate_rootless_subset(
 
 def _systemd(value: Any, *, name: str) -> dict[str, Any]:
     systemd = _as_mapping(value, name=name)
-    unsupported = set(systemd) - {"after", "requires", "wants", "restart", "restart_sec", "timeout_start_sec"}
+    unsupported = set(systemd) - {"after", "requires", "wants", "restart", "restart_sec", "timeout_start_sec", "manual_start"}
     if unsupported:
         raise AnsibleFilterError(f"{name} contains unsupported fields: {', '.join(sorted(unsupported))}")
+    if "manual_start" in systemd and not isinstance(systemd["manual_start"], bool):
+        raise AnsibleFilterError(f"{name}.manual_start must be a boolean")
     for dependency in ("after", "requires", "wants"):
         if dependency not in systemd:
             continue
@@ -1566,6 +1568,8 @@ def podman_service_normalize(
 
     if "systemd" in cfg:
         container["systemd"] = _systemd(cfg["systemd"], name=f"{name}.systemd")
+        if container["systemd"].get("manual_start") and deploy["execution"]["mode"] != "rootless":
+            raise AnsibleFilterError(f"{name}.systemd.manual_start is only supported for rootless services")
     if "settings" in cfg:
         _as_mapping(cfg["settings"], name=f"{name}.settings")
         prepare = _as_mapping(cfg.get("application_prepare", {}), name=f"{name}.application_prepare")

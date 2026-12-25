@@ -265,6 +265,65 @@ def test_real_mgt_selection_normalizes_without_swarm_leakage_and_keeps_rootless_
             assert "mgt-services" not in render_container(normalized)
 
 
+def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
+    rocky = yaml.safe_load((ROOT / "ansible/host_vars/rocky.yml").read_text())
+    guards = PODMAN.podman_host_zfs_paths(rocky["podman_services_host_zfs_paths"])
+    ordered_units = set(rocky["system_storage_boot_before_units"])
+    services = catalog()
+    # Use the placement under which the Rocky runtime baseline was accepted.
+    variables = context() | {"services_controller_host": "rocky", "inventory_hostname": "rocky"}
+    variables["local_ip"] = variables["hostvars"]["rocky"]["local_ip"]
+    held, rootful_networks = set(), set()
+    items = [
+        entry
+        for entry in catalog_items(services, "rocky")
+        if entry["enabled"] and entry["runtime"] == "podman" and entry.get("dispatch_host") == "rocky"
+    ]
+    for entry in items:
+        cfg = resolve(CATALOG.service_catalog_merge_target(services[entry["name"]], entry.get("target")), variables)
+        service = PODMAN.podman_service_normalize(cfg, entry["name"], guards[0]["path"], guards)
+        execution = service["execution"]
+        templates = ["container.container.j2"]
+        if service["network"] and not service["network"]["external"]:
+            templates.append("network.network.j2")
+            if execution["mode"] == "rootful":
+                rootful_networks.add(f"{service['network']['name']}-network.service")
+        for template in templates:
+            quadlet = (
+                renderer()
+                .get_template(template)
+                .render(
+                    podman_service=service,
+                    podman_services_quadlet_dir="/etc/containers/systemd",
+                    podman_services_host_zfs_paths_effective=guards,
+                    system_storage_boot_enabled=True,
+                )
+            )
+            assert "ExecStartPre=/usr/local/bin/skynet-require-zfs " in quadlet
+            assert "RequiresMountsFor=/mnt/firecuda" not in quadlet
+            if execution["mode"] == "rootful":
+                assert "Wants=skynet-storage-boot.service" in quadlet
+                assert "After=skynet-storage-boot.service" in quadlet
+            else:
+                assert "skynet-storage-boot.service" not in quadlet
+                # Accounts without an explicit host_id retain their existing
+                # allocations; their real IDs must be checked before reboot.
+                if "host_id" in execution:
+                    assert f"user@{execution['host_id']}.service" in ordered_units
+                if template == "container.container.j2" and "WantedBy=default.target" not in quadlet:
+                    held.add(service["unit_name"])
+    assert held == {"sportarr", "unpackerr"}
+    for tags, run_all in [(["update"], True), (["update", "arrs", "torrents"], False)]:
+        selected = CATALOG.service_catalog_select(items, tags, run_all=run_all, action="update")["selected"]
+        assert selected and held.isdisjoint(entry["name"] for entry in selected)
+    for name in held:
+        selected = CATALOG.service_catalog_select(items, ["update", name], action="update")["selected"]
+        assert [entry["name"] for entry in selected] == [name]
+    accepted_networks = {"blackbox-exporter-network.service", "qbittorrent-network.service"}
+    assert accepted_networks <= rootful_networks
+    assert accepted_networks <= ordered_units
+
+
 def test_worker_routes_match_unique_published_ports_without_changing_container_listeners():
     services = catalog()
     selected = worker_backend_entries(services)

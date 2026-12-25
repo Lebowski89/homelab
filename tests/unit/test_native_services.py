@@ -71,6 +71,7 @@ def native_run(tmp_path):
         (plugins / (name + ".py")).symlink_to(ROOT / "ansible/action_plugins" / (name + ".py"))
     shutil.copytree(ROOT / "ansible/roles/service_common", tmp_path / "roles/service_common")
     shutil.copytree(ROOT / "ansible/group_vars/all/services", tmp_path / "group_vars/all/services")
+    shutil.copy2(ROOT / "ansible/group_vars/all/timezone.yml", tmp_path / "group_vars/all/timezone.yml")
     shutil.copytree(ROOT / "ansible/tasks", tmp_path / "tasks")
     (plugins / "fixture_operation.py").write_text("""from ansible.plugins.action import ActionBase
 from ansible.playbook.handler import Handler

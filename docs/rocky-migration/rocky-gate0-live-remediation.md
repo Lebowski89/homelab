@@ -56,8 +56,61 @@ updates during remediation.
    is accepted for the reboot window. Do not change memory, swap, ARC or
    container configuration until that decision is approved.
 
-6. **Repeat preflight and request the reboot window.**
-   Only after steps 1-5 pass, rerun the read-only Gate 0 preflight and require
+6. **Reconcile the failed boot path and service policy.**
+   Confirm the origin of any configured `mnt-firecuda.mount` with the
+   [read-only boot checks](rocky-reboot-acceptance.md#read-only-boot-checks).
+   If it has a competing fstab entry, native unit, or generator input, retire
+   that exact configuration at its owner under separate approval. A
+   kernel-observed `.mount` with no independent fragment does not require
+   removal. Preserve the live mount while investigating. Confirm the installed
+   sequencer uses effective mount modes, and reconcile the guarded rootful
+   Quadlet network units and the NFS/receiver dependencies. Verify that the
+   protected dataset is writable and that Matrix's root is not mounted.
+
+   Reconcile linger via the normal Podman role for the accepted accounts and
+   check actual UIDs against boot ordering. The transitional PostgreSQL proxy
+   follows its provider runbook until handover; an application role run does
+   not manage its account. For an already installed Sportarr or Unpackerr
+   Quadlet, an approved, explicitly named reconciliation is needed to regenerate
+   it without `WantedBy=default.target`. A named deploy can start the service
+   for the normal protected runtime verification, and a named update with
+   material changes restarts it; an unchanged named update of a stopped
+   service fails its active-state check rather than starting it. Approve that
+   start as part of the scoped maintenance, then stop the application and
+   verify the target linkage is absent. Keep data, routes and firewall
+   ownership intact.
+   Subsequent bulk start-capable operations exclude these services.
+
+   Correlate transient Podman health errors with the owning container and
+   boot, including any legacy rehearsal store. Leave health checks enabled.
+   Resolve repeated failures and confirm qBittorrent readiness through its
+   Traefik route before treating Radarr's initial 502 as resolved.
+
+7. **Confirm controller identity and the scoped preview.**
+   From the Ansible directory, an operator can run
+   `ansible-inventory -i netbox.yml --graph tags_service_controller`. Expect
+   exactly one member. The intended controller is Blacktop after its approved
+   handover; the tracked NetBox model still assigns the tag to mgt and the
+   Rocky migration used a private inventory with Rocky as controller.
+   Do not assume either of those is the current live membership.
+   If moving the tag, review the provider declaration and live NetBox together:
+   remove it from the previous controller, assign it to Blacktop, and refresh
+   inventory. Review controller-bound `deploy.hosts`, configuration paths,
+   integrations and network/firewall ownership first. For example, `alloy-mgt`
+   and Traefik otherwise follow the controller. Pin or deliberately migrate
+   their placement in a separate change before moving the tag; compare the
+   Rocky service census with the accepted baseline. Moving the tag is not
+   required to resolve timezone. Limited bulk selection uses in-play dispatch
+   hosts; canonical controller and existing delegated dependencies are retained.
+   Use an approved scoped preview to verify the resulting service selection
+   and rendered timezone before any convergence. A successful bulk preview
+   is not authorization to apply it: the legacy Technitium container and
+   UniFi OS also follow the controller, and the catalog may contain image
+   updates beyond the Rocky acceptance pins. Select only the approved changes
+   for remediation.
+
+8. **Repeat preflight and request the reboot window.**
+   Only after steps 1-7 pass, rerun the read-only Gate 0 preflight and require
    a GO result. Then request separate approval for the maintenance window and
    run the [Rocky VM9100 reboot acceptance test](rocky-reboot-acceptance.md).
    Enabling `vm_on_boot` remains a separate OpenTofu change only after reboot

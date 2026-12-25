@@ -28,7 +28,9 @@ data/install artifacts. See [native services](../ansible/native-services.md) for
 update policies, resolver recovery and the protected-native endpoint limitation.
 Image drift is a container operation.
 
-Pass multiple service tags, or use `all` for all catalog services:
+Pass multiple service tags, or use `all` for the catalog services in scope.
+Rootless services with manual-start policy require an exact name for
+operations that can start them.
 
 ```bash
 skynet check grafana prometheus
@@ -47,6 +49,10 @@ Put `limit <host-or-group>` before the command:
 skynet limit mgt check homepage
 skynet limit unraid update radarr
 ```
+
+Bulk selection respects the limit for catalogue dispatch. The limit does not
+change the canonical controller or existing task delegation. Include the
+controller when selecting Docker services.
 
 ## Roles and host configuration
 

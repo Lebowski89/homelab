@@ -101,8 +101,9 @@ host rather than copying stale private labels. Do not overlay an old
   separately from the active Fedora trees until its protected route is
   ready.
 
-Use exact selectors with the normal Skynet lifecycle. Container planning
-needs mgt in the limit while the current controller is there.
+Use exact selectors with the normal Skynet lifecycle. The examples include
+mgt as the controller; Podman catalogue selection can also run with only the
+dispatch host in the limit while retaining controller-side delegation.
 
 ```bash
 skynet limit mgt,plex deploy technitium-secondary

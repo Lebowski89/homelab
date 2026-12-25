@@ -5,10 +5,10 @@ configuration after the storage, backup receiver and SELinux handover changes.
 It is prepared now so that VM9100 automatic startup (`vm_on_boot` / Proxmox
 `onboot`) can be enabled only after a real reboot passes every check.
 
-The test was prepared on 24 December 2026 and is intentionally read-only until
-the reboot window; it has not yet been executed. The current OpenTofu default
-and live Proxmox setting remain `vm_on_boot = false` / `onboot=0`. Do not enable
-automatic startup as part of preparation.
+The 25 December 2026 controlled reboot failed. The later manual recovery
+demonstrated that the services could be restored, but is not a passing boot.
+Repeat this procedure from the prerequisites through the post-boot checks
+after the approved remediation. Keep `vm_on_boot = false` / `onboot=0`.
 
 ## Prerequisites
 
@@ -20,6 +20,11 @@ before this test. Confirm:
 - the isolated application-state stream and the Fedora-media protected mirror
   have verified recovery points and successful restore validation;
 - the storage-boot configuration, installed unit and isolated rehearsal passed;
+- the sole mount path, guarded Quadlet ordering, linger and manual-start
+  policy pass the [read-only boot checks](#read-only-boot-checks);
+- a limited catalogue preview resolves application timezone without
+  controller facts and selects only the intended dispatch hosts; controller
+  membership and controller-bound service placement have been verified;
 - the protected-mirror receiver ordering, fail-closed mount guard and
   system-role ownership marker `/etc/skynet-storage-sftp-receivers.json` are
   verified; a missing marker with an active receiver is convergence drift to
@@ -75,8 +80,9 @@ Do not start this test while any prerequisite is failing or deferred.
      the accepted storage configuration:
      - approved pool names `firecuda`, `matrix`, exact decimal GUIDs and
        `/dev/disk/by-id` device lists;
-     - the complete mount list including `firecuda/fedora-media-protected`, its
-       exact read-only/read-write modes;
+      - the complete mount list and exact effective modes, including the
+        read-write FireCuda protected dataset, and the intentionally unmounted
+        Matrix root;
      - `skynet-storage-boot.service`, `skynet-storage-boot` helper and
        `/etc/skynet-storage-boot.json`;
      - masked upstream ZFS units and an empty `/etc/zfs/zpool.cache`;
@@ -102,6 +108,11 @@ Do not start this test while any prerequisite is failing or deferred.
      routes and monitoring target health.
    - Confirm all application bind guards are present and no running unit
      references an unapproved mount.
+   - Confirm accepted rootless accounts linger and their intended units are in
+     their user manager's `default.target`. Verify that Sportarr and Unpackerr
+     are inactive and have no default-target dependency, including stale
+     administrator-created links. Record the transitional PostgreSQL proxy
+     separately under its actual runtime owner until its handover is accepted.
    - Record the current next-run times for Rocky
      publish/mirror/maintain/restore, Fedora publish, Blacktop mirror wake,
      protected-mirror receiver/mirror and PostgreSQL
@@ -151,7 +162,8 @@ Every check must pass before automatic startup is considered:
    - Only approved pools are imported with exact names/GUIDs and healthy state;
      `skynet` and `phase1rocky` are not imported or mounted.
    - Every declared mount is present with the exact ZFS source and expected
-     read-only/read-write option, including the FireCuda protected dataset.
+     read-only/read-write VFS option, including the writable FireCuda protected
+     dataset. `firecuda/data` and `firecuda/opencloud` must be `ro`.
    - All application storage guards pass and no container starts against an
      empty or mismatched mount.
    - NFS server is active, exports the approved read-only path, and has no
@@ -159,13 +171,19 @@ Every check must pass before automatic startup is considered:
 
 3. **Services and integrations**
    - Rootful and rootless Podman services return to their accepted active set
-     (including rootless user managers/linger and exact UID identities), with
-     expected health checks passing.
+     (3 rootful and 34 rootless in the acceptance record, with the transitional
+     PostgreSQL proxy reconciled against that record separately). Verify manager
+     linger, UID identities and current health. Sportarr and Unpackerr remain
+     inactive. A manual login, starting a user manager or target, or restarting
+     a failed service to reach this state invalidates the attempt.
    - Native DNS/Technitium, Keepalived VIPs, Node Exporter and Alloy are active;
      Traefik private ingress and Authelia authentication answer normally.
    - PostgreSQL HAProxy provider listens on the approved port, application
      database connections succeed without manual intervention, and no secret
      material appears in logs.
+   - Verify Radarr can reach qBittorrent through the intended Traefik route
+     after all three are ready. An early 502 may be a startup transient; a
+     sustained 502 or repeated failed health check fails acceptance.
    - The restricted FireCuda receiver starts after the complete storage boot
      unit; its exact account/key/source/chroot restrictions are unchanged and
      no collision with the protected repository occurs.
@@ -191,6 +209,78 @@ Only after this acceptance test passes and the operator records the evidence:
 review and apply the separate OpenTofu change to set `vm_on_boot = true`
 (`onboot=1`) for VM9100. That change is not part of this acceptance test and
 must not be applied while any check above is failing or pending.
+
+## Read-only boot checks
+
+Run these as operator diagnostics before the window and again after boot.
+Keep raw inventory, journal and mount evidence private.
+
+```sh
+systemctl show skynet-storage-boot.service -p ActiveState -p SubState -p Result -p ExecMainStatus -p Before
+systemctl show blackbox-exporter-network.service qbittorrent-network.service -p After -p ActiveState -p Result
+systemctl show nfs-server.service fedora-protected-sftp.service -p After -p ActiveState -p Result
+findmnt -rn -o SOURCE,FSTYPE,VFS-OPTIONS --mountpoint /mnt/firecuda/data
+findmnt -rn -o SOURCE,FSTYPE,VFS-OPTIONS --mountpoint /mnt/firecuda/opencloud
+findmnt -rn -o SOURCE,FSTYPE,VFS-OPTIONS --mountpoint /mnt/firecuda/fedora-media-protected
+```
+
+Expect the sequencer to be `active`/`exited` with `Result=success` and
+`ExecMainStatus=0`, and the guarded units to be active and ordered after it.
+Expect the exact ZFS dataset on each path; the first two mounts must be `ro`
+and the receiver mount `rw`. Repeat `findmnt` for the FireCuda root and both
+declared Matrix children (`rw`); an exact lookup of `/mnt/matrix` has no mount.
+To separate an on-disk property from a temporary mount override, inspect
+`zfs get -o name,property,value,source readonly firecuda/data firecuda/opencloud firecuda/fedora-media-protected`.
+
+```sh
+systemctl cat mnt-firecuda.mount
+systemctl show mnt-firecuda.mount mnt-firecuda.automount -p FragmentPath -p SourcePath -p UnitFileState
+systemctl list-unit-files 'mnt-firecuda*'
+grep -nE '(^[^#].*[[:space:]]zfs[[:space:]]|^[^#].*[[:space:]]/mnt/firecuda(/[^[:space:]]*)?[[:space:]])' /etc/fstab
+ls -la /etc/zfs/zfs-list.cache
+```
+
+Expect no independent `.mount` or `.automount` fragment or fstab entry for any
+managed dataset. Systemd can display a `.mount` for a mount it observed in the
+kernel even when no file defines it. Empty `FragmentPath` and `SourcePath`
+are consistent with a mount made by the helper. A fragment under a generator
+directory with an fstab source, a native unit file, or an automount is a
+different path. Check the generator mask and cache together; an empty
+`zpool.cache` alone cannot rule out fstab, a generated dataset mount or
+another unit that invoked a mount. Repeat the unit inspection for the other
+paths using `systemd-escape --path --suffix=mount "$mountpoint"` and its
+`.automount` counterpart.
+
+Using the reviewed account and unit for each rootless service:
+
+```sh
+uid=$(id -u "$account")
+loginctl show-user "$account" -p Linger -p State
+systemctl is-active "user@$uid.service"
+systemctl show "user@$uid.service" -p After
+(cd / && sudo -H -u "$account" env XDG_RUNTIME_DIR="/run/user/$uid" \
+  systemctl --user show default.target -p Wants -p Requires)
+(cd / && sudo -H -u "$account" env XDG_RUNTIME_DIR="/run/user/$uid" \
+  systemctl --user show "$unit" -p LoadState -p ActiveState -p Result -p SourcePath)
+(cd / && sudo -H -u "$account" env XDG_RUNTIME_DIR="/run/user/$uid" \
+  systemctl --user --failed --no-pager)
+```
+
+Expect `Linger=yes`, an active manager ordered after storage, and successful
+active application units wanted by `default.target`. The two held units must be
+loadable but inactive and absent from `Wants` and `Requires`. Compare the actual
+UIDs, including accounts without a catalogue-pinned UID, against the sequencer's
+`Before=`. Examine the system and user journals from the current boot for any
+failed transient health unit and its owning container. Record legacy rehearsal
+units separately after identifying the owner. A transient failure during a
+failed boot is plausible; it is not evidence that the current container is
+healthy. Inspect an exact rootless transient with
+`journalctl -b "_UID=$uid" "_SYSTEMD_USER_UNIT=$health_unit"` and the current
+health of its container with
+`(cd / && sudo -H -u "$account" env XDG_RUNTIME_DIR="/run/user/$uid" podman inspect --format '{{.State.Health.Status}}' "$container")`.
+For the system manager, use `systemctl --failed`, `journalctl -b -u "$health_unit"`
+and the same inspect query in the rootful store. Expect `healthy` where a
+health check is configured. Do not clear failures to pass the test.
 
 ## Failure handling
 

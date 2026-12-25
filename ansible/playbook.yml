@@ -206,54 +206,6 @@
           tags: always
       tags: always
 
-    - name: Gather service controller facts
-      when:
-        - not (service_catalog_native_only | default(false))
-        - inventory_hostname == services_controller_host
-      ansible.builtin.setup:
-      tags:
-        - infisical_deploy
-        - infisical_recreate
-        - infisical_podman_deploy
-        - infisical_podman_recreate
-        - deploy
-        - update
-        - remove
-        - recreate
-        - bootstrap
-        - drift
-        - reconcile
-
-    - name: Resolve host timezone variable
-      when: not (service_catalog_native_only | default(false))
-      tags:
-        - infisical_deploy
-        - infisical_recreate
-        - infisical_podman_deploy
-        - infisical_podman_recreate
-        - deploy
-        - update
-        - remove
-        - recreate
-        - bootstrap
-        - drift
-        - reconcile
-      block:
-        - name: Set timezone variable on manager
-          when: inventory_hostname == services_controller_host
-          ansible.builtin.set_fact:
-            timezone: "{{ ansible_facts.timezone | default('Australia/Melbourne') }}"
-
-        - name: Timezone output
-          when: inventory_hostname == services_controller_host
-          ansible.builtin.debug:
-            msg: "{{ timezone }}"
-
-        - name: Share timezone to all hosts
-          when: inventory_hostname != services_controller_host
-          ansible.builtin.set_fact:
-            timezone: "{{ hostvars[services_controller_host].timezone }}"
-
   tasks:
 
     ################################
@@ -439,6 +391,11 @@
     - name: Resolve runtime-neutral service controller host
       ansible.builtin.set_fact:
         service_catalog_controller_host: "{{ (ansible_play_hosts_all | first) if service_catalog_native_only else services_controller_host }}"
+        # Selection is controller-side Ansible work. Preserve the canonical
+        # controller for placement and delegation even when it is not in the play.
+        service_catalog_selection_host: >-
+          {{ services_controller_host if not service_catalog_native_only and services_controller_host in ansible_play_hosts_all
+             else ansible_play_hosts_all | first }}
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
     - name: Validate runtime-neutral service controller host
@@ -451,7 +408,7 @@
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
     - name: Build service catalog processing list from service definitions
-      when: inventory_hostname == service_catalog_controller_host
+      when: inventory_hostname == service_catalog_selection_host
       ansible.builtin.set_fact:
         service_catalog_effective: >-
           {{ svcfiles | service_catalog_effective(service_catalog_controller_host, groups, true,
@@ -459,7 +416,7 @@
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
     - name: Assert service catalog processing list was built
-      when: inventory_hostname == service_catalog_controller_host
+      when: inventory_hostname == service_catalog_selection_host
       ansible.builtin.assert:
         that:
           - service_catalog_effective is defined
@@ -475,7 +432,7 @@
       tags: [drift]
 
     - name: Build selected service catalog processing list
-      when: inventory_hostname == service_catalog_controller_host
+      when: inventory_hostname == service_catalog_selection_host
       ansible.builtin.set_fact:
         service_catalog_selection: >-
           {{
@@ -484,13 +441,14 @@
                 ansible_run_tags | default([]),
                 docker_services_run_all | default(false),
                 'remove' in (ansible_run_tags | default([])),
-                service_catalog_action
+                service_catalog_action,
+                ansible_play_hosts_all if (docker_services_run_all | default(false) | bool and ansible_limit | default('')) else none
               )
           }}
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
     - name: Extract service catalog selection facts
-      when: inventory_hostname == service_catalog_controller_host
+      when: inventory_hostname == service_catalog_selection_host
       ansible.builtin.set_fact:
         service_catalog_matched: "{{ service_catalog_selection.matched }}"
         service_catalog_selected: "{{ service_catalog_selection.selected }}"
@@ -498,7 +456,7 @@
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
     - name: Order selected Podman services by shared-network dependencies
-      when: inventory_hostname == service_catalog_controller_host
+      when: inventory_hostname == service_catalog_selection_host
       ansible.builtin.set_fact:
         service_catalog_selected: >-
           {{
@@ -513,7 +471,7 @@
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
     - name: Validate selected service dispatch hosts
-      when: inventory_hostname == service_catalog_controller_host
+      when: inventory_hostname == service_catalog_selection_host
       ansible.builtin.assert:
         that:
           - >-
@@ -541,20 +499,28 @@
           }}
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
+    - name: Require the selected Docker services to retain their controller in the play
+      when:
+        - inventory_hostname == service_catalog_selection_host
+        - service_catalog_selected | service_catalog_by_runtime('docker') | length > 0
+      ansible.builtin.assert:
+        that: service_catalog_controller_host in ansible_play_hosts_all
+        fail_msg: Include the service controller in the limit for the selected Docker services.
+      tags: [deploy, update, remove, recreate, bootstrap, drift]
+
     - name: Share lightweight service catalog selection with play hosts
       ansible.builtin.set_fact:
-        service_catalog_action: "{{ hostvars[service_catalog_controller_host].service_catalog_action }}"
-        service_catalog_matched: "{{ hostvars[service_catalog_controller_host].service_catalog_matched }}"
-        service_catalog_selected: "{{ hostvars[service_catalog_controller_host].service_catalog_selected }}"
+        service_catalog_matched: "{{ hostvars[service_catalog_selection_host].service_catalog_matched }}"
+        service_catalog_selected: "{{ hostvars[service_catalog_selection_host].service_catalog_selected }}"
         service_catalog_disabled_only_selection: >-
-          {{ hostvars[service_catalog_controller_host].service_catalog_disabled_only_selection }}
+          {{ hostvars[service_catalog_selection_host].service_catalog_disabled_only_selection }}
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
     - name: Report disabled service selection in check mode
       when:
         - ansible_check_mode
         - service_catalog_disabled_only_selection | bool
-        - inventory_hostname == service_catalog_controller_host
+        - inventory_hostname == service_catalog_selection_host
       ansible.builtin.debug:
         msg: >-
           Requested service/tag matched only disabled service definitions:
