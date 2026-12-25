@@ -20,8 +20,17 @@ before this test. Confirm:
 - the isolated application-state stream and the Fedora-media protected mirror
   have verified recovery points and successful restore validation;
 - the storage-boot configuration, installed unit and isolated rehearsal passed;
-- the protected-mirror receiver ordering and fail-closed mount guard are
-  verified;
+- the protected-mirror receiver ordering, fail-closed mount guard and
+  system-role ownership marker `/etc/skynet-storage-sftp-receivers.json` are
+  verified; a missing marker with an active receiver is convergence drift to
+  reconcile through an approved role run;
+- no unexpected failed systemd units remain; any stale isolated DNS rehearsal
+  transient unit is confirmed and cleared using the read-only check and
+  approved cleanup in the Gate 0 runbook;
+- recurring backup timers may already be enabled from approved stream
+  acceptance; confirm current successful recovery points rather than inferring
+  backup health from an enabled timer, and record the maintenance-window
+  exclusion below;
 - accepted runtime image pins are unchanged and no Renovate update has been
   rolled out in bulk.
 
@@ -74,9 +83,11 @@ Do not start this test while any prerequisite is failing or deferred.
      - NFS settings in `/etc/nfs.conf.d/90-skynet-plex.conf`, no misplaced
        `[nfsd]` systemd drop-in, and the NFS unit's ordering against the
        managed storage boot unit;
-     - `/etc/skynet-storage-sftp-receivers.json`, the restricted receiver
-       unit/config/account, `/mnt` and `/mnt/firecuda` root ownership/modes,
-       and exact SELinux contexts for the chroot and repository tree;
+     - `/etc/skynet-storage-sftp-receivers.json` (written by the system role
+       before provisioning; missing marker means convergence drift), the
+       restricted receiver unit/config/account, `/mnt` and `/mnt/firecuda`
+       root ownership/modes, and exact SELinux contexts for the chroot and
+       repository tree;
      - persistent Podman shared-bind fcontext policy only for the explicitly
        opted-in owned paths, with shared media/NFS remaining `preserve`.
    - Run read-only validation such as
@@ -96,7 +107,9 @@ Do not start this test while any prerequisite is failing or deferred.
      protected-mirror receiver/mirror and PostgreSQL
      logical backup/upload/restore-validation, and confirm the approved Blacktop
      maintenance-job exclusion or timer pause is active for the full window,
-     including catch-up executions.
+     including catch-up executions. Confirm current successful cycle evidence
+     separately; enabled timer state alone does not satisfy the fresh-recovery
+     prerequisite.
 
 4. **Storage and data preservation**
    - Verify both production pools are healthy and imported with
