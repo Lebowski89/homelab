@@ -39,6 +39,7 @@ technitium:
       ################################
       # IDENTITY
       ################################
+      enabled: false # Withdrawn after native DNS cutover. Keep the source declaration for rollback.
       runtime: podman
       tags: [technitium-primary, dns-primary]
       name: technitium-primary
