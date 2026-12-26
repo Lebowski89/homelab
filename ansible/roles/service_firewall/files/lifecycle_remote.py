@@ -697,6 +697,15 @@ print(json.dumps(result),flush=True)
             results.append({"caller": name, "not_probed": "retained native/remote contract audited in the installed policy"})
             continue
         binding = record["binding"]
+        if binding.get("kind") == "local" and binding.get("phase") == "native":
+            require(
+                binding.get("verified") is True
+                and binding.get("restart_verified") is True
+                and binding in (policy or {}).get("callers", {}).get(name, []),
+                "native caller is missing its verified installed binding: " + name,
+            )
+            results.append({"caller": name, "not_probed": "native local contract audited in the installed policy"})
+            continue
         rootless = binding.get("runtime") == "podman" and binding.get("mode") == "rootless"
         if rootless and policy_engine.future_caller(policy or {}, name):
             user = pwd.getpwnam(binding["account"])
