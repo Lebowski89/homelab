@@ -49,6 +49,7 @@ thelounge:
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/thelounge"
       target: /config
       read_only: false
+      selinux: private
   ################################
   # INTEGRATIONS
   ################################
