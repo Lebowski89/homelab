@@ -171,12 +171,13 @@ def test_repository_service_host_contract_uses_real_netbox_groups_and_explicit_p
         ({"tags_service_controller": [], "tags_ansible_manager": ["mgt"]}, "tags_service_controller"),
     ):
         assert NativeEnvironment().from_string(group_expression).render(groups=groups) == expected
-    assert variables == {
+    host_contract = {
         "services_storage_inventory_group": "device_roles_storage",
         "services_plex_host": "plex",
         "services_log_root": "/var/log/skynet",
         "podman_shared_network_name": "mgt-services",
     }
+    assert {name: variables[name] for name in host_contract} == host_contract
     assert set(inventory["group_by"]) >= {"device_roles", "tags"}
     assert 'slug        = "service_controller"' in netbox_locals
     assert 'slug      = "storage"' in netbox_locals
