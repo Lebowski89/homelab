@@ -6,6 +6,3 @@ services_storage_inventory_group: device_roles_storage
 services_plex_host: plex
 services_log_root: /var/log/skynet
 podman_shared_network_name: mgt-services
-
-# Route writes and removals follow the delegated Traefik host's inventory root.
-podman_services_traefik_dynamic_dir: "{{ hostvars[podman_services_traefik_delegate].container_host_appdata_root }}/traefik/dynamic"

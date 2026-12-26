@@ -1182,7 +1182,7 @@ def test_new_adminer_publication_on_rocky_is_managed_for_traefik_only():
 
 
 def test_podman_route_path_follows_traefik_inventory_root():
-    services = yaml.safe_load((ROOT / "ansible/group_vars/all/services.yml").read_text())
+    services = yaml.safe_load((ROOT / "ansible/group_vars/all/podman.yml").read_text())
     variables = {
         "podman_services_traefik_delegate": "rocky",
         "inventory_hostname": "plex",
