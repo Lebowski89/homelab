@@ -1,0 +1,42 @@
+---
+
+- name: Reconcile ZNC trusted LAN access on Rocky
+  hosts: tags_service_controller
+  become: true
+  gather_facts: true
+  vars_files:
+    - group_vars/all/services/znc.yml
+  vars:
+    znc_lan_ingress: "{{ znc.ports.irc.ingress | first }}"
+  tasks:
+    - name: Validate the approved ZNC listener and LAN interface
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all == ['rocky']
+          - znc.runtime == 'podman'
+          - znc.ports.irc.exposure == 'private'
+          - znc.ports.irc.published == 16502
+          - znc.ports.irc.protocol == 'tcp'
+          - znc.ports.irc.ingress | length == 1
+          - znc_lan_ingress.interface == ansible_facts.default_ipv4.interface
+          - znc_lan_ingress.cidr == services_lan_cidr
+          - znc_lan_ingress.cidr is match('^[0-9.]+/([1-9]|[12][0-9]|3[0-2])$')
+          - local_ip is match('^[0-9.]+$')
+
+    - name: Read the firewalld zone for the declared LAN interface
+      ansible.builtin.command:
+        argv: [firewall-cmd, "--get-zone-of-interface={{ znc_lan_ingress.interface }}"]
+      register: znc_lan_firewalld_zone
+      check_mode: false
+      changed_when: false
+      failed_when: znc_lan_firewalld_zone.rc != 0 or znc_lan_firewalld_zone.stdout is not match('^[A-Za-z0-9_-]+$')
+
+    - name: Reconcile the IPv4 firewalld allowance for the ZNC IRC listener
+      ansible.posix.firewalld:
+        zone: "{{ znc_lan_firewalld_zone.stdout }}"
+        rich_rule: >-
+          rule family="ipv4" source address="{{ znc_lan_ingress.cidr }}"
+          destination address="{{ local_ip }}/32" port port="{{ znc.ports.irc.published }}" protocol="tcp" accept
+        permanent: true
+        immediate: true
+        state: "{{ 'enabled' if znc.enabled else 'disabled' }}"

@@ -1181,6 +1181,26 @@ def test_new_private_web_publication_on_rocky_is_managed_for_traefik_only(servic
     assert endpoint["callers"] == ["traefik"]
 
 
+def test_znc_protects_web_and_irc_with_different_rocky_ingress():
+    variables = context()
+    effective = effective_firewall_catalog(variables, "rocky")
+    plan = DECLARATIONS.plan(
+        "znc",
+        effective,
+        "rocky",
+        ["unraid", "plex"],
+        variables["hostvars"],
+        include_providers=False,
+        groups=variables["groups"],
+    )
+    assert plan["managed"]
+    endpoints = {endpoint["port"]: endpoint for endpoint in plan["endpoints"]}
+    assert endpoints.keys() == {16501, 16502}
+    assert endpoints[16501]["callers"] == ["traefik"] and "ingress" not in endpoints[16501]
+    assert endpoints[16502]["callers"] == ["autobrr"]
+    assert endpoints[16502]["ingress"] == [{"interface": "eth0", "cidr": variables["services_lan_cidr"]}]
+
+
 def test_podman_route_path_follows_traefik_inventory_root():
     services = yaml.safe_load((ROOT / "ansible/group_vars/all/services.yml").read_text())
     variables = {
