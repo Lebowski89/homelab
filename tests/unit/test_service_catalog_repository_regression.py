@@ -317,13 +317,20 @@ def test_every_effective_service_uses_the_canonical_secret_contract_and_default_
     assert checked
 
 
-def test_real_swarm_single_host_constraints_use_managed_inventory_labels():
+def test_swarm_single_host_constraints_use_managed_inventory_labels():
     catalog_filters = load_module(REPO_ROOT / "ansible/filter_plugins/service_catalog.py", "repository_swarm_catalog")
     deploy_filters = load_module(
         REPO_ROOT / "ansible/roles/docker_services/filter_plugins/docker_services_deploy.py", "repository_swarm_deploy"
     )
     services = load_services()
     hostvars = {host: yaml.safe_load((REPO_ROOT / f"ansible/host_vars/{host}.yml").read_text()) for host in ["mgt", "unraid", "plex"]}
+    # The current Swarm catalogue declares explicit constraints. Exercise the
+    # supported fallback without retaining an active legacy deployment.
+    services["worker-ui"] = {
+        "name": "worker-ui",
+        "runtime": "docker",
+        "deploy": {"type": "swarm", "mode": "replicated", "hosts": "unraid"},
+    }
     derived, explicit = [], []
     for item in catalog_items(catalog_filters, services, "mgt"):
         if item["runtime"] != "docker":

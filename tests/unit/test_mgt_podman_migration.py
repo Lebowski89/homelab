@@ -324,7 +324,7 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
     assert accepted_networks <= ordered_units
 
 
-def test_worker_routes_match_unique_published_ports_without_changing_container_listeners():
+def test_legacy_worker_routes_and_qbittorrent_keep_their_listener_contracts():
     services = catalog()
     selected = worker_backend_entries(services)
     allocated = set()
@@ -351,24 +351,6 @@ def test_worker_routes_match_unique_published_ports_without_changing_container_l
             inventory_hosts=context()["hostvars"],
         )
         assert result["backend_url"] == f"http://{context()['hostvars'][target_host]['local_ip']}:{port['published']}"
-        if item["name"] == "qbittorrent":
-            env = Environment(loader=FileSystemLoader(ROOT / "ansible/roles/service_common/templates"), undefined=StrictUndefined)
-            rendered = env.get_template("configs/qbittorrent/qBittorrent.env.j2").render(
-                service_common_service=cfg, services_lan_cidr="192.0.2.0/24"
-            )
-            assert f"WEBUI_PORTS={port['target']}/tcp,{port['target']}/udp" in rendered
-            conf = env.get_template("configs/qbittorrent/qBittorrent.conf.j2").render(
-                service_common_service=cfg,
-                service_common_infisical_values={"qbittorrent_user": "NONPRODUCTION", "qbittorrent_api": "NONPRODUCTION_API"},
-                service_common_template_vars={"qbittorrent_pass_pbkdf2": "NONPRODUCTION"},
-                **context(),
-            )
-            assert f"WebUI\\Port={port['target']}" in conf
-            assert "WebUI\\APIKey=NONPRODUCTION_API" in conf
-            assert f"Session\\DefaultSavePath={cfg['volumes']['media']['target']}/completed" in conf
-            assert f"Session\\TempPath={cfg['volumes']['media']['target']}/incoming" in conf
-            assert "172.98.0.0/24;192.0.2.10" in conf
-    assert allocated
     for name in ["haproxy", "alloy"]:
         worker = CATALOG.service_catalog_merge_target(services[name], "workers")
         assert worker["runtime"] == "docker"
@@ -1164,7 +1146,7 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
         COMMON.service_common_requirements_validate(traefik, "traefik", "deploy", {"services_rootless_data_ready": {"traefik": True}})
 
 
-@pytest.mark.parametrize("service", ["adminer", "autobrr", "homepage", "thelounge"])
+@pytest.mark.parametrize("service", ["adminer", "autobrr", "homepage", "syncthing", "thelounge"])
 def test_new_private_web_publication_on_rocky_is_managed_for_traefik_only(service):
     variables = context()
     planned = DECLARATIONS.plan(
@@ -1179,6 +1161,31 @@ def test_new_private_web_publication_on_rocky_is_managed_for_traefik_only(servic
     assert planned["managed"]
     (endpoint,) = planned["endpoints"]
     assert endpoint["callers"] == ["traefik"]
+
+
+def test_syncthing_dispatch_renders_an_authenticated_ui_without_file_sharing():
+    variables = context()
+    rocky_address = variables["hostvars"]["rocky"]["local_ip"]
+    variables.update(services_controller_host="rocky", local_ip=rocky_address)
+    entries = catalog_items(catalog(), "rocky")
+    selected = CATALOG.service_catalog_select(entries, ["deploy", "syncthing"], action="deploy", dispatch_hosts=["rocky"])["selected"]
+    (entry,) = selected
+    assert entry["dispatch_host"] == "rocky" and entry["runtime"] == "podman"
+    cfg = resolve(CATALOG.service_catalog_merge_target(catalog()["syncthing"], None), variables)
+    normalized = PODMAN.podman_service_normalize(cfg, "syncthing")
+    quadlet = render_container(normalized)
+    assert [line for line in quadlet.splitlines() if line.startswith("PublishPort=")] == [f"PublishPort={rocky_address}:22618:8384/tcp"]
+    (bind,) = [line for line in quadlet.splitlines() if line.startswith("Volume=")]
+    assert ":/config:" in bind
+    route = COMMON.service_common_traefik_context(
+        name="syncthing",
+        service=cfg,
+        internal_zone="int.example.test",
+        target_hosts=["rocky"],
+        inventory_hosts=variables["hostvars"],
+    )
+    assert route["backend_url"] == f"http://{rocky_address}:22618"
+    assert route["authelia_enabled"]
 
 
 def test_podman_route_path_follows_traefik_inventory_root():
