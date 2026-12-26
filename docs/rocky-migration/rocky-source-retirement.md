@@ -34,6 +34,14 @@ source recoverable until functional and backup checks pass. If acceptance
 fails after transferring writes, reconcile that state before starting the old
 writer again.
 
+On 26 December the live inventory returned `/opt` for both Rocky storage
+roots. The approved NetBox reconciliation set `/mnt/firecuda/appdata` and
+`/mnt/matrix/data` through `host_private_values.rocky.custom_fields` in the
+state-owning root. The existing Fedora platform was adopted into state first,
+preserving the Plex assignment. Confirm both roots in dynamic inventory before
+each cutover preview. Existing controller-bound declarations, including the
+Traefik integration for stateless applications, consume these values.
+
 ## Provider and inventory gates
 
 1. **Close the PostgreSQL handover.** Rocky currently serves PostgreSQL through
