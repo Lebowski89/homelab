@@ -121,14 +121,13 @@ def test_real_catalog_selects_physical_workers_without_templating_application_va
         return resolve(metadata)
 
     result = PLAN.build_plan(services, ["storage", "media"], "192.0.2.48", minimal_template, INVENTORY)
-    # Whole catalog evaluated, but only host backend publications protected;
-    # Syncthing/P2P/IRC/etc. listeners stay outside this temporary allocation.
-    assert result["storage"]["ports"] == [22618, 22623]
+    # The migrated Syncthing backend is protected by the Podman firewall transaction.
     assert result["media"]["ports"] == result["media"]["endpoints"] == []
-    assert {"service": "haproxy", "target": "workers", "publication": "metrics", "port": 22623} in result["storage"]["endpoints"]
-    assert any(endpoint["service"] == "syncthing" for endpoint in result["storage"]["endpoints"])
-    assert all(22601 <= port <= 22623 for entry in result.values() for port in entry["ports"])
-    assert len(observed) == 2
+    haproxy_enabled = services["haproxy"]["targets"]["workers"].get("enabled", True)
+    expected = [{"service": "haproxy", "target": "workers", "publication": "metrics", "port": 22623}] if haproxy_enabled else []
+    assert result["storage"]["endpoints"] == expected
+    assert result["storage"]["ports"] == [entry["port"] for entry in expected]
+    assert len(observed) == len(expected)
     assert services == original
     for service in services.values():
         service["tags"] = []

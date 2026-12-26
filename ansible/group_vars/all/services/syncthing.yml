@@ -1,90 +1,69 @@
 ---
 
 syncthing:
-  ################################
-  # IDENTITY
-  ################################
   enabled: true
-  runtime: docker
+  runtime: podman
   tags: [utilities, syncthing]
   name: syncthing
-  stack: syncthing
-  ################################
-  # IMAGE/PROCESS
-  ################################
+  description: Private administration UI for the restored device identity; no file sharing
+
   image: lscr.io/linuxserver/syncthing:v2.1.7-ls234@sha256:6dadb221ef64ce50fa5121120da316486c6feeb9f93d279ef8df198520203ddb
-  ################################
-  # ENVIRONMENT/SECRETS
-  ################################
+  user: "0:0"
+
   environment:
     TZ: "{{ timezone }}"
-    PUID: "{{ hostvars[services_storage_host].container_host_puid }}"
-    PGID: "{{ hostvars[services_storage_host].container_host_pgid }}"
+    PUID: "{{ hostvars[services_controller_host].container_host_puid }}"
+    PGID: "{{ hostvars[services_controller_host].container_host_pgid }}"
     UMASK: "022"
-  ################################
-  # CONNECTIVITY
-  ################################
+
   named_networks:
-    overlay:
-      external: true
+    syncthing:
+      driver: bridge
+      external: false
   ports:
-    listening_tcp:
-      published: 22000
-      target: 22000
-      mode: host
-    listening_udp:
-      published: 22000
-      target: 22000
-      protocol: udp
-      mode: host
-    discovery:
-      published: 21027
-      target: 21027
-      protocol: udp
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
-    web_backend:
+    backend:
+      exposure: private
+      callers: [traefik]
+      host_ip: "{{ local_ip }}"
       published: 22618
       target: 8384
-      mode: host
-  ################################
-  # FILESYSTEM
-  ################################
+      protocol: tcp
+
   paths:
-    - path: "{{ hostvars[services_storage_host].container_host_appdata_root }}/syncthing"
+    - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/syncthing-production"
       state: directory
-      mode: "0755"
+      mode: "0750"
   volumes:
     config:
       type: bind
-      source: "{{ hostvars[services_storage_host].container_host_appdata_root }}/syncthing"
+      source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/syncthing-production"
       target: /config
       read_only: false
-    media:
-      type: bind
-      source: "{{ hostvars[services_storage_host].container_host_data_root }}"
-      target: /data
-      read_only: false
-  ################################
-  # INTEGRATIONS
-  ################################
+      selinux: private
+
   traefik:
     enable: true
     exposure: private
     port: 22618
-  ################################
-  # RUNTIME/LIFECYCLE
-  ################################
     backend_mode: host
-    backend_host_inventory: "{{ services_storage_host }}"
-  operational_requirements:
-    acl: [worker_backends]
+    backend_host_inventory: "{{ services_controller_host }}"
+    sso: authelia
 
+  operational_requirements:
+    acl: [mgt_backends]
+    ownership_transition: true
   deploy:
-    type: swarm
-    mode: replicated
-    replicas: 1
-    profile: standard
-    hosts: "{{ services_storage_host }}"
+    type: container
+    hosts: "{{ services_controller_host }}"
+    execution:
+      mode: rootless
+      host_user: podman-syncthing
+      userns:
+        mode: keep-id
+        uid: "{{ hostvars[services_controller_host].container_host_puid }}"
+        gid: "{{ hostvars[services_controller_host].container_host_pgid }}"
+  systemd:
+    after: [network-online.target]
+    restart: on-failure
+    restart_sec: 10s
+    timeout_start_sec: 900s
