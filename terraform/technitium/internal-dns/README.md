@@ -17,9 +17,9 @@
 | <a name="input_technitium_api_token"></a> [technitium\_api\_token](#input\_technitium\_api\_token) | n/a | `string` | n/a | yes |
 | <a name="input_technitium_cluster_domain"></a> [technitium\_cluster\_domain](#input\_technitium\_cluster\_domain) | Technitium DNS cluster domain. Used to derive the catalog zone name. | `string` | `"skynet"` | no |
 | <a name="input_technitium_server"></a> [technitium\_server](#input\_technitium\_server) | Optional explicit Technitium API URL fallback. Ignored when empty and NetBox remote state is enabled. | `string` | `""` | no |
-| <a name="input_technitium_server_host"></a> [technitium\_server\_host](#input\_technitium\_server\_host) | NetBox host key used to derive the Technitium API server IP. | `string` | `"mgt"` | no |
+| <a name="input_technitium_server_host"></a> [technitium\_server\_host](#input\_technitium\_server\_host) | NetBox host key used to derive the Technitium API server IP. | `string` | `"rocky"` | no |
 | <a name="input_technitium_server_port"></a> [technitium\_server\_port](#input\_technitium\_server\_port) | Technitium HTTP API port. | `number` | `5380` | no |
-| <a name="input_traefik_host"></a> [traefik\_host](#input\_traefik\_host) | NetBox host key used to derive the Traefik backend IPv4 address for internal service A records. | `string` | `"mgt"` | no |
+| <a name="input_traefik_host"></a> [traefik\_host](#input\_traefik\_host) | NetBox host key used to derive the Traefik backend IPv4 address for internal service A records. | `string` | `"rocky"` | no |
 | <a name="input_traefik_ipv4"></a> [traefik\_ipv4](#input\_traefik\_ipv4) | Optional explicit Traefik IPv4 fallback. Ignored when empty and NetBox remote state is enabled. | `string` | `""` | no |
 | <a name="input_ttl"></a> [ttl](#input\_ttl) | n/a | `number` | `300` | no |
 | <a name="input_zone_name"></a> [zone\_name](#input\_zone\_name) | Optional explicit DNS zone fallback. Ignored when empty and NetBox remote state provides internal\_zone. | `string` | `""` | no |

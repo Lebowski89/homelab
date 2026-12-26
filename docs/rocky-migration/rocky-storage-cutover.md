@@ -717,7 +717,13 @@ rollback checkpoint.
 
 ### Full combined rollback
 
-1. Keep all production torrents stopped and integrations quiesced.
+1. Before starting the rollback handoff, establish an operator-approved
+   startup hold for VM9100: set and verify Proxmox `onboot=0` and retain the
+   corresponding `vm_on_boot=false` override in the authoritative private
+   OpenTofu inputs. The accepted production declaration enables automatic
+   startup; stopping the guest alone does not hold it across a pve1 restart.
+   Do not run a general infrastructure apply to establish this hold.
+   Keep all production torrents stopped and integrations quiesced.
    Stop all Rocky writers and verify they are absent. If Rocky accepted
    writes, record and reconcile database, application and filesystem
    changes for the original runtimes. Carry forward torrent state only
@@ -730,6 +736,10 @@ rollback checkpoint.
    writers and schedules still disabled. Verify the original pool
    GUIDs, vdevs, mountpoints, permissions and application state before
    allowing either host to write.
+   If the handoff is interrupted or pve1 restarts, stop and freshly verify
+   VM9100's startup hold, actual guest power states, controller assignments,
+   pool holders and production address/VIP ownership before resuming.
+   Do not start VM100 until Rocky is stopped and has released the controllers.
 3. Restore the original Swarm manager on VM104 and verify quorum and
    membership if the cluster was retained. If it was retired early,
    reconstruct it on VM104 through the managed `docker_swarm_init`
