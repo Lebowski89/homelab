@@ -164,6 +164,9 @@
 - name: Exercise disappearing Swarm task recovery using the production reconciler
   ansible.builtin.import_playbook: swarm_recovery.yml
 
+- name: Exercise interruption and retry of a protected Swarm catalogue batch
+  ansible.builtin.import_playbook: swarm_batch.yml
+
 - name: Verify worker counter ranges against actual generated rules and traffic
   ansible.builtin.import_playbook: worker_counters.yml
 

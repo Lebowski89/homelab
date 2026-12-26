@@ -13,6 +13,9 @@
   hosts: molecule_guests
   become: true
   gather_facts: false
+  vars:
+    molecule_vm_playbook: '{{ playbook_dir }}/../../ansible/playbook.yml'
+    molecule_vm_fixture_file: '{{ playbook_dir }}/../shared/fixtures/application.yml'
   tasks:
     - name: VM tests | Initialize a single-node Swarm only for the explicit Swarm case
       when: molecule_vm_runtime == 'swarm'
@@ -31,6 +34,10 @@
 
     - name: VM tests | Snapshot security and runtime versions before application deployment
       ansible.builtin.include_tasks: ../shared/diagnostics.tasks.yml
+
+    - name: VM tests | Prepare the independent DNS and protected provider for rootless startup
+      when: molecule_vm_runtime == 'rootless'
+      ansible.builtin.include_tasks: provider.tasks.yml
 
     - name: VM tests | Create an unrelated observer that scoped removal must preserve
       community.docker.docker_container:
