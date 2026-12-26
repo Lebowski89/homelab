@@ -109,9 +109,8 @@ Do not start this test while any prerequisite is failing or deferred.
    - Confirm all application bind guards are present and no running unit
      references an unapproved mount.
    - Confirm accepted rootless accounts linger and their intended units are in
-     their user manager's `default.target`. Verify that Sportarr and Unpackerr
-     are inactive and have no default-target dependency, including stale
-     administrator-created links. Record the transitional PostgreSQL proxy
+     their user manager's `default.target`. Include Sportarr and Unpackerr
+     in the expected boot set. Record the transitional PostgreSQL proxy
      separately under its actual runtime owner until its handover is accepted.
    - Record the current next-run times for Rocky
      publish/mirror/maintain/restore, Fedora publish, Blacktop mirror wake,
@@ -173,8 +172,8 @@ Every check must pass before automatic startup is considered:
    - Rootful and rootless Podman services return to their accepted active set
      (3 rootful and 34 rootless in the acceptance record, with the transitional
      PostgreSQL proxy reconciled against that record separately). Verify manager
-     linger, UID identities and current health. Sportarr and Unpackerr remain
-     inactive. A manual login, starting a user manager or target, or restarting
+     linger, UID identities and current health, including Sportarr and Unpackerr.
+     A manual login, starting a user manager or target, or restarting
      a failed service to reach this state invalidates the attempt.
    - Native DNS/Technitium, Keepalived VIPs, Node Exporter and Alloy are active;
      Traefik private ingress and Authelia authentication answer normally.
