@@ -409,6 +409,11 @@ firewalld permissions remain unchanged. Qualified caller handshakes and counters
 must still succeed before application lifecycle completion. Native listener ACLs,
 host-network principals remain unsupported as callers.
 
+On Rocky, `ansible/znc-lan-firewall.yml` reconciles the base firewalld
+allowance for the ZNC IRC listener. It uses the same trusted LAN source as
+the ZNC catalogue. The service lifecycle manages the Traefik and Autobrr
+caller identities and protects the listener on other network paths.
+
 ### Rootful Podman host listeners
 
 Use `host_listeners` for a rootful `network_mode: host` Quadlet on a
