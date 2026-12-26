@@ -4,28 +4,34 @@ This checklist starts from the 26 December 2026 production acceptance. VM100
 was stopped and VM104 was running. Rocky was the sole NetBox service controller.
 The operator retained all eight legacy applications for managed Podman migration.
 Preserve source data and keep every live dependency in service until its Rocky
-replacement is accepted.
+replacement is accepted. VM9100's approved on-boot change was applied and
+verified against the existing state. VM100 and VM104 retained their original
+configuration and power state during that apply.
 
 ## Application moves
 
 The mgt Podman application definitions already follow the controller. That
-selects Rocky even when its runtime store and appdata are empty. The Unraid
-Swarm declarations still place tasks on the storage role and dispatch from the
-controller. Rocky has no active deployment of the eight applications below.
+selects Rocky even when its runtime store and appdata are empty. The remaining
+legacy Unraid Swarm worker declarations preserve placement against the storage
+role for recovery and managed removal. The source dependencies and Rocky
+deployments are recorded below.
 
 | Instance | Source and observed state | Rocky cutover and acceptance |
 | --- | --- | --- |
-| Adminer | mgt has the dedicated rootless identity and its store has the 5.5.1 image. The backend port was not listening during the read. | Confirm the source Quadlet's exact image before deployment. The existing Podman declaration passed a Rocky check preview. Prove private Traefik authentication and the approved database connection paths. The canonical service has no persistent bind mount. |
-| Homepage | mgt has the dedicated identity and its bind was captured in the final source receipt. The backend port was not listening. | Preserve image assets, local Dashboard configuration and secret-backed widgets. Review Docker socket, legacy host, and integration references. Verify the rendered dashboard and each retained widget. |
-| Wallos | mgt has the dedicated identity and captured source bind. The old Swarm stack has zero desired replicas. | Copy the SQLite database and logos consistently. Preserve authentication, notification settings and history. Check that exactly one instance writes the database or sends notifications. |
+| Adminer | The Rocky rootless unit runs the verified 5.5.1 source digest. Traefik serves the same database sign-in form as mgt and direct access to the backend was rejected. | Confirm the database servers operators use before retiring mgt. Point-in-time tests from both Adminer identities failed to reach their local PostgreSQL proxy. The existing proxy caller policy stays in place. |
+| Homepage | mgt has the dedicated stopped identity, a verified source digest and a captured bind. Five source-only dashboard links failed resolution on Rocky. | Preserve the dashboard differences, bookmarks, image assets and secret-backed widgets before force-rendering the managed templates. Validate the intended addresses for the old links. |
+| Wallos | Rocky runs the verified source digest with the restored source SQLite database and logos. The private route responded. The old mgt writer remains stopped and its Swarm stack has zero desired replicas. | Confirm the next Rocky publication and its protected mirror contain Wallos. The source backup and configuration remain available for rollback. |
 | Autobrr | mgt has the dedicated identity. The old Swarm stack has zero desired replicas. | Preserve the settings bind, session secret, PostgreSQL database and credentials. Verify the provider route and application API, then prove that a single instance can reach its integrations. |
 | The Lounge | mgt has the dedicated identity. The backend port was not listening. | Preserve the full `/config` bind, users and connection settings. Verify existing users, retained message history and IRC connectivity. |
 | ZNC | mgt has the dedicated identity. The old Swarm stack has zero desired replicas. | Preserve the `/config` bind, users, buffers and certificates. Verify the private web route and the IRC listener with an existing client. |
 | UniFi | mgt’s managed Podman unit was inactive. Its source binds were captured. Validate any controller outside that unit before moving devices. | Preserve UniFi OS configuration, database, identity and certificates. Verify required listener ownership, inform/device adoption, device visibility and management from the approved network. Avoid running competing controllers for the same devices. |
-| Syncthing | VM100 was stopped, its Swarm worker was down and drained, and its stack had zero desired replicas. The final Unraid bind receipt includes Syncthing. The existing Rocky configuration has no configured folders. | Recover the production configuration from the verified Unraid recovery point before deploying a managed rootless Quadlet. Preserve device identity, keys, config, index, folder identifiers and peer topology. Map only the verified share paths, preserve the in-container paths, and use exact ZFS and ACL guards. Confirm peer and folder state before allowing writes or propagation. |
+| Syncthing | Rocky runs the recovered source identity and pinned image. The UI redirects to Authelia and direct backend access was blocked. The old Unraid stack has zero desired replicas. | The operator approved sharing to stay inactive. Keep the separate FireCuda appdata path and the absence of configured folders, remote peers, share mounts and peer publications. Verify the next app-state publication and protected mirror. |
 
 For each stateful move, identify the authoritative source, verify the primary
-and protected recovery points, and prove the source image digest. Quiesce the
+and protected recovery points, and prove the source image digest. The cached
+mgt manifests for Autobrr, The Lounge and ZNC match their historical repository
+pins. The captured ZNC configuration also records the matching application
+version. Quiesce the
 source writer and verify backup consistency before transferring files. Restore
 into the application's dedicated Rocky identity using scoped permissions and
 persistent SELinux policy. Run a host-limited check preview, verify the expected
@@ -55,21 +61,21 @@ Traefik integration for stateless applications, consume these values.
    positive and negative checks. Keep the current protection until then.
 2. **Confirm DNS and application ingress.** Rocky provides native Technitium
    and Keepalived. Preserve the disabled legacy primary for rollback. Check
-   live DNS API and ingress addresses against the `mgt` defaults in
-   `terraform/technitium/internal-dns`. Review the internal service A records,
-   DNS cluster membership and secondary reachability before changing provider
+   live DNS API and ingress addresses against `terraform/technitium/internal-dns`.
+   The native resolver returned Rocky for all eight application A records and
+   for HAProxy and Traefik. Review the proposed Rocky address defaults, DNS
+   cluster membership and secondary reachability before changing provider
    inputs. Move and verify every remaining mgt backend through Traefik.
-3. **Withdraw obsolete Swarm placements.** Rocky native Alloy is running.
-   The `alloy:workers` and `haproxy:workers` Swarm stacks have no running tasks.
-   The legacy storage HAProxy scrape still derives its address from the
-   storage host. Switch or retire the scrape only after proving replacement
-   metrics and alerts. Remove only the approved stacks through the managed
-   Docker lifecycle with inventory explicitly selecting the actual Swarm
-   manager. That removal takes away stack metadata and networks. Keep a
-   rollback copy first and confirm no shared consumers remain. The Syncthing
-   stack must stay recoverable until its Podman migration passes. Repeat the
-   host-limited catalogue selection on Rocky and require that no Unraid
-   worker stack is selected for deployment.
+3. **Withdraw obsolete Swarm placements.** Managed removal retired the old
+   Alloy stack while Rocky native Alloy stayed active. Prometheus had no
+   active scrape pointing at Unraid. The dormant HAProxy stack remains because
+   its installed constraints differ from the current declaration and the
+   managed removal guard stopped before mutation. Preserve that guard and
+   both PostgreSQL listeners. A metadata-only evaluation against current
+   NetBox found 40 Podman and four native selections on Rocky and zero Docker
+   selections when combining the proposed worker withdrawals, native DNS
+   placement and Syncthing Podman move. Verify the merged catalogue before
+   authorising a broad update.
 4. **Prove there are no active Swarm consumers.** mgt was the sole ready
    manager, with no active Swarm replicas observed. The old Blackbox Exporter
    stack wanted a task and its task was pending. The old secondary DNS stack
@@ -84,6 +90,14 @@ Traefik integration for stateless applications, consume these values.
    on Rocky and the managed Molecule runner targets `molecule-controller`.
    Verify runner registrations and the actual job placement in Forgejo before
    removing mgt registrations, access or old CI credentials.
+
+   On 26 December pg96 completed the logical backup of 42 databases at 14:22
+   AEDT and uploaded it at 15:01 with zero pending uploads. The latest full
+   restore validation covered 42 databases on 23 December. The original
+   commissioning bundle authenticated the exact Syncthing snapshot in the
+   distinct legacy primary and protected repositories. The Rocky backup role
+   now includes Wallos and Syncthing appdata and the reviewed native export
+   hook. Confirm both captures in the next publication and protected mirror.
 6. **Withdraw live inventory and management references.** The Ansible host
    contract requires exactly one `device_roles_storage` member. Review its
    remaining callers and move or remove that requirement in a tested change
