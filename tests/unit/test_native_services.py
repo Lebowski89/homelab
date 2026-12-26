@@ -229,6 +229,7 @@ class ActionModule(ActionBase):
         enabled=None,
         limit=None,
         containers=False,
+        worker_enabled=None,
         run_all=False,
         facts=None,
         ostree=False,
@@ -350,15 +351,17 @@ class ActionModule(ActionBase):
             }
         }
         if containers:
+            worker_catalog = tmp_path / "group_vars/all/services/alloy.yml"
+            declaration = yaml.safe_load(worker_catalog.read_text())
+            if worker_enabled is not None:
+                declaration["alloy"]["targets"]["workers"]["enabled"] = worker_enabled
             if variables.get("fixture_two_swarm_workers"):
                 inventory["all"]["hosts"] = {"worker-two": {"ansible_connection": "local"}}
-                worker_catalog = tmp_path / "group_vars/all/services/alloy.yml"
-                declaration = yaml.safe_load(worker_catalog.read_text())
                 declaration["alloy"]["targets"]["workers"]["deploy"].update(
                     hosts=["other", "worker-two"],
                     constraints=["node.platform.os == linux", "node.labels.ansible_host != {{ services_controller_host }}"],
                 )
-                worker_catalog.write_text(yaml.safe_dump(declaration))
+            worker_catalog.write_text(yaml.safe_dump(declaration))
             # Exercise real catalogue selection, materialization and dispatch
             # for Alloy's Docker/Podman/native targets. Replace the container
             # preflight and adapters at their I/O boundary; never inspect a
@@ -765,15 +768,33 @@ def test_configured_disabled_native_check_needs_no_container_inventory(native_ru
 
 
 @pytest.mark.parametrize("action", ["drift", "bootstrap"])
-def test_broad_container_actions_do_not_dispatch_native_installations(native_run, action):
+@pytest.mark.parametrize("worker_enabled", [False, True])
+def test_broad_container_actions_do_not_dispatch_native_installations(native_run, action, worker_enabled):
     result, calls = native_run(
-        ["alloy"], action=action, containers=True, run_all=True, overrides={"alloy_native_loki_url": "{{ must_not_materialize_native }}"}
+        ["alloy"],
+        action=action,
+        containers=True,
+        worker_enabled=worker_enabled,
+        run_all=True,
+        overrides={"alloy_native_loki_url": "{{ must_not_materialize_native }}"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
     adapters = [call["options"] for call in calls if call["module"] == "container_adapter"]
-    assert {call["runtime"] for call in adapters} == {"docker", "podman"}
-    assert len(adapters) == 2 and all(call["action"] == action for call in adapters)
+    assert {call["runtime"] for call in adapters} == ({"docker", "podman"} if worker_enabled else {"podman"})
+    assert len(adapters) == (2 if worker_enabled else 1) and all(call["action"] == action for call in adapters)
     assert {call["module"] for call in calls} == {"setup", "container_preflight", "container_adapter"}
+
+
+def test_retired_alloy_worker_removal_still_dispatches_to_the_swarm_manager(native_run):
+    result, calls = native_run(["alloy:workers"], action="remove", containers=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    adapters = [call for call in calls if call["module"] == "container_adapter"]
+    assert len(adapters) == 1
+    worker = adapters[0]
+    assert worker["host"] == "selected"
+    assert worker["options"]["runtime"] == "docker" and worker["options"]["action"] == "remove"
+    assert worker["options"]["deploy"]["hosts"] == ["other"]
+    assert not any(call["module"] in {"template", "systemd_service"} for call in calls)
 
 
 def test_explicit_native_drift_fails_before_materialization_and_host_work(native_run):
@@ -823,6 +844,7 @@ def test_swarm_dispatch_under_limit_keeps_full_placement_on_manager(native_run):
     result, calls = native_run(
         [],
         containers=True,
+        worker_enabled=True,
         run_all=True,
         action="drift",
         limit="selected",
