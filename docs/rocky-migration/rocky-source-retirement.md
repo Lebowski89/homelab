@@ -21,10 +21,10 @@ deployments are recorded below.
 | Adminer | The Rocky rootless unit runs the verified 5.5.1 source digest. Traefik serves the same database sign-in form as mgt and direct access to the backend was rejected. | Confirm the database servers operators use before retiring mgt. Point-in-time tests from both Adminer identities failed to reach their local PostgreSQL proxy. The existing proxy caller policy stays in place. |
 | Homepage | mgt has the dedicated stopped identity, a verified source digest and a captured bind. Five source-only dashboard links failed resolution on Rocky. | Preserve the dashboard differences, bookmarks, image assets and secret-backed widgets before force-rendering the managed templates. Validate the intended addresses for the old links. |
 | Wallos | Rocky runs the verified source digest with the restored source SQLite database and logos. The private route responded. The old mgt writer remains stopped and its Swarm stack has zero desired replicas. | Confirm the next Rocky publication and its protected mirror contain Wallos. The source backup and configuration remain available for rollback. |
-| Autobrr | mgt has the dedicated identity. The old Swarm stack has zero desired replicas. | Preserve the settings bind, session secret, PostgreSQL database and credentials. Verify the provider route and application API, then prove that a single instance can reach its integrations. |
-| The Lounge | mgt has the dedicated identity. The backend port was not listening. | Preserve the full `/config` bind, users and connection settings. Verify existing users, retained message history and IRC connectivity. |
-| ZNC | mgt has the dedicated identity. The old Swarm stack has zero desired replicas. | Preserve the `/config` bind, users, buffers and certificates. Verify the private web route and the IRC listener with an existing client. |
-| UniFi | mgt’s managed Podman unit was inactive. Its source binds were captured. Validate any controller outside that unit before moving devices. | Preserve UniFi OS configuration, database, identity and certificates. Verify required listener ownership, inform/device adoption, device visibility and management from the approved network. Avoid running competing controllers for the same devices. |
+| Autobrr | Rocky has the restored config and prepared rootless account. PostgreSQL has the original database and no client sessions were observed. The transitional proxy denied a TCP probe from the new account. | Keep Autobrr stopped until the provider handover proves caller access. Then verify its session, API and ZNC integration. |
+| The Lounge | Rocky serves the restored config on the preserved image. The private route returned HTTP 200 and direct backend access was blocked. The old mgt backend was inactive. | Maintain the dedicated private SELinux label and verify the next publish and protected mirror. Validate user-facing IRC connectivity with an existing client. |
+| ZNC | Rocky runs the preserved source image and config. The private web route returned HTTP 200. An IRC TCP handshake from the trusted LAN passed and an unrelated local identity was denied. The old Swarm stack has zero desired replicas. | Keep the scoped firewalld allowance and service policy. Verify an authenticated IRC client and Autobrr once its database dependency is ready. Confirm the next app-state publish and mirror. |
+| UniFi | mgt’s Podman controller is inactive. All seven source binds are in a verified private recovery archive. The operator approved the trusted LAN for device and management access. | Establish private protection for the bridge-published UDP ports before starting the controller. Verify device discovery, adoption and management from the LAN with the original controller identity. |
 | Syncthing | Rocky runs the recovered source identity and pinned image. The UI redirects to Authelia and direct backend access was blocked. The old Unraid stack has zero desired replicas. | The operator approved sharing to stay inactive. Keep the separate FireCuda appdata path and the absence of configured folders, remote peers, share mounts and peer publications. Verify the next app-state publication and protected mirror. |
 
 For each stateful move, identify the authoritative source, verify the primary
@@ -77,9 +77,9 @@ Traefik integration for stateless applications, consume these values.
    placement and Syncthing Podman move. Verify the merged catalogue before
    authorising a broad update.
 4. **Prove there are no active Swarm consumers.** mgt was the sole ready
-   manager, with no active Swarm replicas observed. The old Blackbox Exporter
-   stack wanted a task and its task was pending. The old secondary DNS stack
-   also reported an unsatisfied replica. Account for both replacements, check
+   manager. The 27 December read-only check found 26 services and zero running
+   replicas. Only the old Blackbox Exporter and secondary DNS stacks still
+   wanted a replica. Account for both replacements, check
    actual client routing and inspect every stack, overlay, shared config and
    ingress dependency before decommissioning the manager. VM100's stopped
    state is evidence about workers at the time of the check.
@@ -88,16 +88,19 @@ Traefik integration for stateless applications, consume these values.
    primary and protected backups and include every migrated application in
    the appropriate recovery stream before retiring its source. Forgejo runs
    on Rocky and the managed Molecule runner targets `molecule-controller`.
-   Verify runner registrations and the actual job placement in Forgejo before
-   removing mgt registrations, access or old CI credentials.
+   Neither native runner unit was installed on mgt. Verify current registration
+   and actual job placement in Forgejo before removing legacy access or CI
+   credentials. The Molecule controller SSH host key still needs verification.
 
    On 26 December pg96 completed the logical backup of 42 databases at 14:22
    AEDT and uploaded it at 15:01 with zero pending uploads. The latest full
    restore validation covered 42 databases on 23 December. The original
    commissioning bundle authenticated the exact Syncthing snapshot in the
    distinct legacy primary and protected repositories. The Rocky backup role
-   now includes Wallos and Syncthing appdata and the reviewed native export
-   hook. Confirm both captures in the next publication and protected mirror.
+   now includes Wallos, Syncthing, The Lounge and ZNC appdata and the reviewed
+   native export hook. Confirm all four captures in the next publication and
+   protected mirror. The 26 December Rocky and Fedora publication metrics
+   matched their corresponding protected mirror recovery points.
 6. **Withdraw live inventory and management references.** The Ansible host
    contract requires exactly one `device_roles_storage` member. Review its
    remaining callers and move or remove that requirement in a tested change
