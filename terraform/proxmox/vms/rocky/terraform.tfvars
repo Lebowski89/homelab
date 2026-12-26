@@ -11,7 +11,7 @@ vm_memory_mb    = 28672
 vm_disk_size_gb = 64
 
 vm_started    = true
-vm_on_boot    = false
+vm_on_boot    = true
 vm_protection = false
 
 vm_network_bridge   = "vmbr1"
