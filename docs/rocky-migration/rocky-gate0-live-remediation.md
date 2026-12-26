@@ -74,7 +74,15 @@ updates during remediation.
    production reboot on 26 December 2026. Their intended managed policy is
    automatic startup. In a scoped preview, check the rootless Quadlets declare
    `WantedBy=default.target`, the dedicated accounts linger, and the storage
-   guards precede both applications.
+   guards precede both applications. Verify the installed Quadlets as well as
+   the effective target dependencies; a preview does not install the policy.
+   If either installed file is stale, reconcile it only through separately
+   approved, scoped maintenance before reboot acceptance.
+
+   Both applications also participate in matching shared-tag and run-all
+   deploy, update, recreate and bootstrap operations without an explicit
+   service name. Review the selected services before approving bulk
+   maintenance; the automatic-start policy is not authorisation to run it.
 
    Correlate transient Podman health errors with the owning container and
    boot, including any legacy rehearsal store. Leave health checks enabled.

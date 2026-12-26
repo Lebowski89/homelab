@@ -20,7 +20,7 @@ before this test. Confirm:
 - the isolated application-state stream and the Fedora-media protected mirror
   have verified recovery points and successful restore validation;
 - the storage-boot configuration, installed unit and isolated rehearsal passed;
-- the sole mount path, guarded Quadlet ordering, linger and manual-start
+- the sole mount path, guarded Quadlet ordering, linger and automatic-start
   policy pass the [read-only boot checks](#read-only-boot-checks);
 - a limited catalogue preview resolves application timezone without
   controller facts and selects only the intended dispatch hosts; controller
@@ -266,8 +266,11 @@ systemctl show "user@$uid.service" -p After
 ```
 
 Expect `Linger=yes`, an active manager ordered after storage, and successful
-active application units wanted by `default.target`. The two held units must be
-loadable but inactive and absent from `Wants` and `Requires`. Compare the actual
+active application units wanted by `default.target`, including Sportarr and
+Unpackerr. Inspect each installed Quadlet at its reported source path and
+confirm its `[Install]` section declares `WantedBy=default.target`; an
+administrator-created dependency alone does not prove the managed boot policy
+has been reconciled. Preserve and verify the pre-start storage guards. Compare the actual
 UIDs, including accounts without a catalogue-pinned UID, against the sequencer's
 `Before=`. Examine the system and user journals from the current boot for any
 failed transient health unit and its owning container. Record legacy rehearsal
