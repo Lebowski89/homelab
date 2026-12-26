@@ -1130,8 +1130,8 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
     selected = mgt_entries(services) + worker_backend_entries(services)
     for item in selected:
         cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), context())
-        # These five retain their already published listener contracts.
-        if not cfg.get("ports") or item["name"] in {"adminer", "forgejo", "homepage", "thelounge", "unifi"}:
+        # These four retain their already published listener contracts.
+        if not cfg.get("ports") or item["name"] in {"forgejo", "homepage", "thelounge", "unifi"}:
             continue
         ports = list(cfg["ports"].values()) if isinstance(cfg["ports"], dict) else cfg["ports"]
         if any("exposure" in port for port in ports):
@@ -1163,6 +1163,35 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
     assert "PublishPort=192.0.2.10:18084:8082/tcp" in render_container(normalized)
     with pytest.raises(AnsibleFilterError, match="services_mgt_backend_acl_ready"):
         COMMON.service_common_requirements_validate(traefik, "traefik", "deploy", {"services_rootless_data_ready": {"traefik": True}})
+
+
+def test_new_adminer_publication_on_rocky_is_managed_for_traefik_only():
+    variables = context()
+    planned = DECLARATIONS.plan(
+        "adminer",
+        effective_firewall_catalog(variables, "rocky"),
+        "rocky",
+        ["unraid", "plex"],
+        variables["hostvars"],
+        include_providers=False,
+        groups=variables["groups"],
+    )
+    assert planned["managed"]
+    (endpoint,) = planned["endpoints"]
+    assert endpoint["callers"] == ["traefik"]
+
+
+def test_podman_route_path_follows_traefik_inventory_root():
+    services = yaml.safe_load((ROOT / "ansible/group_vars/all/podman.yml").read_text())
+    variables = {
+        "podman_services_traefik_delegate": "rocky",
+        "inventory_hostname": "plex",
+        "hostvars": {
+            "rocky": {"container_host_appdata_root": "/mnt/firecuda/appdata"},
+            "plex": {"container_host_appdata_root": "/opt"},
+        },
+    }
+    assert resolve(services["podman_services_traefik_dynamic_dir"], variables) == "/mnt/firecuda/appdata/traefik/dynamic"
 
 
 @pytest.mark.integration

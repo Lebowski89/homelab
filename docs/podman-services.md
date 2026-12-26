@@ -499,12 +499,13 @@ former Docker stack, external overlay, Swarm profile, and placement constraint
 are not carried into Podman. Its Quadlets live under
 `/var/lib/podman-adminer/.config/containers/systemd`, and its image, container,
 and managed `adminer.network` bridge live only in that account's Podman storage.
-It publishes container port 8080 as host port 18080 on the controller
-`local_ip`. The common Traefik route uses that host endpoint, so it does not
-depend on cross-runtime network attachment.
+It publishes container port 8080 as a private host port 18080 on the controller
+`local_ip`. The managed firewall allows Traefik to reach that endpoint. The
+Podman adapter renders the route under the delegated Traefik host's inventory
+appdata root, including when the application runs on another host.
 
-The declaration has no persistent volume or native secret. Its Infisical entry
-remains lookup-only for the private route zone. `systemd` retains the intended
+The declaration has no persistent volume or native secret. The private route
+zone comes from the service inventory contract. `systemd` retains the intended
 on-failure restart policy with a ten-second delay. Repository tests prove the
 effective catalog selection, common check-mode lookup shape, host-backed
 Traefik address, generated user Quadlet, account isolation, and transition

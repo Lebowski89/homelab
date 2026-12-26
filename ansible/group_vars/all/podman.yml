@@ -1,0 +1,6 @@
+---
+
+# Runtime-only settings must stay out of services.yml: recovery bootstrap
+# loads that shared placement contract before Podman role defaults exist.
+# Route writes and removals follow the delegated Traefik host's inventory root.
+podman_services_traefik_dynamic_dir: "{{ hostvars[podman_services_traefik_delegate].container_host_appdata_root }}/traefik/dynamic"
