@@ -43,7 +43,7 @@ host_private_values = {
       tailscale_ip                  = "100.xx.xx.xx"
       container_host_puid           = "1000"
       container_host_pgid           = "1000"
-      container_host_appdata_root   = "/opt"
+      container_host_appdata_root   = "/mnt/firecuda/appdata"
       # Production cutover value once the exact Matrix dataset is mounted.
       container_host_data_root      = "/mnt/matrix/data"
       dns_priority                  = "010"
