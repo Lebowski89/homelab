@@ -168,18 +168,19 @@ def test_real_repository_resolved_hosts_match_repository_host_definitions():
     assert all(entry["dispatch_host"] in repository_hosts for entry in effective)
 
 
-def test_legacy_alloy_worker_can_be_removed_without_entering_rocky_deploy_selection():
+@pytest.mark.parametrize(("service", "rocky_targets"), [("alloy", {"mgt", "native"}), ("haproxy", {"mgt"})])
+def test_legacy_workers_can_be_removed_without_entering_rocky_deploy_selection(service, rocky_targets):
     catalog_filters = load_module(
         REPO_ROOT / "ansible/filter_plugins/service_catalog.py",
-        "service_catalog_legacy_alloy_worker",
+        "service_catalog_legacy_worker",
     )
-    services = {"alloy": load_services()["alloy"]}
+    services = {service: load_services()[service]}
     rocky = catalog_items(catalog_filters, services, "rocky", {"tags_podman": ["rocky"]})
     deploy = catalog_filters.service_catalog_select(rocky, run_all=True, action="deploy", dispatch_hosts=["rocky"])
-    assert {entry["target"] for entry in deploy["selected"]} == {"mgt", "native"}
+    assert {entry["target"] for entry in deploy["selected"]} == rocky_targets
 
     legacy = catalog_items(catalog_filters, services, "mgt")
-    remove = catalog_filters.service_catalog_select(legacy, ["alloy:workers"], allow_disabled=True, action="remove")
+    remove = catalog_filters.service_catalog_select(legacy, [f"{service}:workers"], allow_disabled=True, action="remove")
     (worker,) = remove["selected"]
     assert worker["dispatch_host"] == "mgt"
     assert worker["resolved_hosts"] == ["unraid"]
