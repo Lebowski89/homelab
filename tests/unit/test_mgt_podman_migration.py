@@ -1180,6 +1180,19 @@ def test_new_adminer_publication_on_rocky_is_managed_for_traefik_only():
     assert endpoint["callers"] == ["traefik"]
 
 
+def test_podman_route_path_follows_traefik_inventory_root():
+    services = yaml.safe_load((ROOT / "ansible/group_vars/all/services.yml").read_text())
+    variables = {
+        "podman_services_traefik_delegate": "rocky",
+        "inventory_hostname": "plex",
+        "hostvars": {
+            "rocky": {"container_host_appdata_root": "/mnt/firecuda/appdata"},
+            "plex": {"container_host_appdata_root": "/opt"},
+        },
+    }
+    assert resolve(services["podman_services_traefik_dynamic_dir"], variables) == "/mnt/firecuda/appdata/traefik/dynamic"
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("entry_point", ["catalog", "netbox", "infisical"])
 def test_real_preflight_blocks_before_secret_resolution_files_or_bootstrap_recreate(tmp_path, entry_point):
