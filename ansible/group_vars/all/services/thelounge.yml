@@ -11,7 +11,7 @@ thelounge:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: lscr.io/linuxserver/thelounge:v4.5.2-ls239@sha256:34b780d60e71942fdbf7f0aa9b066eaa0748619adb2bec06c5be4ff2560c33d3
+  image: lscr.io/linuxserver/thelounge:v4.5.2-ls230@sha256:276a04a7b203ff121c2440f3f4bdcea2f9a865ba8971b6b2f372e848c789a0f8
   user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS
@@ -49,6 +49,7 @@ thelounge:
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/thelounge"
       target: /config
       read_only: false
+      selinux: private
   ################################
   # INTEGRATIONS
   ################################
