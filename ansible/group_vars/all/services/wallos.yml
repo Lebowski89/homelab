@@ -13,7 +13,7 @@ wallos:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: "docker.io/bellamy/wallos:4.9.6@sha256:3b2cdc843b4b1920220ce26a5804208eab8c236c60d4c777c6223c181f837be1"
+  image: "docker.io/bellamy/wallos:6.2.0@sha256:2bafb54e0068af7a7841a4d88769c485ae6d155c4b7fcfcf3f1086dfb6621842"
   ################################
   # ENVIRONMENT/SECRETS
   ################################
