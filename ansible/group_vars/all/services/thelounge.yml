@@ -29,7 +29,10 @@ thelounge:
       driver: bridge
       external: false
   ports:
-    - host_ip: "{{ local_ip }}"
+    backend:
+      exposure: private
+      callers: [traefik]
+      host_ip: "{{ local_ip }}"
       published: 19000
       target: 9000
       protocol: tcp

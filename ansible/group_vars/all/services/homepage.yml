@@ -90,7 +90,10 @@ homepage:
       driver: bridge
       external: false
   ports:
-    - host_ip: "{{ local_ip }}"
+    backend:
+      exposure: private
+      callers: [traefik]
+      host_ip: "{{ local_ip }}"
       published: 13000
       target: 3000
       protocol: tcp

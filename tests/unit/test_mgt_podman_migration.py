@@ -1129,8 +1129,8 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
     selected = mgt_entries(services) + worker_backend_entries(services)
     for item in selected:
         cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), context())
-        # These four retain their already published listener contracts.
-        if not cfg.get("ports") or item["name"] in {"forgejo", "homepage", "thelounge", "unifi"}:
+        # These two retain their already published listener contracts.
+        if not cfg.get("ports") or item["name"] in {"forgejo", "unifi"}:
             continue
         ports = list(cfg["ports"].values()) if isinstance(cfg["ports"], dict) else cfg["ports"]
         if any("exposure" in port for port in ports):
@@ -1164,10 +1164,11 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
         COMMON.service_common_requirements_validate(traefik, "traefik", "deploy", {"services_rootless_data_ready": {"traefik": True}})
 
 
-def test_new_adminer_publication_on_rocky_is_managed_for_traefik_only():
+@pytest.mark.parametrize("service", ["adminer", "autobrr", "homepage", "thelounge"])
+def test_new_private_web_publication_on_rocky_is_managed_for_traefik_only(service):
     variables = context()
     planned = DECLARATIONS.plan(
-        "adminer",
+        service,
         effective_firewall_catalog(variables, "rocky"),
         "rocky",
         ["unraid", "plex"],
