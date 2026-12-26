@@ -32,11 +32,18 @@ znc:
       external: false
   ports:
     backend:
+      exposure: private
+      callers: [traefik]
       host_ip: "{{ local_ip }}"
       published: 16501
       target: 6501
       protocol: tcp
     irc:
+      exposure: private
+      callers: [autobrr]
+      ingress:
+        - interface: eth0
+          cidr: "{{ services_lan_cidr }}"
       host_ip: "{{ local_ip }}"
       published: 16502
       target: 6502
