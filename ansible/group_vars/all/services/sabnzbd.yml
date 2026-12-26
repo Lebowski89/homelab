@@ -8,7 +8,7 @@ sabnzbd:
   runtime: podman
   tags: [usenet, sabnzbd]
   name: sabnzbd
-  image: ghcr.io/hotio/sabnzbd:release-v5.1.3@sha256:470101a02fdbf5cee23fc83d535fb1e0a98c0def43ae246d26615a10834d70d4
+  image: ghcr.io/hotio/sabnzbd:release-v5.2.0@sha256:d6fc5c9750a9b6a5801ba06cf567989926886f237f6b51bc6afe4bcfcc858a6f
   user: "0:0"
   ################################
   # ENVIRONMENT/SECRETS

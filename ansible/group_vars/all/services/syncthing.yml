@@ -12,7 +12,7 @@ syncthing:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: lscr.io/linuxserver/syncthing:v2.1.7-ls234@sha256:6dadb221ef64ce50fa5121120da316486c6feeb9f93d279ef8df198520203ddb
+  image: lscr.io/linuxserver/syncthing:v2.2.0-ls242@sha256:1c9a0bc82dcbdde972fa092718673f507c4bb9a23a584d14329333674b9f58a9
   ################################
   # ENVIRONMENT/SECRETS
   ################################

@@ -11,7 +11,7 @@ homepage:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/gethomepage/homepage:v2.4.0@sha256:643bd0be730d40f69d58028a55d1a896739333e8815786df42bc97f109ecbe61
+  image: ghcr.io/gethomepage/homepage:v2.11.0@sha256:4a82cc6e2cd63d709039a9ea8827274751a1bb04575ef354b8f7295c1d5403b3
   ################################
   # ENVIRONMENT/SECRETS
   ################################
