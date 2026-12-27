@@ -235,6 +235,23 @@ def plan(
         if host in hostvars and hostvars[host].get("service_firewall_local_identity", False) is True
     }
     require(selected in records, "selected service is disabled")
+
+    def postgres_publication(record, label, port):
+        require(
+            label == "postgres" and port.get("exposure") == "private" and record["hosts"] == [controller] and not port.get("ingress"),
+            "postgres_clients requires a private controller postgres publication without remote ingress",
+        )
+        return [
+            endpoint
+            for endpoint in provider_endpoints or []
+            if f"{record['service']}/postgres" in endpoint["ids"]
+            and endpoint["service"] == record["service"]
+            and endpoint["host"] == controller
+            and endpoint["port"] == port.get("published")
+            and endpoint["destination"] == port.get("target")
+            and endpoint.get("purpose") == "declared PostgreSQL applications and recovery"
+        ]
+
     aliases = {}
     for name, record in records.items():
         aliases.setdefault(record["service"], []).append(name)
@@ -301,13 +318,21 @@ def plan(
     if managed and legacy_endpoints is None:
         require(isinstance(cfg.get("image"), str) and bool(cfg["image"].strip()), "selected service requires an explicit image")
         seen = {}
-        for value in ports.values():
-            publication(value)
+        for label, value in ports.items():
+            if value.get("callers") == "postgres_clients":
+                matches = postgres_publication(selected_record, label, value)
+                require(len(matches) == 1, "postgres_clients requires the exact planned PostgreSQL provider")
+                publication(value | {"callers": matches[0]["callers"]})
+            else:
+                publication(value)
             key = (value.get("protocol", "tcp"), value["published"])
             require(key not in seen, "duplicate publication aliases must be consolidated before automatic management")
             seen[key] = True
     for label, port in ports.items():
         if not managed or legacy_endpoints is not None:
+            continue
+        if port.get("callers") == "postgres_clients":
+            endpoints.extend(deepcopy(postgres_publication(selected_record, label, port)))
             continue
         exposure, callers, ingress = publication(port)
         if exposure == "public":
@@ -392,14 +417,19 @@ def plan(
             values = entry.get("ports", {})
             values = list(values.values()) if isinstance(values, dict) else values
             explicit = any("exposure" in value or "callers" in value for value in values)
-            if explicit and not any(selected == resolve_known_caller(caller) for value in values for caller in value.get("callers", [])):
-                continue
             if explicit:
                 available = []
                 provider_ports = entry.get("ports", {})
                 provider_ports = dict(enumerate(provider_ports)) if isinstance(provider_ports, list) else provider_ports
                 for label, value in provider_ports.items():
                     if not isinstance(value, Mapping) or ("exposure" not in value and "callers" not in value):
+                        continue
+                    if value.get("callers") == "postgres_clients":
+                        available.extend(postgres_publication(record, label, value))
+                        continue
+                    if not isinstance(value.get("callers"), list) or not any(
+                        selected == resolve_known_caller(caller) for caller in value["callers"]
+                    ):
                         continue
                     exposure, declared_callers, ingress = publication(value)
                     if exposure != "private":
@@ -427,7 +457,9 @@ def plan(
             wanted = []
             for endpoint in available:
                 if selected_record["service"] in endpoint["callers"]:
-                    if not explicit and any(value.endswith("/postgres") for value in endpoint["ids"]):
+                    if (not explicit or endpoint.get("purpose") == "declared PostgreSQL applications and recovery") and any(
+                        value.endswith("/postgres") for value in endpoint["ids"]
+                    ):
                         pg = cfg.get("postgres", {})
                         if selected_record["hosts"] != [controller] or not pg.get("enable", False):
                             continue  # Retain verified worker-local/elsewhere contracts.
