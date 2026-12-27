@@ -79,6 +79,7 @@ autobrr:
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/autobrr"
       target: /config
       read_only: false
+      selinux: private
   ################################
   # INTEGRATIONS
   ################################

@@ -70,16 +70,19 @@ updates during remediation.
    Reconcile linger via the normal Podman role for the accepted accounts and
    check actual UIDs against boot ordering. The transitional PostgreSQL proxy
    follows its provider runbook until handover; an application role run does
-   not manage its account. For an already installed Sportarr or Unpackerr
-   Quadlet, an approved, explicitly named reconciliation is needed to regenerate
-   it without `WantedBy=default.target`. A named deploy can start the service
-   for the normal protected runtime verification, and a named update with
-   material changes restarts it; an unchanged named update of a stopped
-   service fails its active-state check rather than starting it. Approve that
-   start as part of the scoped maintenance, then stop the application and
-   verify the target linkage is absent. Keep data, routes and firewall
-   ownership intact.
-   Subsequent bulk start-capable operations exclude these services.
+   not manage its account. Sportarr and Unpackerr started after the accepted
+   production reboot on 26 December 2026. Their intended managed policy is
+   automatic startup. In a scoped preview, check the rootless Quadlets declare
+   `WantedBy=default.target`, the dedicated accounts linger, and the storage
+   guards precede both applications. Verify the installed Quadlets as well as
+   the effective target dependencies; a preview does not install the policy.
+   If either installed file is stale, reconcile it only through separately
+   approved, scoped maintenance before reboot acceptance.
+
+   Both applications also participate in matching shared-tag and run-all
+   deploy, update, recreate and bootstrap operations without an explicit
+   service name. Review the selected services before approving bulk
+   maintenance; the automatic-start policy is not authorisation to run it.
 
    Correlate transient Podman health errors with the owning container and
    boot, including any legacy rehearsal store. Leave health checks enabled.
