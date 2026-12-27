@@ -1492,6 +1492,25 @@ def test_changed_retry_retires_ports_from_a_failed_prior_stage(tmp_path, monkeyp
     assert final["ports"] == [18011]
 
 
+def test_qualified_probe_requires_the_exact_verified_native_binding(monkeypatch):
+    binding = REAL.context()["hostvars"]["rocky"]["service_firewall_local_callers"]["controller"]
+    desired = request("haproxy:mgt", 5432)
+    desired["callers"] = {"controller": {"binding": binding}}
+    desired["endpoints"][0]["callers"] = ["controller"]
+
+    def no_runtime_query(argv):
+        raise AssertionError("a native caller must never be passed to a container inspection")
+
+    monkeypatch.setattr(REMOTE, "command", no_runtime_query)
+    policy = {"callers": {"controller": [binding]}}
+    (audit,) = REMOTE.qualified_probes(desired, policy)["handshakes"]
+    assert audit["caller"] == "controller" and "not_probed" in audit and "connected" not in audit
+
+    for rejected in ({}, {"callers": {"controller": [binding | {"uid": binding["uid"] + 1}]}}):
+        with pytest.raises(ValueError, match="missing its verified installed binding"):
+            REMOTE.qualified_probes(desired, rejected)
+
+
 def test_new_rootless_client_without_a_manager_does_not_block_its_provider(monkeypatch):
     desired = request()
     policy = {"callers": {"proxy": [desired["callers"]["proxy"]["binding"]]}, "managed_services": {}}

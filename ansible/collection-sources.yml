@@ -1,0 +1,54 @@
+---
+# Official upstream sources for the direct and transitive collection pins in
+# ansible/requirements.yml. The explicit collection refresh workflow reads this
+# file from main and resolves the exact release tag and commit from each
+# repository; routine CI never reads upstream repositories or Galaxy.
+version: 1
+collections:
+  ansible.posix:
+    repository: https://github.com/ansible-collections/ansible.posix
+    tag: "{version}"
+    release_preparation: none
+
+  community.docker:
+    repository: https://github.com/ansible-collections/community.docker
+    tag: "{version}"
+    release_preparation: none
+
+  community.general:
+    repository: https://github.com/ansible-collections/community.general
+    tag: "{version}"
+    release_preparation: none
+
+  community.library_inventory_filtering_v1:
+    repository: https://github.com/ansible-collections/community.library_inventory_filtering
+    tag: "{version}"
+    release_preparation: none
+
+  community.postgresql:
+    repository: https://github.com/ansible-collections/community.postgresql
+    tag: "{version}"
+    release_preparation: none
+
+  community.proxmox:
+    repository: https://github.com/ansible-collections/community.proxmox
+    tag: "{version}"
+    release_preparation: none
+
+  containers.podman:
+    repository: https://github.com/containers/ansible-podman-collections
+    tag: "{version}"
+    release_preparation: none
+
+  infisical.vault:
+    repository: https://github.com/Infisical/ansible-collection
+    tag: "{version}"
+    # The upstream tag workflow (artis3n/ansible_galaxy_collection@v2 with
+    # galaxy_version: github.ref_name) injects the release tag into galaxy.yml
+    # before building. The tagged galaxy.yml itself still contains 1.0.0.
+    release_preparation: galaxy-yml-version-from-tag
+
+  netbox.netbox:
+    repository: https://github.com/netbox-community/ansible_modules
+    tag: "v{version}"
+    release_preparation: none
