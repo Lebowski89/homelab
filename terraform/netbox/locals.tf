@@ -476,7 +476,6 @@ locals {
       device_type_key = "generic_vm"
       tags = [
         "skynet",
-        "service_controller",
         "docker",
         "docker_install",
         "podman",
@@ -504,6 +503,7 @@ locals {
       device_type_key = "generic_vm"
       tags = [
         "skynet",
+        "service_controller",
         "docker",
         "docker_install",
         "podman",
