@@ -9,23 +9,29 @@ on:
       - ".config/molecule/**"
       - "ansible/**"
       - "molecule/**"
+      - "scripts/ansible_collections.py"
       - "scripts/ci/**"
       - "scripts/testing/**"
       - "tests/**"
       - "pyproject.toml"
+      - ".github/actions/install-ansible-collections/**"
       - ".github/workflows/lint.yml"
       - ".github/workflows/vm-tests.yml"
+      - ".github/workflows/ansible-collections-refresh.yml"
   pull_request:
     paths:
       - ".config/molecule/**"
       - "ansible/**"
       - "molecule/**"
+      - "scripts/ansible_collections.py"
       - "scripts/ci/**"
       - "scripts/testing/**"
       - "tests/**"
       - "pyproject.toml"
+      - ".github/actions/install-ansible-collections/**"
       - ".github/workflows/lint.yml"
       - ".github/workflows/vm-tests.yml"
+      - ".github/workflows/ansible-collections-refresh.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -86,28 +92,11 @@ jobs:
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
         run: mkdir -p .ansible
 
-      - name: Install Ansible collections
+      - name: Install verified Ansible collections offline
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
-        run: |
-          if [ -f ansible/requirements.yml ]; then
-            for attempt in 1 2 3; do
-              echo "Installing Ansible collections (attempt ${attempt}/3)..."
-
-              if ansible-galaxy collection install \
-                -r ansible/requirements.yml \
-                -p ansible/collections \
-                --force; then
-                exit 0
-              fi
-
-              if [ "$attempt" -eq 3 ]; then
-                echo "Ansible Galaxy install failed after 3 attempts."
-                exit 1
-              fi
-
-              sleep $((attempt * 10))
-            done
-          fi
+        uses: ./.github/actions/install-ansible-collections
+        with:
+          save-cache: ${{ github.event_name != 'pull_request' }}
 
       - name: yamllint (tracked YAML files only)
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
@@ -137,6 +126,7 @@ jobs:
             ansible/action_plugins \
             ansible/filter_plugins \
             ansible/library \
+            scripts/ansible_collections.py \
             ansible/roles/docker_services/filter_plugins \
             ansible/roles/podman_services/filter_plugins \
             ansible/roles/service_common/filter_plugins \
@@ -158,6 +148,7 @@ jobs:
             ansible/action_plugins \
             ansible/filter_plugins \
             ansible/library \
+            scripts/ansible_collections.py \
             ansible/roles/docker_services/filter_plugins \
             ansible/roles/podman_services/filter_plugins \
             ansible/roles/service_common/filter_plugins \
@@ -175,14 +166,14 @@ jobs:
       - name: ansible-lint
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
         run: |
-          ansible-lint --format=pep8 ansible
+          ansible-lint --offline --format=pep8 ansible
 
       - name: Molecule CLI and syntax (no guest access)
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
         run: |
           ANSIBLE_FILTER_PLUGINS="$GITHUB_WORKSPACE/ansible/filter_plugins:$GITHUB_WORKSPACE/ansible/roles/service_common/filter_plugins" \
             ANSIBLE_ACTION_PLUGINS="$GITHUB_WORKSPACE/ansible/action_plugins" \
-            ansible-lint --format=pep8 molecule
+            ansible-lint --offline --format=pep8 molecule
           for scenario in node_exporter runtime_install application_lifecycle protected_network; do
             molecule syntax -s "$scenario"
           done
@@ -257,28 +248,11 @@ jobs:
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
         run: mkdir -p .ansible
 
-      - name: Install Ansible collections
+      - name: Install verified Ansible collections offline
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
-        run: |
-          if [ -f ansible/requirements.yml ]; then
-            for attempt in 1 2 3; do
-              echo "Installing Ansible collections (attempt ${attempt}/3)..."
-
-              if ansible-galaxy collection install \
-                -r ansible/requirements.yml \
-                -p ansible/collections \
-                --force; then
-                exit 0
-              fi
-
-              if [ "$attempt" -eq 3 ]; then
-                echo "Ansible Galaxy install failed after 3 attempts."
-                exit 1
-              fi
-
-              sleep $((attempt * 10))
-            done
-          fi
+        uses: ./.github/actions/install-ansible-collections
+        with:
+          save-cache: ${{ github.event_name != 'pull_request' }}
 
       - name: pytest
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}

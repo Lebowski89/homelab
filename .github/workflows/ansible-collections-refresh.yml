@@ -1,0 +1,135 @@
+---
+name: Refresh Ansible collection bundle
+
+# Explicit trusted dependency-refresh operation. Routine CI never resolves
+# Galaxy or upstream sources, and pull-request workflows never publish assets.
+# checkov:skip=CKV_GHA_7:Manual trusted refresh selects an existing repository branch for reviewed requirements data only; scripts and source mappings come from trusted main and publishing is main-only.
+on:
+  workflow_dispatch:
+    inputs:
+      dependency_ref:
+        description: "Repository branch containing the approved ansible/requirements.yml pins"
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ansible-collections-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'Lebowski89/homelab'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate dependency ref
+        env:
+          DEPENDENCY_REF: ${{ inputs.dependency_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$DEPENDENCY_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]
+          [[ "$DEPENDENCY_REF" != *..* ]]
+          echo "Refreshing collection dependencies from repository branch: $DEPENDENCY_REF"
+
+      - name: Check out trusted main workflow and source map
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out dependency ref for requirements data only
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.dependency_ref }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify candidate inputs are regular data files
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test -d ansible
+          test ! -L ansible
+          test -f ansible/requirements.yml
+          test ! -L ansible/requirements.yml
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.14.9"
+
+      - name: Install pinned Ansible build tooling
+        working-directory: trusted
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --constraint ansible/requirements.txt ansible-core
+
+      - name: Resolve and build verified collection bundle
+        id: bundle
+        working-directory: trusted
+        run: |
+          set -euo pipefail
+          python scripts/ansible_collections.py refresh \
+            --requirements "$GITHUB_WORKSPACE/candidate/ansible/requirements.yml" \
+            --sources "$GITHUB_WORKSPACE/trusted/ansible/collection-sources.yml" \
+            --lock "$GITHUB_WORKSPACE/bundle-output/requirements.lock.yml" \
+            --output-dir "$GITHUB_WORKSPACE/bundle-output"
+          python scripts/ansible_collections.py bundle-metadata \
+            --requirements "$GITHUB_WORKSPACE/candidate/ansible/requirements.yml" \
+            --lock "$GITHUB_WORKSPACE/bundle-output/requirements.lock.yml" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Publish immutable versioned release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_ASSET: ${{ steps.bundle.outputs.asset }}
+          RELEASE_TAG: ${{ steps.bundle.outputs.release_tag }}
+          BUNDLE_SHA256: ${{ steps.bundle.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/bundle-output/$BUNDLE_ASSET"
+          test -f "$bundle"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            verify_dir="$(mktemp -d)"
+            gh release download "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern "$BUNDLE_ASSET" \
+              --dir "$verify_dir"
+            echo "${BUNDLE_SHA256}  ${verify_dir}/${BUNDLE_ASSET}" | sha256sum --check --strict
+            echo "Existing verified release asset matches this bundle; leaving it immutable."
+          else
+            gh release create "$RELEASE_TAG" "$bundle" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$(git -C trusted rev-parse HEAD)" \
+              --title "Ansible collection bundle ${RELEASE_TAG}" \
+              --notes "Source-built, locked Ansible collection bundle. Asset SHA-256: ${BUNDLE_SHA256}. See ansible/requirements.lock.yml for exact source commits and integrity metadata." \
+              --prerelease
+          fi
+
+      - name: Commit lock update to dependency ref
+        working-directory: candidate
+        env:
+          DEPENDENCY_REF: ${{ inputs.dependency_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -f ansible/requirements.lock.yml
+          install -m 0644 "$GITHUB_WORKSPACE/bundle-output/requirements.lock.yml" ansible/requirements.lock.yml
+          if git diff --quiet -- ansible/requirements.lock.yml; then
+            echo "Dependency lock unchanged; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ansible/requirements.lock.yml
+          git commit -m "chore(deps): lock Ansible collection bundle"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push origin "HEAD:${DEPENDENCY_REF}"

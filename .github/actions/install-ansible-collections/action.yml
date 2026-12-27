@@ -1,0 +1,74 @@
+---
+name: Install verified Ansible collections offline
+description: Restore or download and verify the locked collection bundle, then install it without Galaxy access.
+
+inputs:
+  destination:
+    description: Directory that contains the installed ansible_collections tree.
+    required: false
+    default: ansible/collections
+  save-cache:
+    description: Save a newly installed verified collection tree to the trusted Actions cache.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve locked collection bundle metadata
+      id: metadata
+      shell: bash
+      run: |
+        python scripts/ansible_collections.py bundle-metadata \
+          --requirements ansible/requirements.yml \
+          --lock ansible/requirements.lock.yml \
+          --github-output "$GITHUB_OUTPUT"
+
+    - name: Restore verified collection cache
+      id: cache
+      uses: actions/cache/restore@v6.0.0
+      with:
+        path: ${{ inputs.destination }}
+        key: ansible-collections-${{ runner.os }}-${{ steps.metadata.outputs.lock_sha256 }}-${{ steps.metadata.outputs.bundle_sha256 }}
+
+    - name: Download and install locked collection bundle offline
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BUNDLE_ASSET: ${{ steps.metadata.outputs.asset }}
+        BUNDLE_RELEASE_TAG: ${{ steps.metadata.outputs.release_tag }}
+        BUNDLE_SHA256: ${{ steps.metadata.outputs.bundle_sha256 }}
+        BUNDLE_DESTINATION: ${{ inputs.destination }}
+      run: |
+        set -euo pipefail
+        bundle_dir="$RUNNER_TEMP/ansible-collections-bundle"
+        mkdir -p "$bundle_dir"
+        if ! curl --fail --silent --show-error --location --retry 3 \
+          "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BUNDLE_RELEASE_TAG}/${BUNDLE_ASSET}" \
+          --output "$bundle_dir/$BUNDLE_ASSET"; then
+          echo "::error::Verified Ansible collection bundle ${BUNDLE_ASSET} (sha256 ${BUNDLE_SHA256}) is unavailable from GitHub release ${BUNDLE_RELEASE_TAG}. Publish or recover the exact locked bundle with the explicit collection refresh workflow; routine CI must not fall back to Galaxy." >&2
+          exit 1
+        fi
+        python scripts/ansible_collections.py install \
+          --requirements ansible/requirements.yml \
+          --lock ansible/requirements.lock.yml \
+          --bundle "$bundle_dir/$BUNDLE_ASSET" \
+          --destination "$BUNDLE_DESTINATION"
+
+    - name: Verify restored collection cache
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        BUNDLE_DESTINATION: ${{ inputs.destination }}
+      run: |
+        python scripts/ansible_collections.py verify-installed \
+          --requirements ansible/requirements.yml \
+          --lock ansible/requirements.lock.yml \
+          --destination "$BUNDLE_DESTINATION"
+
+    - name: Save verified collection cache
+      if: steps.cache.outputs.cache-hit != 'true' && inputs.save-cache == 'true'
+      uses: actions/cache/save@v6.0.0
+      with:
+        path: ${{ inputs.destination }}
+        key: ansible-collections-${{ runner.os }}-${{ steps.metadata.outputs.lock_sha256 }}-${{ steps.metadata.outputs.bundle_sha256 }}

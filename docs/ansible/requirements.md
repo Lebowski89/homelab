@@ -1,19 +1,32 @@
 ## Requirements
 
-- `ansible/requirements.yml` is for **Ansible Galaxy collections/roles**.
-- Some modules also need **Python libraries on the Ansible control node** (for example `community.postgresql.*` needs `psycopg2`).
+- `ansible/requirements.yml` is the source of truth for direct, pinned **Ansible Galaxy collection** versions.
+- `ansible/collection-sources.yml` maps those collections to their official upstream source repositories for explicit refreshing.
+- `ansible/requirements.lock.yml` records the locked direct/transitive collection set, source commits, artifact and bundle SHA-256 integrity, and build metadata.
+- Some modules also need **Python libraries on the Ansible control node** (for example `community.postgresql` needs `psycopg2`).
 - Controller-side Python dependencies are listed in `ansible/requirements.txt`.
 
-Typically, you'd manually install both before running playbooks:
+Routine CI, Forgejo, workstation provisioning and day-to-day playbook runs use
+the verified offline collection bundle and do not contact Galaxy:
 
 ```bash
-ansible-galaxy collection install -r ansible/requirements.yml
-pip install -r ansible/requirements.txt
+python scripts/ansible_collections.py install \
+  --requirements ansible/requirements.yml \
+  --lock ansible/requirements.lock.yml \
+  --bundle-dir /path/to/retained-collection-bundles \
+  --destination ansible/collections \
+  --ansible-galaxy "$(command -v ansible-galaxy)"
 ```
+
+The explicit dependency refresh operation, Renovate collection update
+procedure, GitHub Actions caching, Forgejo/Blacktop local bundle retention and
+offline recovery steps are documented in
+[offline collection bundles](collection-bundles.md).
+
 The existing workstation role owns workstation dependency installation through
 `workstation_ansible` (venv plus pinned Python dependencies) and
-`workstation_collections` (collections in the configured path).
-See [workstation setup](../cheat_sheets/workstation-setup.md).
+`workstation_collections` (verified offline collection bundle installation in
+the configured path). See [workstation setup](../cheat_sheets/workstation-setup.md).
 
 Python needed on a delegated managed host remains a separate requirement. In
 particular, PostgreSQL reconciliation still executes on mgt and retains its
