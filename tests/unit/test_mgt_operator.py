@@ -375,7 +375,9 @@ def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, op
     config.write_text(
         f"[defaults]\ninventory={inventory}\nfilter_plugins={filters}\nvars_plugins_enabled=\n"
         f"collections_path={fixture / 'collections'}:{ROOT / 'ansible/collections'}\n"
-        f"local_tmp={fixture / 'tmp'}\naction_plugins={actions}\ninject_facts_as_vars=false\n[connection]\npipelining=True\n[inventory]\nenable_plugins=yaml\n"
+        f"local_tmp={fixture / 'tmp'}\naction_plugins={actions}\ninject_facts_as_vars=false\n"
+        # Exercise same-user become even when CI runs as root.
+        "[privilege_escalation]\nbecome_allow_same_user=True\n[connection]\npipelining=True\n[inventory]\nenable_plugins=yaml\n"
     )
     argv = [str(Path(sys.executable).parent / "ansible-playbook"), str(playbook)] + (["--check"] if check_mode else [])
     result = subprocess.run(argv, cwd=ROOT, text=True, capture_output=True, env={**os.environ, "ANSIBLE_CONFIG": str(config)})
