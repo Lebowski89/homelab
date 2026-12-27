@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -399,6 +400,60 @@ def normalize_collection_artifact(source: Path, destination: Path, epoch: int) -
     destination.write_bytes(compressed.getvalue())
 
 
+def validate_symlink_target(member_name: str, linkname: str) -> str:
+    if not isinstance(linkname, str) or not linkname.strip() or Path(linkname).is_absolute():
+        raise BundleError(f"Unsafe absolute or empty symlink target for {member_name!r}: {linkname!r}")
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(member_name), linkname))
+    if resolved == ".." or resolved.startswith("../") or resolved.startswith("/"):
+        raise BundleError(f"Unsafe symlink escapes its collection root: {member_name!r} -> {linkname!r}")
+    return linkname
+
+
+def trusted_collection_tree(artifact_path: Path, name: str) -> dict[str, Any]:
+    """Read trusted file metadata from a lock-verified collection artifact."""
+    files: dict[str, dict[str, Any]] = {}
+    directories: set[str] = set()
+    try:
+        with tarfile.open(artifact_path, mode="r:gz") as archive:
+            seen: set[str] = set()
+            for member in archive.getmembers():
+                relative = safe_relative_path(member.name)
+                if relative in seen:
+                    raise BundleError(f"{name}: collection artifact contains duplicate member {relative!r}")
+                seen.add(relative)
+                if member.isdir():
+                    directories.add(relative)
+                elif member.isfile():
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise BundleError(f"{name}: unable to read artifact member {relative!r}")
+                    content = stream.read()
+                    files[relative] = {
+                        "kind": "file",
+                        "sha256": sha256_bytes(content),
+                        "size": len(content),
+                        "executable": bool(member.mode & 0o111),
+                    }
+                elif member.issym():
+                    files[relative] = {"kind": "symlink", "target": validate_symlink_target(relative, member.linkname)}
+                else:
+                    raise BundleError(f"{name}: collection artifact contains unsupported member {relative!r}")
+    except BundleError:
+        raise
+    except (tarfile.TarError, OSError, KeyError, UnicodeError) as error:
+        raise BundleError(f"{name}: invalid collection artifact {artifact_path.name}: {error}") from error
+    for required in ("MANIFEST.json", "FILES.json"):
+        if required not in files or files[required]["kind"] != "file":
+            raise BundleError(f"{name}: collection artifact is missing {required}")
+    all_directories = set(directories)
+    for relative in files:
+        parent = posixpath.dirname(relative)
+        while parent:
+            all_directories.add(parent)
+            parent = posixpath.dirname(parent)
+    return {"files": files, "dirs": all_directories}
+
+
 def inspect_collection_artifact(path: Path, name: str, version: str) -> dict[str, Any]:
     try:
         with tarfile.open(path, mode="r:gz") as archive:
@@ -410,8 +465,12 @@ def inspect_collection_artifact(path: Path, name: str, version: str) -> dict[str
             if len(names) != len(set(names)):
                 raise BundleError(f"{name}: artifact contains duplicate member names")
             manifest = json.load(archive.extractfile("MANIFEST.json"))
-    except (tarfile.TarError, KeyError, json.JSONDecodeError, OSError) as error:
+    except BundleError:
+        raise
+    except (tarfile.TarError, KeyError, json.JSONDecodeError, OSError, TypeError, ValueError, UnicodeError) as error:
         raise BundleError(f"{name}: invalid collection artifact {path.name}: {error}") from error
+    if not isinstance(manifest, dict):
+        raise BundleError(f"{name}: artifact MANIFEST.json must be a JSON object")
     info = manifest.get("collection_info")
     if not isinstance(info, dict):
         raise BundleError(f"{name}: artifact MANIFEST.json has no collection_info")
@@ -717,6 +776,7 @@ def verify_bundle(
             descriptor = inspect_collection_artifact(artifact_path, name, entry["version"])
             if descriptor["dependencies"] != entry["dependencies"]:
                 raise BundleError(f"{name}: artifact dependencies do not match the dependency lock")
+            trusted_collection_tree(artifact_path, name)
         expected_license_paths = set()
         for license_entry in licenses:
             if not isinstance(license_entry, dict) or not isinstance(license_entry.get("path"), str):
@@ -760,64 +820,177 @@ def verify_bundle(
             tmp_context.cleanup()
 
 
-def verify_installed_collections(destination: Path, lock: dict[str, Any]) -> None:
+def extract_verified_bundle_trees(extracted: Path, lock: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {name: trusted_collection_tree(extracted / entry["artifact"], name) for name, entry in sorted(lock["collections"].items())}
+
+
+def verify_installed_collections(
+    destination: Path,
+    lock: dict[str, Any],
+    trusted_trees: dict[str, dict[str, Any]],
+) -> None:
     validate_lock_document(lock)
+    expected_names = set(lock["collections"])
+    if set(trusted_trees) != expected_names:
+        raise BundleError("Trusted artifact metadata does not match the dependency lock collection set")
     root = destination / "ansible_collections"
-    if not root.is_dir():
-        raise BundleError(f"Installed collection directory is missing: {root}")
+    if root.is_symlink() or not root.is_dir():
+        raise BundleError(f"Installed collection directory is missing or unsafe: {root}")
+    expected_namespaces = {name.split(".", 1)[0] for name in expected_names}
+    allowed_info_dirs = {f"{name}-{entry['version']}.info" for name, entry in lock["collections"].items()}
     found: dict[str, Path] = {}
-    for namespace_dir in sorted(root.iterdir()):
-        if not namespace_dir.is_dir() or namespace_dir.is_symlink() or namespace_dir.name.endswith(".info"):
-            continue
-        if not re.fullmatch(r"[a-z0-9_]+", namespace_dir.name):
-            raise BundleError(f"Unexpected entry in installed collection directory: {namespace_dir.name}")
-        for collection_dir in sorted(namespace_dir.iterdir()):
-            if not collection_dir.is_dir() or collection_dir.is_symlink():
-                raise BundleError(f"Unexpected collection entry: {collection_dir}")
-            found[f"{namespace_dir.name}.{collection_dir.name}"] = collection_dir
-    expected = set(lock["collections"])
-    if set(found) != expected:
-        missing = sorted(expected - set(found))
-        unexpected = sorted(set(found) - expected)
+    try:
+        for namespace_dir in sorted(root.iterdir()):
+            if namespace_dir.is_symlink():
+                raise BundleError(f"Unexpected symlink in installed collection directory: {namespace_dir.name}")
+            if not namespace_dir.is_dir():
+                raise BundleError(f"Unexpected entry in installed collection directory: {namespace_dir.name}")
+            if namespace_dir.name in allowed_info_dirs:
+                continue
+            if namespace_dir.name not in expected_namespaces:
+                raise BundleError(f"Unexpected namespace directory in installed collections: {namespace_dir.name}")
+            for collection_dir in sorted(namespace_dir.iterdir()):
+                if collection_dir.is_symlink() or not collection_dir.is_dir():
+                    raise BundleError(f"Unexpected collection entry: {collection_dir}")
+                found[f"{namespace_dir.name}.{collection_dir.name}"] = collection_dir
+    except OSError as error:
+        raise BundleError(f"Unable to inspect installed collection directory {root}: {error}") from error
+    if set(found) != expected_names:
+        missing = sorted(expected_names - set(found))
+        unexpected = sorted(set(found) - expected_names)
         raise BundleError(f"Installed collection set mismatch: missing={missing}, unexpected={unexpected}")
-    for name, entry in sorted(lock["collections"].items()):
+    for name in sorted(expected_names):
         root_dir = found[name]
-        manifest_path = root_dir / "MANIFEST.json"
-        files_path = root_dir / "FILES.json"
-        if not manifest_path.is_file() or not files_path.is_file():
-            raise BundleError(f"{name}: installed collection metadata is incomplete")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        info = manifest.get("collection_info", {})
-        if f"{info.get('namespace')}.{info.get('name')}" != name or str(info.get("version")) != entry["version"]:
-            raise BundleError(f"{name}: installed collection version/identity does not match the lock")
-        if info.get("dependencies", {}) != entry["dependencies"]:
-            raise BundleError(f"{name}: installed collection dependencies do not match the lock")
-        file_manifest = json.loads(files_path.read_text(encoding="utf-8"))
-        for file_entry in file_manifest.get("files", []):
-            relative = safe_relative_path(file_entry["name"])
-            path = root_dir / relative
-            ftype = file_entry.get("ftype")
-            if ftype == "dir":
-                if not path.is_dir():
-                    raise BundleError(f"{name}: installed directory is missing: {relative}")
-            elif ftype == "link":
-                if not path.is_symlink():
-                    raise BundleError(f"{name}: installed symlink is missing: {relative}")
-                if not path.exists():
-                    raise BundleError(f"{name}: installed symlink is broken: {relative}")
-            elif ftype == "file":
-                if not path.is_file():
-                    raise BundleError(f"{name}: installed file is missing: {relative}")
-                if sha256_file(path) != file_entry.get("chksum_sha256"):
-                    raise BundleError(f"{name}: installed file failed integrity check: {relative}")
-            else:
-                raise BundleError(f"{name}: unknown FILES.json entry type {ftype!r}")
+        tree = trusted_trees[name]
+        expected_files = tree["files"]
+        expected_dirs = tree["dirs"]
+        expected_regular = {path: metadata for path, metadata in expected_files.items() if metadata["kind"] == "file"}
+        expected_links = {path: metadata["target"] for path, metadata in expected_files.items() if metadata["kind"] == "symlink"}
+        actual_files: dict[str, dict[str, Any]] = {}
+        actual_links: dict[str, str] = {}
+        actual_dirs: set[str] = set()
+        try:
+            for dirpath, dirnames, filenames in os.walk(root_dir, topdown=True, followlinks=False):
+                current = Path(dirpath)
+                kept_dirs: list[str] = []
+                for dirname in sorted(dirnames):
+                    path = current / dirname
+                    relative = path.relative_to(root_dir).as_posix()
+                    if path.is_symlink():
+                        target = os.readlink(path)
+                        validate_symlink_target(relative, target)
+                        actual_links[relative] = target
+                    else:
+                        actual_dirs.add(relative)
+                        kept_dirs.append(dirname)
+                dirnames[:] = kept_dirs
+                for filename in sorted(filenames):
+                    path = current / filename
+                    relative = path.relative_to(root_dir).as_posix()
+                    if path.is_symlink():
+                        target = os.readlink(path)
+                        validate_symlink_target(relative, target)
+                        actual_links[relative] = target
+                    elif path.is_file():
+                        stat = path.stat()
+                        actual_files[relative] = {
+                            "sha256": sha256_file(path),
+                            "size": stat.st_size,
+                            "executable": bool(stat.st_mode & 0o111),
+                        }
+                    else:
+                        raise BundleError(f"{name}: unsupported installed entry: {relative}")
+        except BundleError:
+            raise
+        except (OSError, UnicodeError, ValueError) as error:
+            raise BundleError(f"{name}: unable to inspect installed collection: {error}") from error
+        actual_paths = set(actual_files) | set(actual_links)
+        missing_files = sorted(set(expected_files) - actual_paths)
+        if missing_files:
+            raise BundleError(f"{name}: installed collection is incomplete; missing={missing_files}")
+        unexpected_paths = sorted(actual_paths - set(expected_files))
+        unexpected_executables = sorted(path for path in unexpected_paths if path in actual_files and actual_files[path]["executable"])
+        if unexpected_executables:
+            raise BundleError(f"{name}: unexpected executable file(s) installed: {unexpected_executables}")
+        if unexpected_paths:
+            raise BundleError(f"{name}: unexpected installed file(s): {unexpected_paths}")
+        unexpected_dirs = sorted(actual_dirs - expected_dirs)
+        if unexpected_dirs:
+            raise BundleError(f"{name}: unexpected installed directory(ies): {unexpected_dirs}")
+        missing_dirs = sorted(expected_dirs - actual_dirs)
+        if missing_dirs:
+            raise BundleError(f"{name}: installed collection is incomplete; missing directory(ies)={missing_dirs}")
+        for relative, expected in expected_regular.items():
+            if relative in actual_links:
+                raise BundleError(f"{name}: installed file is replaced by a symlink: {relative}")
+            actual = actual_files[relative]
+            if actual["sha256"] != expected["sha256"] or actual["size"] != expected["size"]:
+                label = "manifest" if relative in {"MANIFEST.json", "FILES.json"} else "file"
+                raise BundleError(f"{name}: installed {label} failed integrity check: {relative}")
+            if actual["executable"] != expected["executable"]:
+                raise BundleError(f"{name}: installed file has unexpected executable permissions: {relative}")
+        for relative, expected_target in expected_links.items():
+            if relative in actual_files:
+                raise BundleError(f"{name}: installed symlink is replaced by a regular file: {relative}")
+            if actual_links[relative] != expected_target:
+                raise BundleError(f"{name}: installed symlink target mismatch: {relative}")
     for record in lock["collections"].values():
         for dependency, specifier in record["dependencies"].items():
             if dependency not in lock["collections"]:
                 raise BundleError(f"{record['name']}: missing transitive dependency {dependency}")
             if not version_satisfies(lock["collections"][dependency]["version"], specifier):
                 raise BundleError(f"{record['name']}: installed dependency {dependency} does not satisfy {specifier!r}")
+
+
+def replace_collection_tree(destination: Path, staged_collections: Path, backup: Path, verify) -> None:
+    target = destination / "ansible_collections"
+    if backup.exists() or backup.is_symlink():
+        raise BundleError(f"Previous collection rollback tree exists at {backup}; inspect or restore it before retrying installation")
+    moved_old = False
+    moved_new = False
+    try:
+        if target.exists() or target.is_symlink():
+            os.replace(target, backup)
+            moved_old = True
+        os.replace(staged_collections, target)
+        moved_new = True
+        verify()
+    except Exception as error:
+        rollback_error: OSError | None = None
+        if moved_new and (target.exists() or target.is_symlink()):
+            try:
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                else:
+                    shutil.rmtree(target)
+            except OSError as cleanup_error:
+                rollback_error = cleanup_error
+        if moved_old:
+            try:
+                os.replace(backup, target)
+            except OSError as restore_error:
+                rollback_error = rollback_error or restore_error
+        if rollback_error is None and isinstance(error, BundleError):
+            state = "previous collection tree restored" if moved_old else "no previous collection tree existed"
+            raise BundleError(f"{error}; {state}") from error
+        state = (
+            f"previous collection tree restored from {backup}"
+            if moved_old and rollback_error is None
+            else f"previous collection tree retained at {backup}"
+            if moved_old
+            else "no previous collection tree existed"
+        )
+        detail = rollback_error or error
+        raise BundleError(f"Collection tree replacement failed ({detail}); {state}") from error
+    else:
+        if moved_old:
+            try:
+                if backup.is_symlink() or backup.is_file():
+                    backup.unlink()
+                else:
+                    shutil.rmtree(backup)
+            except OSError as error:
+                raise BundleError(f"Installed collections verified but rollback backup remains at {backup}: {error}") from error
 
 
 def install_verified_bundle(
@@ -831,9 +1004,10 @@ def install_verified_bundle(
 ) -> bool:
     with tempfile.TemporaryDirectory(prefix="ansible-collections-bundle-") as verify_temp:
         _manifest, extracted = verify_bundle(bundle_path, lock, requirements_sha256, extraction_dir=Path(verify_temp))
+        trusted_trees = extract_verified_bundle_trees(extracted, lock)
         if not force_reinstall:
             try:
-                verify_installed_collections(destination, lock)
+                verify_installed_collections(destination, lock, trusted_trees)
             except BundleError:
                 pass
             else:
@@ -841,6 +1015,9 @@ def install_verified_bundle(
         if destination.exists() and (destination.is_symlink() or not destination.is_dir()):
             raise BundleError(f"Collection destination must be a real directory: {destination}")
         destination.mkdir(parents=True, exist_ok=True)
+        backup = destination.parent / f".{destination.name}.ansible-collections-rollback"
+        if backup.exists() or backup.is_symlink():
+            raise BundleError(f"Previous collection rollback tree exists at {backup}; inspect or restore it before retrying installation")
         stage_parent = Path(tempfile.mkdtemp(prefix=".ansible-collections-install-", dir=destination.parent))
         try:
             stage_root = stage_parent / "stage"
@@ -861,17 +1038,15 @@ def install_verified_bundle(
                 env=environment,
                 error_prefix="Offline ansible-galaxy collection install failed",
             )
-            verify_installed_collections(stage_root, lock)
-            target_root = destination / "ansible_collections"
-            if target_root.exists() or target_root.is_symlink():
-                if target_root.is_symlink() or target_root.is_file():
-                    target_root.unlink()
-                else:
-                    shutil.rmtree(target_root)
-            shutil.move(str(stage_root / "ansible_collections"), str(target_root))
+            verify_installed_collections(stage_root, lock, trusted_trees)
+            replace_collection_tree(
+                destination,
+                stage_root / "ansible_collections",
+                backup,
+                lambda: verify_installed_collections(destination, lock, trusted_trees),
+            )
         finally:
             shutil.rmtree(stage_parent, ignore_errors=True)
-        verify_installed_collections(destination, lock)
         return True
 
 
@@ -1012,20 +1187,23 @@ def command_verify_bundle(args: argparse.Namespace) -> int:
     return 0
 
 
+def resolve_bundle_path(args: argparse.Namespace, lock: dict[str, Any]) -> Path:
+    if args.bundle and args.bundle_dir:
+        raise BundleError("Use either --bundle or --bundle-dir, not both")
+    if args.bundle:
+        return Path(args.bundle)
+    if args.bundle_dir:
+        return Path(args.bundle_dir) / lock["bundle"]["asset"]
+    raise BundleError("A verified --bundle or --bundle-dir is required")
+
+
 def command_install(args: argparse.Namespace) -> int:
     lock_path = Path(args.lock)
     requirements_path = Path(args.requirements) if args.requirements else lock_path.with_name("requirements.yml")
     lock = load_yaml_file(lock_path)
     validate_lock_document(lock)
     _, requirements_sha = check_requirements_match_lock(requirements_path, lock)
-    if args.bundle and args.bundle_dir:
-        raise BundleError("Use either --bundle or --bundle-dir, not both")
-    if args.bundle:
-        bundle_path = Path(args.bundle)
-    elif args.bundle_dir:
-        bundle_path = Path(args.bundle_dir) / lock["bundle"]["asset"]
-    else:
-        raise BundleError("Install requires --bundle or --bundle-dir")
+    bundle_path = resolve_bundle_path(args, lock)
     galaxy_bin = args.ansible_galaxy
     if not shutil.which(galaxy_bin) and not Path(galaxy_bin).is_file():
         raise BundleError(f"ansible-galaxy executable not found: {galaxy_bin}")
@@ -1046,8 +1224,17 @@ def command_verify_installed(args: argparse.Namespace) -> int:
     requirements_path = Path(args.requirements) if args.requirements else lock_path.with_name("requirements.yml")
     lock = load_yaml_file(lock_path)
     validate_lock_document(lock)
-    check_requirements_match_lock(requirements_path, lock)
-    verify_installed_collections(Path(args.destination), lock)
+    _, requirements_sha = check_requirements_match_lock(requirements_path, lock)
+    bundle_path = resolve_bundle_path(args, lock)
+    with tempfile.TemporaryDirectory(prefix="ansible-collections-verify-installed-") as verify_temp:
+        _manifest, extracted = verify_bundle(
+            bundle_path,
+            lock,
+            requirements_sha,
+            extraction_dir=Path(verify_temp),
+        )
+        trusted_trees = extract_verified_bundle_trees(extracted, lock)
+        verify_installed_collections(Path(args.destination), lock, trusted_trees)
     print(f"verified installed collections in {Path(args.destination) / 'ansible_collections'}")
     return 0
 
@@ -1087,9 +1274,11 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--force-reinstall", action="store_true")
     install.set_defaults(func=command_install)
 
-    verify_installed = sub.add_parser("verify-installed", help="Verify an installed collection directory exactly matches the lock")
+    verify_installed = sub.add_parser("verify-installed", help="Verify an installed collection directory against the locked bundle")
     verify_installed.add_argument("--requirements")
     verify_installed.add_argument("--lock", required=True)
+    verify_installed.add_argument("--bundle")
+    verify_installed.add_argument("--bundle-dir")
     verify_installed.add_argument("--destination", required=True)
     verify_installed.set_defaults(func=command_verify_installed)
     return parser

@@ -67,18 +67,32 @@ Routine CI then fails closed because the requirements hash no longer matches
 
 To obtain the corresponding locked bundle:
 
-1. Review the version update in the Renovate or maintenance branch.
+1. Review the version update in the Renovate or maintenance branch and open a
+   pull request for that branch.
 2. Run the trusted GitHub Actions workflow **Refresh Ansible collection bundle**
    (`.github/workflows/ansible-collections-refresh.yml`) using
-   `workflow_dispatch` from `main`, with `dependency_ref` set to the branch
-   containing the approved `ansible/requirements.yml` pins.
+   `workflow_dispatch` from `main`, with `dependency_ref` set to the open PR
+   branch containing the approved `ansible/requirements.yml` pins.
 3. The workflow executes only trusted scripts/source mappings from `main`, reads
    only the candidate's requirements data, resolves official upstream tags and
-   transitive dependencies, builds and verifies the bundle, publishes the
-   immutable release asset (reusing it only when its SHA-256 matches), and
-   commits the updated `ansible/requirements.lock.yml` back to
-   `dependency_ref`.
-4. Review and merge the branch. The updated lock and release asset are then the
+   transitive dependencies, builds and verifies the bundle, and publishes the
+   content-addressed release asset. It reuses an existing published asset only
+   when its SHA-256 matches, publishes a matching draft only after verifying
+   its asset, and fails closed without committing the lock if a matching draft
+   cannot be safely published. GitHub Release immutability is not assumed or
+   claimed; integrity comes from content-addressed naming and strict checksum
+   verification against the lock.
+4. The workflow refuses `dependency_ref: main` and commits the updated
+   `ansible/requirements.lock.yml` only to the reviewed non-main branch.
+   Because the push uses `GITHUB_TOKEN`, GitHub suppresses automatic workflow
+   events from that push. Before reviewing and merging, verify the PR head is
+   the new lock commit, use **Approve and run workflows** / approve any workflow
+   run waiting for maintainer approval in Actions, and ensure checks run on that
+   exact head commit (for example with `gh workflow run lint.yml --ref <branch>`
+   after opening a PR); wait for `quality`, `tests` and the required `lint` gate
+   to pass on the updated head. Do not merge using checks from the pre-push
+   commit or bypass the required gate through a bot push.
+5. Review and merge the branch. The updated lock and release asset are then the
    repository-tracked integrity reference and artifact used by every consumer.
 
 Equivalent local explicit refresh (requires network access to official upstream
@@ -99,18 +113,22 @@ it. Do not hand-edit the lock or substitute older extracted trees.
 
 ## GitHub Actions CI
 
-`.github/actions/install-ansible-collections/action.yml` is shared by both the
-`quality` and `tests` jobs in `.github/workflows/lint.yml`:
+`.github/actions/install-ansible-collections/action.yml` is shared by `quality`
+and `tests` in `.github/workflows/lint.yml` and by the controlled `vm-tests`
+workflow:
 
-- restores the verified `ansible/collections` cache keyed by
-  `runner.os`, the lock SHA-256 and bundle SHA-256;
-- on a cache hit, runs `verify-installed` against the lock;
+- restores the verified collection **bundle** cache (`.ansible/collection-bundles`,
+  about 13.82 MB) keyed by `runner.os`, the lock SHA-256 and bundle SHA-256;
 - on a cache miss, downloads the exact release asset from the lock's release
-  tag, verifies its lock SHA-256/size and manifest/artifact/licence integrity,
-  then installs all locked collections with `ansible-galaxy --offline`;
-- saves cache entries only from trusted non-PR events;
+  tag into that cache directory;
+- always verifies the bundle's lock SHA-256/size, manifest, artifact and licence
+  integrity before installing with `ansible-galaxy --offline`; installed
+  metadata and contents are checked against trusted file metadata from the
+  verified artifacts, not against untrusted files in the installed tree;
+- saves cache entries only from trusted `main` push runs; PR and manual runs
+  restore but never write the cache;
 - fails closed with the expected asset, tag and digest when the bundle is
-  missing or corrupt.
+  missing, corrupt or only present as an unpublished draft.
 
 `ansible-lint` runs with `--offline`. The Renovate container-image tag-only fast
 path keeps its existing skips and the required `lint` check names remain
@@ -159,10 +177,19 @@ python scripts/ansible_collections.py install \
 
 The role invokes the same command with its venv Python and reports the expected
 asset path and refresh/recovery guidance if the local bundle is absent or
-fails verification. It never falls back to Galaxy. Do not deploy newly built
-dependencies to production without separate approval.
+fails verification. It never falls back to Galaxy. Installation stages and
+verifies a complete replacement tree before swapping it in; recoverable swap
+failures restore the previous tree automatically, and an interrupted swap keeps
+the previous tree at
+`<destination-parent>/.<destination-name>.ansible-collections-rollback` for
+manual restoration before retrying. Do not deploy newly built dependencies to
+production without separate approval.
 
-## Offline recovery
+## Offline recovery versus dependency refresh
+
+**Exact locked-bundle recovery** restores the original asset named by
+`ansible/requirements.lock.yml` without changing the lock or resolving new
+versions:
 
 1. Reuse any independently retained copy of the exact asset from
    `ansible/requirements.lock.yml`; verify it directly:
@@ -172,13 +199,24 @@ dependencies to production without separate approval.
      --lock ansible/requirements.lock.yml \
      --bundle /path/to/homelab-ansible-collections-<digest16>.tar.gz
    ```
-2. If the asset is missing but GitHub Releases is available, download that
-   exact release asset (CI does this automatically on a cache miss).
+2. If the asset is missing but GitHub Releases is available and the release is
+   published (not a draft), download that exact release asset (CI does this
+   automatically on a cache miss).
 3. If the asset is neither retained nor available from GitHub, restore a trusted
-   copy from an independent backup, or run an explicitly approved refresh once
-   official upstream Git access is available. Do not invent a bundle from
-   locally extracted collections, do not change the lock digest manually, and do
-   not substitute older or newer versions.
+   copy from an independent backup, or reproduce it with the **original build
+   inputs** (same source commits, source preparation, the lock's recorded
+   `build_tool` version, and deterministic normalization) so the recorded
+   artifact and bundle SHA-256 match (the current lock uses `ansible-core
+   2.22.1`). Do not invent a bundle from locally extracted
+   collections, do not change the lock digest manually, and do not substitute
+   older or newer versions.
 4. A missing or invalid bundle must fail closed with the expected asset name,
-   release tag and SHA-256; fix the retained copy or publish the exact bundle
-   through the trusted refresh workflow before retrying.
+   release tag and SHA-256; fix the retained copy before retrying.
+
+A **new dependency refresh** is a separate, explicitly approved operation. The
+refresh workflow reads current build tooling, the trusted source mapping, and
+resolved upstream release tags, then creates a replacement lock and bundle
+digest (which may differ from the old one even with unchanged pins if build
+inputs changed). It is not guaranteed exact recovery of a previously published
+asset and must not be used as a silent substitute during routine CI or offline
+recovery.

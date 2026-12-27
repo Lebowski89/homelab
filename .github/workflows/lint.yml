@@ -32,6 +32,7 @@ on:
       - ".github/workflows/lint.yml"
       - ".github/workflows/vm-tests.yml"
       - ".github/workflows/ansible-collections-refresh.yml"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -96,7 +97,7 @@ jobs:
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
         uses: ./.github/actions/install-ansible-collections
         with:
-          save-cache: ${{ github.event_name != 'pull_request' }}
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: yamllint (tracked YAML files only)
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
@@ -252,7 +253,7 @@ jobs:
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}
         uses: ./.github/actions/install-ansible-collections
         with:
-          save-cache: ${{ github.event_name != 'pull_request' }}
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: pytest
         if: ${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}

@@ -1,6 +1,6 @@
 ---
 name: Install verified Ansible collections offline
-description: Restore or download and verify the locked collection bundle, then install it without Galaxy access.
+description: Restore or download the locked bundle, verify it, then install its complete collection set without Galaxy access.
 
 inputs:
   destination:
@@ -8,7 +8,7 @@ inputs:
     required: false
     default: ansible/collections
   save-cache:
-    description: Save a newly installed verified collection tree to the trusted Actions cache.
+    description: Save the verified collection bundle to the trusted Actions cache after a trusted main-branch run.
     required: false
     default: "false"
 
@@ -24,51 +24,46 @@ runs:
           --lock ansible/requirements.lock.yml \
           --github-output "$GITHUB_OUTPUT"
 
-    - name: Restore verified collection cache
+    - name: Restore verified collection bundle cache
       id: cache
       uses: actions/cache/restore@v6.0.0
       with:
-        path: ${{ inputs.destination }}
-        key: ansible-collections-${{ runner.os }}-${{ steps.metadata.outputs.lock_sha256 }}-${{ steps.metadata.outputs.bundle_sha256 }}
+        path: .ansible/collection-bundles
+        key: ansible-collection-bundle-${{ runner.os }}-${{ steps.metadata.outputs.lock_sha256 }}-${{ steps.metadata.outputs.bundle_sha256 }}
 
-    - name: Download and install locked collection bundle offline
+    - name: Download locked collection bundle
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         BUNDLE_ASSET: ${{ steps.metadata.outputs.asset }}
         BUNDLE_RELEASE_TAG: ${{ steps.metadata.outputs.release_tag }}
         BUNDLE_SHA256: ${{ steps.metadata.outputs.bundle_sha256 }}
-        BUNDLE_DESTINATION: ${{ inputs.destination }}
       run: |
         set -euo pipefail
-        bundle_dir="$RUNNER_TEMP/ansible-collections-bundle"
+        bundle_dir=".ansible/collection-bundles"
         mkdir -p "$bundle_dir"
         if ! curl --fail --silent --show-error --location --retry 3 \
           "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BUNDLE_RELEASE_TAG}/${BUNDLE_ASSET}" \
           --output "$bundle_dir/$BUNDLE_ASSET"; then
-          echo "::error::Verified Ansible collection bundle ${BUNDLE_ASSET} (sha256 ${BUNDLE_SHA256}) is unavailable from GitHub release ${BUNDLE_RELEASE_TAG}. Publish or recover the exact locked bundle with the explicit collection refresh workflow; routine CI must not fall back to Galaxy." >&2
+          echo "::error::Verified Ansible collection bundle ${BUNDLE_ASSET} (sha256 ${BUNDLE_SHA256}) is unavailable from GitHub release ${BUNDLE_RELEASE_TAG}. Restore the exact locked bundle locally or publish it through the explicit collection refresh workflow; routine CI must not fall back to Galaxy or draft assets." >&2
           exit 1
         fi
+
+    - name: Verify bundle and install locked collections offline
+      shell: bash
+      env:
+        BUNDLE_ASSET: ${{ steps.metadata.outputs.asset }}
+        BUNDLE_DESTINATION: ${{ inputs.destination }}
+      run: |
         python scripts/ansible_collections.py install \
           --requirements ansible/requirements.yml \
           --lock ansible/requirements.lock.yml \
-          --bundle "$bundle_dir/$BUNDLE_ASSET" \
+          --bundle ".ansible/collection-bundles/$BUNDLE_ASSET" \
           --destination "$BUNDLE_DESTINATION"
 
-    - name: Verify restored collection cache
-      if: steps.cache.outputs.cache-hit == 'true'
-      shell: bash
-      env:
-        BUNDLE_DESTINATION: ${{ inputs.destination }}
-      run: |
-        python scripts/ansible_collections.py verify-installed \
-          --requirements ansible/requirements.yml \
-          --lock ansible/requirements.lock.yml \
-          --destination "$BUNDLE_DESTINATION"
-
-    - name: Save verified collection cache
+    - name: Save verified collection bundle cache
       if: steps.cache.outputs.cache-hit != 'true' && inputs.save-cache == 'true'
       uses: actions/cache/save@v6.0.0
       with:
-        path: ${{ inputs.destination }}
-        key: ansible-collections-${{ runner.os }}-${{ steps.metadata.outputs.lock_sha256 }}-${{ steps.metadata.outputs.bundle_sha256 }}
+        path: .ansible/collection-bundles
+        key: ansible-collection-bundle-${{ runner.os }}-${{ steps.metadata.outputs.lock_sha256 }}-${{ steps.metadata.outputs.bundle_sha256 }}

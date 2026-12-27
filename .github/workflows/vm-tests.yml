@@ -30,6 +30,7 @@ on:
       - 'ansible/action_plugins/**'
       - 'ansible/filter_plugins/**'
       - 'ansible/tasks/**'
+      - 'ansible/collection-sources.yml'
       - 'ansible/requirements.yml'
       - 'ansible/requirements.lock.yml'
       - 'scripts/ansible_collections.py'

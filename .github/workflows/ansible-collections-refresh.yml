@@ -8,9 +8,8 @@ on:
   workflow_dispatch:
     inputs:
       dependency_ref:
-        description: "Repository branch containing the approved ansible/requirements.yml pins"
-        required: false
-        default: main
+        description: "Reviewed PR branch containing approved ansible/requirements.yml pins (never main)"
+        required: true
         type: string
 
 permissions:
@@ -34,7 +33,23 @@ jobs:
           set -euo pipefail
           [[ "$DEPENDENCY_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]
           [[ "$DEPENDENCY_REF" != *..* ]]
+          if [ "$DEPENDENCY_REF" = "main" ]; then
+            echo "Refusing to push a generated lock directly to main with a bot token; use a reviewed PR branch." >&2
+            exit 1
+          fi
           echo "Refreshing collection dependencies from repository branch: $DEPENDENCY_REF"
+
+      - name: Require an open pull request for the dependency branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_REF: ${{ inputs.dependency_ref }}
+        run: |
+          set -euo pipefail
+          open_prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$DEPENDENCY_REF" --state open --json number --jq 'length')"
+          if [ "$open_prs" = "0" ]; then
+            echo "::error::Open a pull request from branch ${DEPENDENCY_REF} before running the collection refresh so required checks can be approved and run after the lock push." >&2
+            exit 1
+          fi
 
       - name: Check out trusted main workflow and source map
         uses: actions/checkout@v7.0.1
@@ -87,7 +102,7 @@ jobs:
             --lock "$GITHUB_WORKSPACE/bundle-output/requirements.lock.yml" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Publish immutable versioned release asset
+      - name: Publish content-addressed versioned release asset
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE_ASSET: ${{ steps.bundle.outputs.asset }}
@@ -97,14 +112,37 @@ jobs:
           set -euo pipefail
           bundle="$GITHUB_WORKSPACE/bundle-output/$BUNDLE_ASSET"
           test -f "$bundle"
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          verify_release_asset() {
             verify_dir="$(mktemp -d)"
             gh release download "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --pattern "$BUNDLE_ASSET" \
               --dir "$verify_dir"
             echo "${BUNDLE_SHA256}  ${verify_dir}/${BUNDLE_ASSET}" | sha256sum --check --strict
-            echo "Existing verified release asset matches this bundle; leaving it immutable."
+          }
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+            if ! verify_release_asset; then
+              echo "::error::Release ${RELEASE_TAG} exists but does not contain the exact verified asset ${BUNDLE_ASSET} (${BUNDLE_SHA256}); refusing to replace or accept a draft/incomplete release. Lock was not committed." >&2
+              exit 1
+            fi
+            if [ "$is_draft" = "true" ]; then
+              if ! gh release edit "$RELEASE_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --draft=false \
+                --prerelease; then
+                echo "::error::Matching release ${RELEASE_TAG} is still a draft and could not be safely published; lock was not committed." >&2
+                exit 1
+              fi
+              published_draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+              if [ "$published_draft" != "false" ]; then
+                echo "::error::Release ${RELEASE_TAG} remained a draft after publishing; lock was not committed." >&2
+                exit 1
+              fi
+              echo "Published matching draft release ${RELEASE_TAG}."
+            else
+              echo "Existing published release asset matches this bundle; leaving the existing asset unchanged."
+            fi
           else
             gh release create "$RELEASE_TAG" "$bundle" \
               --repo "$GITHUB_REPOSITORY" \
@@ -123,13 +161,16 @@ jobs:
           set -euo pipefail
           rm -f ansible/requirements.lock.yml
           install -m 0644 "$GITHUB_WORKSPACE/bundle-output/requirements.lock.yml" ansible/requirements.lock.yml
-          if git diff --quiet -- ansible/requirements.lock.yml; then
+          git add ansible/requirements.lock.yml
+          if git diff --cached --quiet -- ansible/requirements.lock.yml; then
             echo "Dependency lock unchanged; nothing to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ansible/requirements.lock.yml
           git commit -m "chore(deps): lock Ansible collection bundle"
-          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --local --unset-all credential.helper || true
+          git config --local --add credential.helper ''
+          git config --local --add credential.helper '!gh auth git-credential'
           git push origin "HEAD:${DEPENDENCY_REF}"

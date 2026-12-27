@@ -3,7 +3,7 @@
 | Workflow | Purpose |
 |---|---|
 | `lint.yml` | Runs `ansible-lint`, `yamllint`, and `ruff` with verified offline collections. |
-| `ansible-collections-refresh.yml` | Trusted manual dependency refresh and immutable bundle release asset publish. |
+| `ansible-collections-refresh.yml` | Trusted manual dependency refresh and content-addressed bundle release asset publish. |
 | `checkov.yml` | Runs security scanning for Terraform/OpenTofu, Ansible, GitHub Actions, and Dockerfiles. |
 | `secrets-check.yml` | Checks for forbidden private files and runs Gitleaks detection. |
 | `tofu-check.yml` | Runs `tofu fmt`, `tofu init`, and `tofu validate`. |

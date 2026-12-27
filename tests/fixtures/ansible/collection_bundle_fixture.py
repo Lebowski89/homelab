@@ -45,6 +45,12 @@ def create_collection_repo(
         raise AssertionError(completed.stderr)
     (path / "README.md").write_text(f"# {namespace}.{name}\n", encoding="utf-8")
     (path / "COPYING").write_text("Synthetic fixture license notice.\n", encoding="utf-8")
+    modules = path / "plugins/modules"
+    modules.mkdir(parents=True)
+    (modules / "probe.py").write_text(
+        '"""Synthetic fixture module content."""\ndef main():\n    return {\'changed\': False}\n',
+        encoding="utf-8",
+    )
     if action_plugin:
         actions = path / "plugins/action"
         actions.mkdir(parents=True)

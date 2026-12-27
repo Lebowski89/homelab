@@ -6,8 +6,18 @@
 - Some modules also need **Python libraries on the Ansible control node** (for example `community.postgresql` needs `psycopg2`).
 - Controller-side Python dependencies are listed in `ansible/requirements.txt`.
 
+Install the pinned controller Python dependencies into the same Ansible
+environment that runs the installer/playbooks (the installer imports PyYAML):
+
+```bash
+python -m pip install -r ansible/requirements.txt
+# Optional Molecule controller tooling, which includes the above pins:
+# python -m pip install -r molecule/requirements.txt
+```
+
 Routine CI, Forgejo, workstation provisioning and day-to-day playbook runs use
-the verified offline collection bundle and do not contact Galaxy:
+the verified offline collection bundle with that environment's Python and
+`ansible-galaxy`, and do not contact Galaxy:
 
 ```bash
 python scripts/ansible_collections.py install \
@@ -20,7 +30,7 @@ python scripts/ansible_collections.py install \
 
 The explicit dependency refresh operation, Renovate collection update
 procedure, GitHub Actions caching, Forgejo/Blacktop local bundle retention and
-offline recovery steps are documented in
+exact-recovery versus refresh guidance are documented in
 [offline collection bundles](collection-bundles.md).
 
 The existing workstation role owns workstation dependency installation through

@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,71 +44,35 @@ def run_script(*args: str, env: dict[str, str] | None = None) -> subprocess.Comp
     )
 
 
-LINE_ENDINGS = {
-    "ansible.posix": (
-        "2.2.2",
-        "https://github.com/ansible-collections/ansible.posix",
-        "2.2.2",
-        "e98d9a0756458be1ac710988498000973889075c",
-        "none",
-    ),
-    "community.docker": (
-        "5.4.2",
-        "https://github.com/ansible-collections/community.docker",
-        "5.4.2",
-        "ade613b433b4511d918141ad926b88b5c623a207",
-        "none",
-    ),
-    "community.general": (
-        "14.1.0",
-        "https://github.com/ansible-collections/community.general",
-        "14.1.0",
-        "cc761228a823927e5e9e85a6d8b0683aa0269ddd",
-        "none",
-    ),
-    "community.library_inventory_filtering_v1": (
-        "1.1.5",
-        "https://github.com/ansible-collections/community.library_inventory_filtering",
-        "1.1.5",
-        "5f70dd8678885157cb186e8b64382a30cab3e12f",
-        "none",
-    ),
-    "community.postgresql": (
-        "5.1.5",
-        "https://github.com/ansible-collections/community.postgresql",
-        "5.1.5",
-        "b71ac53bb95a8d04686c103b02be80b358e6fd9b",
-        "none",
-    ),
-    "community.proxmox": (
-        "2.1.0",
-        "https://github.com/ansible-collections/community.proxmox",
-        "2.1.0",
-        "db51fb20d0188635f8a411e28acbdf87d08d0def",
-        "none",
-    ),
-    "containers.podman": (
-        "1.21.2",
-        "https://github.com/containers/ansible-podman-collections",
-        "1.21.2",
-        "ce4ffb26664ff016927abe6e1afa2f7aa1957d2d",
-        "none",
-    ),
-    "infisical.vault": (
-        "1.2.3",
-        "https://github.com/Infisical/ansible-collection",
-        "1.2.3",
-        "4345fc4346fdb522d39b92337044f6274b6450f6",
-        "galaxy-yml-version-from-tag",
-    ),
-    "netbox.netbox": (
-        "3.24.0",
-        "https://github.com/netbox-community/ansible_modules",
-        "v3.24.0",
-        "8b58fa01f5871c64708c6ceb11a0b22f8f08b85f",
-        "none",
-    ),
-}
+def install_fixture(fixture, destination: Path, *, env=None):
+    return run_script(
+        "install",
+        "--requirements",
+        str(fixture["requirements"]),
+        "--lock",
+        str(fixture["lock"]),
+        "--bundle-dir",
+        str(fixture["bundle_dir"]),
+        "--destination",
+        str(destination),
+        "--ansible-galaxy",
+        GALAXY,
+        env=env,
+    )
+
+
+def verify_installed_fixture(fixture, destination: Path):
+    return run_script(
+        "verify-installed",
+        "--requirements",
+        str(fixture["requirements"]),
+        "--lock",
+        str(fixture["lock"]),
+        "--bundle-dir",
+        str(fixture["bundle_dir"]),
+        "--destination",
+        str(destination),
+    )
 
 
 def test_repository_lock_matches_requirements_sources_and_source_provenance():
@@ -115,43 +80,47 @@ def test_repository_lock_matches_requirements_sources_and_source_provenance():
     sources = yaml.safe_load((ROOT / "ansible/collection-sources.yml").read_text(encoding="utf-8"))["collections"]
     lock = yaml.safe_load((ROOT / "ansible/requirements.lock.yml").read_text(encoding="utf-8"))
     pinned = {entry["name"]: entry["version"] for entry in requirements["collections"]}
-    assert set(pinned) == set(LINE_ENDINGS) == set(lock["collections"])
     assert lock["requirements_sha256"] == hashlib.sha256((ROOT / "ansible/requirements.yml").read_bytes()).hexdigest()
     assert lock["schema_version"] == 1
-    assert lock["build_tool"]["name"] == "ansible-core"
+    assert lock["build_tool"]["name"] == "ansible-core" and lock["build_tool"]["version"]
     assert lock["bundle"]["asset"] == f"homelab-ansible-collections-{lock['bundle']['sha256'][:16]}.tar.gz"
     assert lock["bundle"]["release_tag"] == f"ansible-collections-{lock['bundle']['sha256'][:16]}"
-    for name, (version, repository, tag, commit, preparation) in LINE_ENDINGS.items():
-        entry = lock["collections"][name]
-        source = sources[name]
-        assert pinned[name] == version
+    collections = lock["collections"]
+    assert set(collections) >= set(pinned)
+    assert {name for name, entry in collections.items() if entry["direct"]} == set(pinned)
+    for name, version in pinned.items():
+        entry = collections[name]
         assert entry["version"] == version
         assert entry["direct"] is True
+    for name, entry in collections.items():
+        assert name in sources, f"{name} is missing from collection-sources.yml"
+        source = sources[name]
+        COLLECTIONS.parse_semver(entry["version"])
         assert entry["origin"] == "upstream-source-build"
-        assert entry["source_repository"] == source["repository"] == repository
-        assert entry["release_tag"] == source["tag"].format(version=version) == tag
-        assert entry["release_commit"] == commit
-        assert entry["preparation"] == source["release_preparation"] == preparation
-        assert entry["artifact"] == f"collections/{name.replace('.', '-')}-{version}.tar.gz"
-        assert len(entry["artifact_sha256"]) == 64
-        assert entry["artifact_size"] > 0
+        assert entry["source_repository"] == source["repository"]
+        assert entry["source_repository"].startswith("https://github.com/")
+        assert entry["release_tag"] == source["tag"].format(version=entry["version"])
+        assert re.fullmatch(r"[0-9a-f]{40}", entry["release_commit"])
+        assert entry["preparation"] == source["release_preparation"]
+        assert entry["artifact"] == f"collections/{name.replace('.', '-')}-{entry['version']}.tar.gz"
+        assert re.fullmatch(r"[0-9a-f]{64}", entry["artifact_sha256"])
+        assert isinstance(entry["artifact_size"], int) and entry["artifact_size"] > 0
         assert entry["license_files"]
-        expected_dependencies = (
-            {"community.library_inventory_filtering_v1": ">=1.0.0"} if name in {"community.docker", "community.general"} else {}
-        )
-        assert entry["dependencies"] == expected_dependencies
-    assert lock["collections"]["community.library_inventory_filtering_v1"]["direct"] is True
-    assert lock["collections"]["infisical.vault"]["license_file"] == ""
+        assert entry["license_spdx"] or entry["license_file"]
+        assert isinstance(entry["dependencies"], dict)
+        for dependency, specifier in entry["dependencies"].items():
+            assert dependency in collections
+            assert COLLECTIONS.version_satisfies(collections[dependency]["version"], specifier)
 
 
 def test_version_range_parser_handles_repository_specifiers():
-    assert COLLECTIONS.version_satisfies("1.1.5", ">=1.0.0")
-    assert COLLECTIONS.version_satisfies("1.1.5", ">=1.0.0,<2.0.0")
-    assert not COLLECTIONS.version_satisfies("2.0.0", ">=1.0.0,<2.0.0")
-    assert not COLLECTIONS.version_satisfies("1.0.0", "!=1.0.0")
-    assert COLLECTIONS.version_satisfies("1.2.3", "*")
+    assert COLLECTIONS.version_satisfies("4.5.6", ">=4.0.0")
+    assert COLLECTIONS.version_satisfies("4.5.6", ">=4.0.0,<5.0.0")
+    assert not COLLECTIONS.version_satisfies("5.0.0", ">=4.0.0,<5.0.0")
+    assert not COLLECTIONS.version_satisfies("4.0.0", "!=4.0.0")
+    assert COLLECTIONS.version_satisfies("4.5.6", "*")
     with pytest.raises(COLLECTIONS.BundleError, match="Unsupported dependency version specifier"):
-        COLLECTIONS.version_satisfies("1.2.3", "^1.0.0")
+        COLLECTIONS.version_satisfies("4.5.6", "^4.0.0")
 
 
 def test_ci_workflows_use_verified_offline_bundles_without_galaxy_or_untrusted_publishing():
@@ -162,8 +131,9 @@ def test_ci_workflows_use_verified_offline_bundles_without_galaxy_or_untrusted_p
         action = [step for step in steps if step.get("uses") == "./.github/actions/install-ansible-collections"]
         assert len(action) == 1
         assert action[0]["if"] == "${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}"
-        assert action[0]["with"]["save-cache"] == "${{ github.event_name != 'pull_request' }}"
+        assert action[0]["with"]["save-cache"] == "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
     lint_text = (ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8")
+    assert "workflow_dispatch:" in lint_text
     assert "ansible-lint --offline --format=pep8 ansible" in lint_text
     assert "ansible-lint --offline --format=pep8 molecule" in lint_text
     assert "continue-on-error" not in lint_text
@@ -175,11 +145,13 @@ def test_ci_workflows_use_verified_offline_bundles_without_galaxy_or_untrusted_p
     assert "actions/cache/save@v6.0.0" in uses
     action_text = (ROOT / ".github/actions/install-ansible-collections/action.yml").read_text(encoding="utf-8")
     assert (
-        "ansible-collections-${{ runner.os }}-${{ steps.metadata.outputs.lock_sha256 }}-${{ steps.metadata.outputs.bundle_sha256 }}"
+        "ansible-collection-bundle-${{ runner.os }}-${{ steps.metadata.outputs.lock_sha256 }}-${{ steps.metadata.outputs.bundle_sha256 }}"
         in action_text
     )
+    assert "path: .ansible/collection-bundles" in action_text
     assert "releases/download/${BUNDLE_RELEASE_TAG}/${BUNDLE_ASSET}" in action_text
-    assert "bundle-metadata" in action_text and "verify-installed" in action_text
+    assert "bundle-metadata" in action_text and '--bundle ".ansible/collection-bundles/$BUNDLE_ASSET"' in action_text
+    assert "verify-installed" not in action_text
     assert "ansible-galaxy" not in action_text and "secrets." not in action_text
 
     refresh = yaml.load(
@@ -192,12 +164,35 @@ def test_ci_workflows_use_verified_offline_bundles_without_galaxy_or_untrusted_p
     refresh_text = (ROOT / ".github/workflows/ansible-collections-refresh.yml").read_text(encoding="utf-8")
     assert "pull_request" not in refresh_text
     assert "secrets." not in refresh_text
+    assert "immutable" not in refresh_text.lower()
     assert "trusted/scripts/ansible_collections.py" in refresh_text or (
         "$GITHUB_WORKSPACE/candidate/ansible/requirements.yml" in refresh_text
         and "python scripts/ansible_collections.py refresh" in refresh_text
     )
     assert "candidate/scripts" not in refresh_text
     assert "gh release create" in refresh_text and "sha256sum --check --strict" in refresh_text
+    assert "gh pr list" in refresh_text and "Open a pull request from branch" in refresh_text
+    assert "--json isDraft" in refresh_text and "--draft=false" in refresh_text
+    assert "Matching release ${RELEASE_TAG} is still a draft and could not be safely published" in refresh_text
+    assert "Refusing to push a generated lock directly to main" in refresh_text
+    assert "gh auth git-credential" in refresh_text
+    assert "x-access-token" not in refresh_text
+    assert "GH_TOKEN}@" not in refresh_text
+    assert 'git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"' in refresh_text
+    assert refresh_text.index("git add ansible/requirements.lock.yml") < refresh_text.index("git diff --cached --quiet")
+    assert "git diff --quiet -- ansible/requirements.lock.yml" not in refresh_text
+
+    documentation = (ROOT / "docs/ansible/collection-bundles.md").read_text(encoding="utf-8")
+    assert "immutable" not in documentation.lower()
+    assert "Exact locked-bundle recovery" in documentation
+    assert "new dependency refresh" in documentation.lower()
+    assert "gh workflow run lint.yml --ref" in documentation
+    assert "waiting for maintainer approval" in documentation
+    assert "Approve and run workflows" in documentation
+    requirements_doc = (ROOT / "docs/ansible/requirements.md").read_text(encoding="utf-8")
+    assert "python -m pip install -r ansible/requirements.txt" in requirements_doc
+    assert "offline collection bundles" in requirements_doc
+    assert "immutable" not in (ROOT / ".github/workflows/README.md").read_text(encoding="utf-8").lower()
 
     vm_tests_text = (ROOT / ".github/workflows/vm-tests.yml").read_text(encoding="utf-8")
     assert "./.github/actions/install-ansible-collections" in vm_tests_text
@@ -313,76 +308,141 @@ def test_install_verifies_and_installs_exact_collection_set_offline(tmp_path):
         "ALL_PROXY": "http://127.0.0.1:9",
         "NO_PROXY": "",
     }
-    installed = run_script(
-        "install",
-        "--requirements",
-        str(fixture["requirements"]),
-        "--lock",
-        str(fixture["lock"]),
-        "--bundle-dir",
-        str(fixture["bundle_dir"]),
-        "--destination",
-        str(destination),
-        "--ansible-galaxy",
-        GALAXY,
-        env=offline_env,
-    )
+    installed = install_fixture(fixture, destination, env=offline_env)
     assert installed.returncode == 0, installed.stdout + installed.stderr
     assert "collection-install: changed" in installed.stdout
     manifest = json.loads((destination / "ansible_collections/fixture/alpha/MANIFEST.json").read_text(encoding="utf-8"))
     assert manifest["collection_info"]["version"] == "1.0.0"
-    verified = run_script(
-        "verify-installed",
-        "--requirements",
-        str(fixture["requirements"]),
-        "--lock",
-        str(fixture["lock"]),
-        "--destination",
-        str(destination),
-    )
+    verified = verify_installed_fixture(fixture, destination)
     assert verified.returncode == 0, verified.stdout + verified.stderr
-    unchanged = run_script(
-        "install",
-        "--requirements",
-        str(fixture["requirements"]),
-        "--lock",
-        str(fixture["lock"]),
-        "--bundle-dir",
-        str(fixture["bundle_dir"]),
-        "--destination",
-        str(destination),
-        "--ansible-galaxy",
-        GALAXY,
-        env=offline_env,
-    )
+    unchanged = install_fixture(fixture, destination, env=offline_env)
     assert unchanged.returncode == 0 and "collection-install: unchanged" in unchanged.stdout
-    installed_readme = destination / "ansible_collections/fixture/alpha/README.md"
-    installed_readme.write_text("tampered\n", encoding="utf-8")
-    rejected = run_script(
-        "verify-installed",
-        "--requirements",
-        str(fixture["requirements"]),
-        "--lock",
-        str(fixture["lock"]),
-        "--destination",
-        str(destination),
+
+
+@pytest.mark.integration
+def test_installed_content_verification_rejects_tampering_and_repairs(tmp_path):
+    fixture = FIXTURE.build_fixture_bundle(
+        tmp_path,
+        pins={"fixture.alpha": "1.0.0"},
+        repos={"fixture.alpha": {"versions": ["1.0.0"]}},
     )
-    assert rejected.returncode != 0 and "failed integrity check" in rejected.stderr
-    repaired = run_script(
-        "install",
-        "--requirements",
-        str(fixture["requirements"]),
-        "--lock",
-        str(fixture["lock"]),
-        "--bundle-dir",
-        str(fixture["bundle_dir"]),
-        "--destination",
-        str(destination),
-        "--ansible-galaxy",
-        GALAXY,
-        env=offline_env,
-    )
+    destination = tmp_path / "installed-collections"
+    collection_root = destination / "ansible_collections/fixture/alpha"
+    offline_env = {
+        **os.environ,
+        "HTTP_PROXY": "http://127.0.0.1:9",
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "ALL_PROXY": "http://127.0.0.1:9",
+        "NO_PROXY": "",
+    }
+    installed = install_fixture(fixture, destination, env=offline_env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    plugin_path = collection_root / "plugins/modules/probe.py"
+    original_plugin = plugin_path.read_bytes()
+    files_path = collection_root / "FILES.json"
+    manifest_path = collection_root / "MANIFEST.json"
+
+    # Changed plugin content plus a manipulated FILES.json that tries to hide it.
+    plugin_path.write_text("malicious = True\n", encoding="utf-8")
+    files_path.write_text('{"files": []}\n', encoding="utf-8")
+    tampered_files = verify_installed_fixture(fixture, destination)
+    assert tampered_files.returncode != 0
+    assert "ERROR:" in tampered_files.stderr and "Traceback" not in tampered_files.stderr
+    assert "integrity check" in tampered_files.stderr or "manifest" in tampered_files.stderr
+    repaired = install_fixture(fixture, destination, env=offline_env)
     assert repaired.returncode == 0 and "collection-install: changed" in repaired.stdout
+    assert plugin_path.read_bytes() == original_plugin
+    assert json.loads(files_path.read_text(encoding="utf-8"))["files"]
+
+    # Malformed JSON / invalid metadata shapes must be controlled errors and repairable.
+    manifest_path.write_text("{", encoding="utf-8")
+    files_path.write_text("[]\n", encoding="utf-8")
+    malformed = verify_installed_fixture(fixture, destination)
+    assert malformed.returncode != 0
+    assert "ERROR:" in malformed.stderr and "Traceback" not in malformed.stderr
+    assert "integrity check" in malformed.stderr or "manifest" in malformed.stderr
+    repaired = install_fixture(fixture, destination, env=offline_env)
+    assert repaired.returncode == 0 and "collection-install: changed" in repaired.stdout
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["collection_info"]["version"] == "1.0.0"
+
+    # Unexpected executable file and an unsafe escaping symlink are rejected and repaired.
+    unexpected = collection_root / "plugins/modules/unexpected.py"
+    unexpected.write_text("print('unexpected')\n", encoding="utf-8")
+    unexpected.chmod(0o755)
+    unexpected_check = verify_installed_fixture(fixture, destination)
+    assert unexpected_check.returncode != 0
+    assert "unexpected executable file(s)" in unexpected_check.stderr
+    repaired = install_fixture(fixture, destination, env=offline_env)
+    assert repaired.returncode == 0 and not unexpected.exists()
+
+    unsafe_link = collection_root / "plugins/modules/unsafe-link"
+    unsafe_link.symlink_to("../../../../../etc/passwd")
+    symlink_check = verify_installed_fixture(fixture, destination)
+    assert symlink_check.returncode != 0
+    assert "symlink" in symlink_check.stderr.lower()
+    repaired = install_fixture(fixture, destination, env=offline_env)
+    assert repaired.returncode == 0 and not unsafe_link.is_symlink()
+    final_verified = verify_installed_fixture(fixture, destination)
+    assert final_verified.returncode == 0, final_verified.stdout + final_verified.stderr
+
+
+def _tree_snapshot(root: Path):
+    snapshot = {}
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            snapshot[relative] = ("symlink", os.readlink(path))
+        elif path.is_file():
+            snapshot[relative] = ("file", path.stat().st_mode & 0o777, path.read_bytes())
+        elif path.is_dir():
+            snapshot[relative] = ("dir",)
+    return snapshot
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("restore_succeeds", [True, False])
+def test_interrupted_collection_replacement_keeps_rollback_tree(tmp_path, monkeypatch, restore_succeeds):
+    fixture = FIXTURE.build_fixture_bundle(
+        tmp_path,
+        pins={"fixture.alpha": "1.0.0"},
+        repos={"fixture.alpha": {"versions": ["1.0.0"]}},
+    )
+    destination = tmp_path / "installed-collections"
+    installed = install_fixture(fixture, destination)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    before = _tree_snapshot(destination / "ansible_collections")
+    backup = destination.parent / f".{destination.name}.ansible-collections-rollback"
+    real_replace = COLLECTIONS.os.replace
+    calls = {"count": 0}
+
+    def interrupted_replace(source, target):
+        calls["count"] += 1
+        if calls["count"] == 2 or (not restore_succeeds and calls["count"] == 3):
+            raise OSError("simulated interruption")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(COLLECTIONS.os, "replace", interrupted_replace)
+    with pytest.raises(COLLECTIONS.BundleError) as error:
+        COLLECTIONS.install_verified_bundle(
+            bundle_path=fixture["bundle"],
+            lock=fixture["lock_document"],
+            requirements_sha256=COLLECTIONS.sha256_file(fixture["requirements"]),
+            destination=destination,
+            galaxy_bin=GALAXY,
+            force_reinstall=True,
+        )
+    if restore_succeeds:
+        assert "previous collection tree restored" in str(error.value)
+        assert destination.joinpath("ansible_collections/fixture/alpha").exists()
+        assert _tree_snapshot(destination / "ansible_collections") == before
+        assert not backup.exists()
+    else:
+        assert "retained at" in str(error.value)
+        assert str(backup) in str(error.value)
+        assert (backup / "fixture/alpha/MANIFEST.json").is_file()
+        assert _tree_snapshot(backup) == before
+        assert not (destination / "ansible_collections").exists()
 
 
 @pytest.mark.integration
