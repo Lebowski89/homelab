@@ -101,6 +101,8 @@ def test_opentofu_cache_provisions_only_owned_cache_and_config_fragment(tmp_path
         existing_xdg.write_text(existing_content)
     if config_layout == "legacy-with-xdg":
         legacy.mkdir(mode=0o750)
+        # mkdir applies the process umask; establish the fixture's intended mode explicitly.
+        legacy.chmod(0o750)
     operator_env = {"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)}
     facts = {"effective_user_id": os.getuid(), "env": operator_env}
     if config_layout == "fallback":
