@@ -90,10 +90,14 @@ haproxy:
           external: false
       ports:
         postgres:
+          exposure: private
+          callers: postgres_clients
           published: 5432
           target: 5432
           host_ip: "{{ local_ip }}"
         metrics:
+          exposure: private
+          callers: [prometheus]
           host_ip: "{{ local_ip }}"
           published: 18405
           target: 8405
