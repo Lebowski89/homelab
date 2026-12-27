@@ -1030,12 +1030,38 @@ def test_data_acknowledgement_uses_actual_service_name_and_strict_boolean():
         {"acl": [True]},
         {"ownership_transition": "true"},
         {"ownership_transition": 1},
+        {"restored_data": True},
+        {"restored_data": "true"},
+        {"ownership_transition": True, "restored_data": "true"},
+        {"ownership_transition": True, "restored_data": 1},
     ],
 )
 def test_invalid_requirement_declarations_fail_even_for_planning_and_recovery(requirements):
     for action, check in [("deploy", True), ("remove", False), ("drift", False)]:
         with pytest.raises(AnsibleFilterError):
             COMMON.service_common_requirements_validate({"operational_requirements": requirements}, "fake", action, {}, check)
+
+
+def test_restored_data_requires_strict_boolean_and_ownership_transition():
+    assert COMMON.service_common_requirements_normalize({"ownership_transition": True, "restored_data": True}) == {
+        "acl": [],
+        "ownership_transition": True,
+        "restored_data": True,
+    }
+    with pytest.raises(AnsibleFilterError, match="requires ownership_transition"):
+        COMMON.service_common_requirements_normalize({"restored_data": True})
+    assert COMMON.service_common_requirements_normalize({"ownership_transition": True, "restored_data": False}) == {
+        "acl": [],
+        "ownership_transition": True,
+        "restored_data": False,
+    }
+    for value in [None, "true", 1, []]:
+        with pytest.raises(AnsibleFilterError, match="restored_data"):
+            COMMON.service_common_requirements_normalize({"ownership_transition": True, "restored_data": value})
+    service = {"operational_requirements": {"ownership_transition": True, "restored_data": True, "acl": []}}
+    with pytest.raises(AnsibleFilterError, match="services_rootless_data_ready"):
+        COMMON.service_common_requirements_validate(service, "fake", "deploy", {})
+    assert COMMON.service_common_requirements_validate(service, "fake", "deploy", {"services_rootless_data_ready": {"fake": True}})
 
 
 def test_planning_removal_drift_and_account_only_preparation_need_no_deployment_acknowledgements():

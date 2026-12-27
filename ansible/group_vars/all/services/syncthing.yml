@@ -52,6 +52,7 @@ syncthing:
   operational_requirements:
     acl: [mgt_backends]
     ownership_transition: true
+    restored_data: true
   deploy:
     type: container
     hosts: "{{ services_controller_host }}"

@@ -165,6 +165,10 @@ bind roots stop maintenance for consistent restoration. New/changed mappings or 
 unmanaged stores and legacy state without sufficient ownership evidence retain
 the explicit per-service transition gate; do not set it until the transition is
 actually proved. A running unit or a path's existence alone grants no exemption.
+A restored migration can also declare `restored_data: true` alongside
+`ownership_transition: true`; an absent or empty writable bind root is then not a
+fresh-store exemption, and the per-service acknowledgement remains required
+until managed, unchanged execution is recorded.
 
 Managed endpoints are compared with the current installed firewall policy and
 its expected callers before secret preflight, file preparation or runtime stops.
