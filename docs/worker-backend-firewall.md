@@ -31,10 +31,26 @@ participate. The current effective catalog yields:
 
 | Worker | Publications | Intended mgt callers |
 | --- | --- | --- |
-| Unraid | 22601–22618, 22620–22623 | Traefik to HTTP backends; Prometheus to blackbox-exporter 22622 and worker HAProxy metrics relay 22623 |
+| Unraid | 22618 | Traefik to the remaining Syncthing worker backend |
 
-The legacy Swarm HAProxy worker target contributes 22623 on Unraid. Alloy and
-HAProxy both require the storage node's Swarm identity label. Plex uses
+The legacy Swarm Alloy and HAProxy worker targets are disabled. HAProxy's
+22623 publication is therefore absent from a fresh policy derived from the
+current enabled catalogue. An in-place install preserves existing protected
+ports, but a rebuilt policy need not contain that retired endpoint. Keep the
+relay stopped and its Swarm placement withdrawn until rollback protection is
+restored; a successful audit of the disabled catalogue does not prove coverage
+for a restored relay.
+
+Before an approved rollback starts or allows Swarm to resume HAProxy workers,
+deliberately re-enable the target in the reviewed source-controller inputs,
+preview the resulting worker policy, and require TCP 22623 on the actual worker.
+Install and audit that scoped policy with the exact observed source addresses,
+both IP families and persistent restart protection before activating the relay.
+Retain unrelated installed rules and prove intended-caller access and
+non-caller denial; do not bypass the policy lifecycle or remove protection
+merely because deployment is disabled.
+
+Alloy and HAProxy retain the storage node's required Swarm identity label. Plex uses
 Podman and native services, and its retired Swarm backends are outside the
 worker policy. Multi-host protected declarations must name a nonempty,
 unique worker set and use Docker global Swarm mode. Unknown/controller hosts,

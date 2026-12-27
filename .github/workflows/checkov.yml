@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - ".github/workflows/**"
+      - ".github/actions/**"
       - "ansible/**"
       - "terraform/**"
       - "opentofu/**"
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/**"
+      - ".github/actions/**"
       - "ansible/**"
       - "terraform/**"
       - "opentofu/**"

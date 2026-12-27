@@ -155,7 +155,8 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 if port["exposure"] == "public":
                     excluded.append({"service": name, "publication": publication, "port": port.get("published")})
                     continue
-                if port["exposure"] != "private" or not isinstance(port.get("callers"), list) or not port["callers"]:
+                declared = port.get("callers")
+                if port["exposure"] != "private" or (declared != "postgres_clients" and (not isinstance(declared, list) or not declared)):
                     raise ValueError("private publication requires logical callers")
             # ZNC's declared Autobrr IRC path is a protected protocol endpoint;
             # other protocol listeners and private HTTPS retain their policy.
@@ -175,7 +176,12 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 or port.get("protocol", "tcp") != "tcp"
             ):
                 raise ValueError(f"{name}.{publication}: only explicit TCP publications are supported")
-            if port.get("exposure") == "private":
+            if port.get("callers") == "postgres_clients":
+                if publication != "postgres" or port.get("exposure") != "private":
+                    raise ValueError(f"{name}.{publication}: postgres_clients requires a private postgres publication")
+                callers = database_callers | {"controller", "recovery"}
+                purpose = "declared PostgreSQL applications and recovery"
+            elif port.get("exposure") == "private":
                 callers = {logical_names.get(caller, caller) for caller in port["callers"]}
                 if any(":" in caller and caller not in logical_names for caller in port["callers"]):
                     raise ValueError("unknown logical target caller in private publication")

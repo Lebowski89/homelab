@@ -224,8 +224,11 @@ providers. PostgreSQL clients use the existing `postgres.enable`, host/inventory
 and port contract; its default is the controller's protected PostgreSQL
 publication. Other integrations use the provider publication's logical `callers`
 list, including `service:target` for split targets. Only the selected client is
-added, even if the provider declares other clients. No permission is inferred
-from a successful connection or from application environment values.
+added, even if the provider declares other clients. The private controller
+PostgreSQL publication declares `callers: postgres_clients` to use the same
+catalogue-derived database clients and established controller and recovery
+identities. No permission is inferred from a successful connection or from
+application environment values.
 
 Before application preparation can connect, the role prepares the client's
 stable dedicated account, audits the existing provider policy and verifies the

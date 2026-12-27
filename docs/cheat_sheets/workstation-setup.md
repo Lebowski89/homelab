@@ -70,7 +70,13 @@ Use Debian/LMDE or conventional Fedora Desktop/KDE, with Python 3.12 or newer.
    Credential check mode reports missing files without prompting or writing them.
 
 6. **Set up password files and install Ansible, collections, OpenTofu and Skynet.**
-   Same command without `--check`:
+   Collection installation is offline: retain the exact locked bundle asset from
+   GitHub Releases (or an approved local copy) in
+   `~/.local/share/homelab/collection-bundles/` before running this step. See
+   [offline collection bundles](../ansible/collection-bundles.md) for the
+   asset name, verification and recovery procedure. The role verifies the
+   bundle against `ansible/requirements.lock.yml` and never falls back to
+   Galaxy. Same command without `--check`:
 
    ```bash
    ANSIBLE_CONFIG="$checkout/ansible/bootstrap.cfg" \
