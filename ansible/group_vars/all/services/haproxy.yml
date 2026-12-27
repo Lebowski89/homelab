@@ -30,6 +30,7 @@ haproxy:
     handler: haproxy
   targets:
     workers:
+      enabled: false # Production database and monitoring traffic use the replacement endpoints.
       tags:
         - docker-workers
         - haproxy-workers

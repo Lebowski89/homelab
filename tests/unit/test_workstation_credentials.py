@@ -404,7 +404,7 @@ def credentials(tmp_path, parameters):
             output = ""
             position = 0
             pending = list(answers)
-            probe_output_length = None
+            probe_marker = None
             deadline = time.monotonic() + 45
             try:
                 while time.monotonic() < deadline:
@@ -422,29 +422,50 @@ def credentials(tmp_path, parameters):
                     if not pending:
                         continue
                     prompt, value = pending[0]
-                    if prompt not in output[position:]:
+                    prompt_index = output.find(prompt, position)
+                    if prompt_index < 0:
                         continue
                     mode = termios.tcgetattr(master)
                     if mode[3] & termios.ECHO:
                         continue
                     if not mode[3] & termios.ICANON:
-                        # Ansible prints prompt_until prompts before switching to raw
-                        # mode and flushing pending input. Sending the answer as soon
-                        # as ECHO clears can race that flush. Probe with the erase
-                        # character, which clears an empty line and produces output
-                        # only after the flush when prompt_until is reading input.
-                        if probe_output_length is None:
+                        # The initial --ask-become-pass prompt is canonical getpass
+                        # input flushed before its prompt appears. Ansible
+                        # prompt_until prompts instead print the complete prompt
+                        # line before raw mode and an input flush. Wait for that
+                        # newline, then repeat harmless erase probes until
+                        # clear-line output proves the flush finished and
+                        # prompt_until is reading; erase on an empty line cannot
+                        # alter the answer, and all probes precede it in the queue.
+                        if output.find("\n", prompt_index) < 0:
+                            continue
+                        if probe_marker is not None and len(output) > probe_marker:
+                            probe_marker = None
+                        else:
                             os.write(master, mode[6][termios.VERASE])
-                            probe_output_length = len(output)
+                            probe_marker = len(output)
                             continue
-                        if len(output) == probe_output_length:
-                            continue
-                        probe_output_length = None
                     pending.pop(0)
-                    position = output.index(prompt, position) + len(prompt)
+                    position = prompt_index + len(prompt)
                     os.write(master, value)
+                    probe_marker = None
                 else:
-                    pytest.fail("Credential setup hung waiting for synthetic input")
+                    try:
+                        stalled_mode = termios.tcgetattr(master)
+                        terminal = (
+                            f"ECHO={'on' if stalled_mode[3] & termios.ECHO else 'off'}, "
+                            f"ICANON={'on' if stalled_mode[3] & termios.ICANON else 'off'}"
+                        )
+                    except termios.error as error:
+                        terminal = f"unavailable ({error})"
+                    stalled_prompt = pending[0][0] if pending else None
+                    seen = stalled_prompt is not None and stalled_prompt in output[position:]
+                    pytest.fail(
+                        "Credential setup hung waiting for synthetic input "
+                        f"(stalled prompt: {stalled_prompt!r}, seen: {seen}, "
+                        f"pending answers: {len(pending)}, probe pending: {probe_marker is not None}, "
+                        f"terminal: {terminal})"
+                    )
                 code = process.wait(timeout=5)
                 assert not pending, output
             finally:
