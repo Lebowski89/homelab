@@ -9,10 +9,18 @@ The shared service catalogue in `ansible/group_vars/all/services/*.yml` is runti
 
 ## Operating selectors and recovery
 
-Use an exact service/target for routine changes. `haproxy` and `alloy` select
-both worker and mgt targets; `mgt-haproxy` / `mgt-collector` and
-`haproxy-workers` / `alloy-workers` select one side. Keep worker placement
-exclusions. Authelia's base selector includes its cache; inspect effective target
+Use an exact service/target for routine changes. Base selectors such as
+`haproxy` and `alloy` select enabled targets; `mgt-haproxy` / `mgt-collector`
+select their container targets, while `alloy-native` selects native Alloy.
+The legacy `haproxy:workers` and `alloy:workers` targets are disabled.
+Their worker selectors do not select an enabled deployment and are not routine
+update instructions. Re-enabling either target requires a deliberate rollback
+decision, retained placement exclusions and the source Swarm manager's reviewed
+inventory/controller context. Explicit `remove` with either target identity
+still selects the disabled target through that source-manager context; it does
+not require re-enabling deployment. Before restoring HAProxy workers, follow the
+[worker firewall rollback requirements](worker-backend-firewall.md#scope-and-ownership).
+Authelia's base selector includes its cache; inspect effective target
 selection before changing a member. Bootstrap NetBox/Infisical recovery remains
 independent through `ansible/bootstrap.yml` and explicit private Vault inputs.
 

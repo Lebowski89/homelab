@@ -122,6 +122,7 @@ def test_real_catalog_selects_physical_workers_without_templating_application_va
 
     result = PLAN.build_plan(services, ["storage", "media"], "192.0.2.48", minimal_template, INVENTORY)
     # The migrated Syncthing backend is protected by the Podman firewall transaction.
+    # #829 withdrew default worker publications, leaving only enabled haproxy metrics.
     assert result["media"]["ports"] == result["media"]["endpoints"] == []
     haproxy_enabled = services["haproxy"]["targets"]["workers"].get("enabled", True)
     expected = [{"service": "haproxy", "target": "workers", "publication": "metrics", "port": 22623}] if haproxy_enabled else []
@@ -974,6 +975,7 @@ def test_direct_helper_invalid_confirmation_creates_no_lock_or_state(tmp_path, m
 )
 def test_global_worker_publication_rejects_ambiguous_or_non_worker_placement(change):
     service = catalog()["haproxy"]
+    service["targets"]["workers"]["enabled"] = True
     service["targets"]["workers"]["deploy"].update(change)
     with pytest.raises(ValueError):
         plan({"haproxy": service})
@@ -981,6 +983,7 @@ def test_global_worker_publication_rejects_ambiguous_or_non_worker_placement(cha
 
 def test_global_worker_metrics_are_added_without_touching_existing_endpoint_sets():
     services = catalog()
+    services["haproxy"]["targets"]["workers"]["enabled"] = True
     services["haproxy"]["targets"]["workers"]["deploy"]["hosts"] = ["storage", "media"]
     result = plan(services)
     without = deepcopy(services)
@@ -1019,6 +1022,7 @@ def test_worker_metrics_extension_preserves_policy_and_enforces_both_families(ba
 @pytest.mark.parametrize("port", [22624, 8405, True, "22623"])
 def test_named_worker_metrics_cannot_escape_allocation_validation(port):
     service = catalog()["haproxy"]
+    service["targets"]["workers"]["enabled"] = True
     service["targets"]["workers"]["ports"]["metrics"]["published"] = port
     with pytest.raises(ValueError, match="published port"):
         plan({"haproxy": service})
