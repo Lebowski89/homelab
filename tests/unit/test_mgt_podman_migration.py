@@ -273,7 +273,7 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
     # Use the placement under which the Rocky runtime baseline was accepted.
     variables = context() | {"services_controller_host": "rocky", "inventory_hostname": "rocky"}
     variables["local_ip"] = variables["hostvars"]["rocky"]["local_ip"]
-    held, rootful_networks = set(), set()
+    held, rootful_networks, automatic = set(), set(), set()
     items = [
         entry
         for entry in catalog_items(services, "rocky")
@@ -310,15 +310,16 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
                 # allocations; their real IDs must be checked before reboot.
                 if "host_id" in execution:
                     assert f"user@{execution['host_id']}.service" in ordered_units
-                if template == "container.container.j2" and "WantedBy=default.target" not in quadlet:
-                    held.add(service["unit_name"])
-    assert held == {"sportarr", "unpackerr"}
+                if template == "container.container.j2":
+                    if "WantedBy=default.target" in quadlet:
+                        automatic.add(service["unit_name"])
+                    else:
+                        held.add(service["unit_name"])
+    assert not held
+    assert {"sportarr", "unpackerr"} <= automatic
     for tags, run_all in [(["update"], True), (["update", "arrs", "torrents"], False)]:
         selected = CATALOG.service_catalog_select(items, tags, run_all=run_all, action="update")["selected"]
-        assert selected and held.isdisjoint(entry["name"] for entry in selected)
-    for name in held:
-        selected = CATALOG.service_catalog_select(items, ["update", name], action="update")["selected"]
-        assert [entry["name"] for entry in selected] == [name]
+        assert {"sportarr", "unpackerr"} <= {entry["name"] for entry in selected}
     accepted_networks = {"blackbox-exporter-network.service", "qbittorrent-network.service"}
     assert accepted_networks <= rootful_networks
     assert accepted_networks <= ordered_units
