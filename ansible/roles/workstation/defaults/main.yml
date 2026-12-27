@@ -106,3 +106,6 @@ workstation_opentofu_signing_keys:
   - https://get.opentofu.org/opentofu.gpg
   - https://packages.opentofu.org/opentofu/tofu/gpgkey
 workstation_vscode_rpm_baseurl: https://packages.microsoft.com/yumrepos/vscode
+
+# Independently retained, verified offline collection bundle copies.
+workstation_ansible_collection_bundles_path: "{{ workstation_ansible_tools_path }}/collection-bundles"
