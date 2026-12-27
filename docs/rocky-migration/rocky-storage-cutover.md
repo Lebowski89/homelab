@@ -753,7 +753,14 @@ rollback checkpoint.
    global placements withdrawn until their dependencies are ready.
 4. Verify storage, database and provider dependencies, external
    routes, and caller-specific firewall access before activating
-   workloads. Restore the recorded placements and replica counts
+   workloads. Before restoring the disabled HAProxy worker target, explicitly
+   re-enable it in the reviewed rollback inputs and install/audit the derived
+   worker firewall with TCP 22623, exact observed source addresses and both IP
+   families. A fresh policy built while that target is disabled omits its
+   metrics publication; passing that audit is not clearance to resume the relay.
+   Keep its Swarm placement withdrawn until the
+   [worker firewall rollback requirements](../worker-backend-firewall.md#scope-and-ownership)
+   pass. Restore the recorded placements and replica counts
    in dependency order. Start Unraid qBittorrent with every torrent
    stopped. Verify the original protected VPN route, tunnel and
    forwarding before restoring only the previously running torrents

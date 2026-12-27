@@ -1004,11 +1004,17 @@ configure policy or prove its existence. See [maintenance lifecycle details](../
 
 - Ordinary service selectors (`traefik`, `loki`, `prometheus`, `haproxy`, `alloy`,
   etc.) and established category selectors remain. A base name selects its
-  targets; use a target selector when splitting workers from mgt.
+  enabled targets; use an exact target selector for scoped maintenance.
 - `haproxy-workers`, `alloy-workers`, `docker-workers`, `mgt-haproxy` and
-  `mgt-collector` distinguish the permanent worker/mgt targets. The first two
-  worker stacks retain their identities and placement exclusions. These
-  selectors remain useful after migration.
+  `mgt-collector` distinguish worker/mgt targets. The Alloy and HAProxy worker
+  targets are disabled in production, so their worker selectors are not
+  routine deploy/update instructions. Retained declarations and placement
+  exclusions support deliberate rollback enablement only. Explicit `remove`
+  with `alloy:workers` or `haproxy:workers` remains supported without enabling
+  them, using the retained source Swarm manager's reviewed inventory/controller
+  context. Before a rollback starts HAProxy workers, restore and verify their
+  metrics firewall coverage as described in
+  [worker backend policy](../../../../docs/worker-backend-firewall.md#scope-and-ownership).
 - The completed mgt migration retired `mgt-migration`, `mgt-apps`,
   `mgt-monitoring`, `mgt-auth`, `mgt-ingress`, `mgt-dns`, `mgt-unifi`,
   `mgt-receivers`, `mgt-web-utilities` and `worker-backends`. They no longer
