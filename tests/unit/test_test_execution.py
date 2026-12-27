@@ -121,7 +121,7 @@ def test_workflow_filters_feature_pushes_but_keeps_pr_updates_and_main_validatio
     # BaseLoader preserves the GitHub YAML key "on" rather than YAML 1.1's boolean.
     workflow = yaml.load((ROOT / ".github/workflows/lint.yml").read_text(), Loader=yaml.BaseLoader)
     triggers = workflow["on"]
-    assert set(triggers) == {"push", "pull_request"}
+    assert set(triggers) == {"push", "pull_request", "workflow_dispatch"}
     assert triggers["push"]["branches"] == ["main"]
     assert set(triggers["pull_request"]) == {"paths"}  # Includes synchronize/reopened by default.
     assert triggers["push"]["paths"] == triggers["pull_request"]["paths"]
