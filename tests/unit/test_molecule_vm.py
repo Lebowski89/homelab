@@ -987,6 +987,15 @@ def test_path_selection_is_focused_and_broad_lane_includes_both_runtime_orders(m
     assert suite.select(["ansible/roles/service_firewall/files/lifecycle_remote.py"]) == {"application_lifecycle", "protected_network"}
     assert suite.select(["ansible/roles/native_services/templates/node_exporter.service.j2"]) == {"node_exporter"}
     assert suite.select(["molecule/node_exporter/verify.yml"]) == {"node_exporter"}
+    for dependency_path in [
+        "ansible/requirements.yml",
+        "ansible/requirements.lock.yml",
+        "ansible/collection-sources.yml",
+        "scripts/ansible_collections.py",
+        ".github/actions/install-ansible-collections/action.yml",
+    ]:
+        assert suite.select([dependency_path]) == set(VM.SUITES), dependency_path
+        assert suite.select([dependency_path, "docs/unrelated.md"]) == set(VM.SUITES)
     node_cases = suite.plan({"node_exporter"}, list(VM.IMAGES))
     assert {case["os"] for case in node_cases} == set(VM.IMAGES)
     assert all(case["suite"] == "node_exporter" for case in node_cases)
