@@ -30,6 +30,11 @@ Molecule automatically loads the shared repository configuration from
 
 Use the existing pinned collections and an isolated environment containing
 `molecule/requirements.txt`; ordinary workstation requirements are unchanged.
+The Forgejo launcher installs the verified locked collection bundle from its
+controller profile's local bundle directory (default `collection-bundles` beside
+the configured collections path); see
+[offline collection bundles](../docs/ansible/collection-bundles.md). It never
+installs collections from Galaxy.
 Molecule 26.10.0 and OpenTofu 1.11 with bpg/proxmox 0.118.0 are pinned. Configure a
 trusted controller profile outside Git with the tooling PATH, a scoped
 `PROXMOX_VE_API_TOKEN`, and its approved node SSH agent. Never use public PR code

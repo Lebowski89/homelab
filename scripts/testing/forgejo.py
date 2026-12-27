@@ -51,7 +51,23 @@ def profile(path=PROFILE):
             isinstance(value[key], str) and Path(value[key]).is_absolute() and ".." not in Path(value[key]).parts,
             "Controller profile paths must be absolute without traversal",
         )
+    if "collection_bundles" in value:
+        require(
+            isinstance(value["collection_bundles"], str)
+            and Path(value["collection_bundles"]).is_absolute()
+            and ".." not in Path(value["collection_bundles"]).parts,
+            "Controller collection bundle path must be absolute without traversal",
+        )
     return value
+
+
+def collection_bundle_dir(config):
+    value = config.get("collection_bundles", str(Path(config["collections"]).parent / "collection-bundles"))
+    require(
+        isinstance(value, str) and Path(value).is_absolute() and ".." not in Path(value).parts,
+        "Controller collection bundle path must be absolute without traversal",
+    )
+    return Path(value)
 
 
 def public_environment(config):
@@ -238,15 +254,22 @@ def run(config, suite, platform, source_branch="main", source_sha="", candidate_
             environment,
             checkout,
         )
+        galaxy = Path(config["python"]).with_name("ansible-galaxy")
         execute(
             [
-                str(Path(config["python"]).with_name("ansible-galaxy")),
-                "collection",
+                config["python"],
+                str(checkout / "scripts/ansible_collections.py"),
                 "install",
-                "-r",
+                "--requirements",
                 str(checkout / "ansible/requirements.yml"),
-                "-p",
+                "--lock",
+                str(checkout / "ansible/requirements.lock.yml"),
+                "--bundle-dir",
+                str(collection_bundle_dir(config)),
+                "--destination",
                 config["collections"],
+                "--ansible-galaxy",
+                str(galaxy),
             ],
             environment,
             checkout,

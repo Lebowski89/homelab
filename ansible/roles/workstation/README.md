@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/27 |
+| Readme update        | 2026/12/27 |
 
 
 
@@ -162,6 +162,7 @@
 | [workstation_opentofu_signing_keys.**0**](defaults/main.yml#L106)   | str | `https://get.opentofu.org/opentofu.gpg` |    
 | [workstation_opentofu_signing_keys.**1**](defaults/main.yml#L107)   | str | `https://packages.opentofu.org/opentofu/tofu/gpgkey` |    
 | [workstation_vscode_rpm_baseurl](defaults/main.yml#L108)   | str | `https://packages.microsoft.com/yumrepos/vscode` |    
+| [workstation_ansible_collection_bundles_path](defaults/main.yml#L111)   | str | `{{ workstation_ansible_tools_path }}/collection-bundles` |    
 
 
 
@@ -304,11 +305,12 @@
 
 | Name | Module | Has Conditions |
 | ---- | ------ | -------------- |
-| Workstation Ansible ¦ Assert Ansible collections requirements file exists | ansible.builtin.stat | False |
-| Workstation Ansible ¦ Fail if Ansible collections requirements file is missing | ansible.builtin.fail | True |
-| Workstation Ansible ¦ Install Ansible collections from requirements.yml | ansible.builtin.command | False |
-| Workstation Ansible ¦ Locate existing collections after an unchanged installation | ansible.builtin.command | True |
-| Workstation Ansible ¦ Explain why collection installation was unchanged | ansible.builtin.debug | True |
+| Workstation Ansible ¦ Assert collection lock exists | ansible.builtin.stat | False |
+| Workstation Ansible ¦ Fail if collection lock is missing | ansible.builtin.fail | True |
+| Workstation Ansible ¦ Assert verified collection installer exists | ansible.builtin.stat | False |
+| Workstation Ansible ¦ Fail if collection installer is missing | ansible.builtin.fail | True |
+| Workstation Ansible ¦ Install verified Ansible collection bundle offline | ansible.builtin.command | False |
+| Workstation Ansible ¦ Explain unavailable verified bundle | ansible.builtin.fail | True |
 
 #### File: tasks/tools/ansible_python.yml
 
