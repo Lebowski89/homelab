@@ -20,7 +20,10 @@ adminer:
       driver: bridge
       external: false
   ports:
-    - host_ip: "{{ local_ip }}"
+    backend:
+      exposure: private
+      callers: [traefik]
+      host_ip: "{{ local_ip }}"
       published: 18080
       target: 8080
       protocol: tcp
