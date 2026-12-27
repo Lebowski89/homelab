@@ -6,12 +6,12 @@ clone_template_vm_id = 9004
 vm_storage           = "local-lvm"
 snippet_storage      = "local"
 
-vm_cpu_cores    = 4
-vm_memory_mb    = 4096
+vm_cpu_cores    = 8
+vm_memory_mb    = 28672
 vm_disk_size_gb = 64
 
 vm_started    = true
-vm_on_boot    = false
+vm_on_boot    = true
 vm_protection = false
 
 vm_network_bridge   = "vmbr1"
