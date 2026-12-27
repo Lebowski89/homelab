@@ -60,6 +60,8 @@ autobrr:
       external: false
   ports:
     backend:
+      exposure: private
+      callers: [traefik]
       host_ip: "{{ local_ip }}"
       published: 17474
       target: 7474
