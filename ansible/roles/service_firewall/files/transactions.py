@@ -242,8 +242,9 @@ def normalized(rule):
         if rule[index : index + 2] == ["-m", "tcp"]:
             index += 2
             continue
-        if token in {"-s", "--ctorigdst"} and index + 1 < len(rule):
-            result += [token, str(ipaddress.ip_interface(rule[index + 1]).ip)]
+        if token in {"-s", "-d", "--ctorigdst"} and index + 1 < len(rule):
+            address = ipaddress.ip_interface(rule[index + 1])
+            result += [token, str(address.ip if address.network.prefixlen == address.max_prefixlen else address.network)]
             index += 2
             continue
         result.append(token)
