@@ -49,6 +49,7 @@ locals {
     "haproxy",
     "homepage",
     "infisical",
+    "invoice-ninja",
     "lidarr",
     "loki",
     "netbox",
