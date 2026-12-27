@@ -47,6 +47,12 @@ invoice_ninja:
         APP_KEY:
           value_from:
             infisical: invoice_ninja_app_key
+        IN_USER_EMAIL:
+          value_from:
+            infisical: invoice_ninja_user_email
+        IN_PASSWORD:
+          value_from:
+            infisical: invoice_ninja_user_password
       infisical:
         secrets_map:
           - var: invoice_ninja_mariadb_user_pass
@@ -55,6 +61,12 @@ invoice_ninja:
           - var: invoice_ninja_app_key
             path: "/InvoiceNinja"
             name: APP_KEY
+          - var: invoice_ninja_user_email
+            path: "/InvoiceNinja"
+            name: IN_USER_EMAIL
+          - var: invoice_ninja_user_password
+            path: "/InvoiceNinja"
+            name: IN_PASSWORD
       ################################
       # CONNECTIVITY
       ################################
