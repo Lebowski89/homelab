@@ -249,6 +249,41 @@ def test_target_callers_collisions_and_unsupported_exposure_fail_before_a_transa
         DECL.plan("utility", values, "manager", [], hosts)
 
 
+def test_unifi_lan_publications_use_the_same_bridge_in_both_planners():
+    context = REAL.context()
+    context.update(services_controller_host="rocky", local_ip=context["hostvars"]["rocky"]["local_ip"])
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    catalog = REAL.effective_firewall_catalog(context, "rocky")
+    plan = DECL.plan("unifi", catalog, "rocky", [], context["hostvars"], include_providers=False)
+    mgt = load("ansible/action_plugins/mgt_firewall_plan.py", "unifi_firewall_plan_test")
+    manual = mgt.build_plan(
+        REAL.catalog(), "rocky", lambda value, defaults: REAL.resolve(value, context), [], context["groups"], context["hostvars"]
+    )
+    endpoints = [endpoint for endpoint in manual["endpoints"] if endpoint["service"] == "unifi"]
+    bridge = plan["runtime"]["publication_bridge"]["interface"]
+    effective = REAL.resolve(REAL.catalog()["unifi"], context)
+    normalized = REAL.PODMAN.podman_service_normalize(effective, "unifi")
+    network = REAL.renderer().get_template("network.network.j2").render(podman_service=normalized)
+    assert f"Options=com.docker.network.bridge.name={bridge}" in network.splitlines()
+    assert sorted(endpoints, key=ENGINE.endpoint_key) == sorted(
+        [{k: v for k, v in endpoint.items() if k != "host"} for endpoint in plan["endpoints"]], key=ENGINE.endpoint_key
+    )
+    assert not plan["callers"] and len(endpoints) == len(catalog["unifi"]["ports"])
+    assert all(endpoint["bridge"] == bridge and endpoint["ingress"] and not endpoint["callers"] for endpoint in endpoints)
+    assert {endpoint["port"] for endpoint in endpoints if endpoint.get("protocol") == "udp"} == {
+        port["published"] for port in catalog["unifi"]["ports"].values() if port.get("protocol") == "udp"
+    }
+
+    for change in (
+        {"deploy": {"hosts": ["rocky"], "execution": {"mode": "rootless", "host_user": "podman-unifi"}}},
+        {"named_networks": {}},
+        {"network_mode": "host"},
+    ):
+        unsupported = {**catalog, "unifi": {**catalog["unifi"], **change}}
+        with pytest.raises(ValueError):
+            DECL.plan("unifi", unsupported, "rocky", [], context["hostvars"], include_providers=False)
+
+
 @pytest.mark.parametrize("runtime,mode", [("docker", None), ("podman", "rootful"), ("podman", "rootless")])
 def test_supported_identity_models_use_exact_selectors(runtime, mode):
     cfg = {"name": "utility", "runtime": runtime, "deploy": {"hosts": "manager", "type": "container"}}
@@ -1315,10 +1350,14 @@ def test_nat_collision_projection_is_read_only_and_rejects_opaque_rules():
 
     def read(argv):
         calls.append(argv)
-        return "-A DOCKER -p tcp --dport 18501 -j DNAT --to-destination 198.51.100.3:80\n"
+        return (
+            "-A DOCKER -p tcp --dport 18501 -j DNAT --to-destination 198.51.100.3:80\n"
+            "-A NETAVARK-HOSTPORT-DNAT -p udp --dport 18502 -j DNAT --to-destination 198.51.100.3:53\n"
+        )
 
     assert REMOTE.nat_publications(native, read) == {18500, 18501}
     assert calls == [["iptables-save", "-t", "nat"]]  # No absent ip6 table initialization.
+    assert REMOTE.nat_publications(native, read, include_udp=True) == {18500, 18501, 18502}
     native["nftables"][1]["rule"]["expr"][0]["match"]["right"] = "@opaque-map"
     with pytest.raises(ValueError, match="native DNAT map"):
         REMOTE.nat_publications(native, read)

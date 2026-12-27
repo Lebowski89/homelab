@@ -86,6 +86,7 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                     set(cfg.get("operational_requirements", {}).get("acl", [])) & {"mgt_backends", "mgt_receivers", "bootstrap"}
                 ),
                 "runtime": cfg.get("runtime", "docker"),
+                "publication_bridge": DECL.publication_bridge(cfg),
             }
             if "firewall" in cfg:
                 projection["firewall"] = cfg["firewall"]
@@ -150,8 +151,15 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
             }
         if not isinstance(ports, Mapping):
             raise ValueError(f"{name}: policy planning requires normalized named publications")
+        bridge = record.get("publication_bridge")
         for publication, port in ports.items():
-            if "exposure" in port:
+            ingress = []
+            protocol = port.get("protocol", "tcp")
+            if bridge:
+                exposure, declared, ingress = DECL.publication(port, allow_ingress_only=True)
+                if exposure != "private" or declared or not ingress:
+                    raise ValueError(f"{name}.{publication}: a dedicated ingress bridge requires private ingress without local callers")
+            elif "exposure" in port:
                 if port["exposure"] == "public":
                     excluded.append({"service": name, "publication": publication, "port": port.get("published")})
                     continue
@@ -171,9 +179,8 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 excluded.append({"service": name, "publication": publication, "port": port.get("published")})
                 continue
             published, destination = port.get("published"), port.get("target")
-            if (
-                any(not HELPER.integer(value) or not 1 <= value <= 65535 for value in [published, destination])
-                or port.get("protocol", "tcp") != "tcp"
+            if any(not HELPER.integer(value) or not 1 <= value <= 65535 for value in [published, destination]) or (
+                protocol != "tcp" and not ingress
             ):
                 raise ValueError(f"{name}.{publication}: only explicit TCP publications are supported")
             if port.get("callers") == "postgres_clients":
@@ -182,8 +189,9 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 callers = database_callers | {"controller", "recovery"}
                 purpose = "declared PostgreSQL applications and recovery"
             elif port.get("exposure") == "private":
-                callers = {logical_names.get(caller, caller) for caller in port["callers"]}
-                if any(":" in caller and caller not in logical_names for caller in port["callers"]):
+                declared = port.get("callers", [])
+                callers = {logical_names.get(caller, caller) for caller in declared}
+                if any(":" in caller and caller not in logical_names for caller in declared):
                     raise ValueError("unknown logical target caller in private publication")
                 purpose = "declared private publication"
             elif znc_irc:
@@ -215,12 +223,12 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 purpose = "proxy/backend; receiver clients use internal HTTPS"
                 if name == "prometheus":
                     callers.add(name)  # declared loopback self scrape
-            if not callers:
+            if not callers and not ingress:
                 raise ValueError(f"{name}.{publication}: intended callers are not declared")
             endpoint_id = f"{name}/{publication}"
             if published in endpoints:
                 endpoint = endpoints[published]
-                if endpoint["service"] != name or endpoint["destination"] != destination:
+                if endpoint["service"] != name or endpoint["destination"] != destination or endpoint.get("protocol", "tcp") != protocol:
                     raise ValueError(f"duplicate mgt protected publication {published}")
                 endpoint["ids"].append(endpoint_id)
                 endpoint["callers"] = sorted(set(endpoint["callers"]) | callers)
@@ -233,6 +241,12 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                     "callers": sorted(callers),
                     "purpose": purpose,
                 }
+                if protocol == "udp":
+                    endpoints[published]["protocol"] = protocol
+                if ingress and not callers:
+                    endpoints[published]["ingress"] = ingress
+                if bridge:
+                    endpoints[published]["bridge"] = bridge["interface"]
     principals.update(
         {"controller": {"inventory_hosts": controller}, "recovery": {"inventory_hosts": "explicit authorized operator inventory host(s)"}}
     )

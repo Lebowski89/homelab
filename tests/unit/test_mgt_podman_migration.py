@@ -106,7 +106,9 @@ def effective_firewall_catalog(context, controller="mgt"):
             if cfg["runtime"] == "native":
                 continue
             value = {
-                field: cfg[field] for field in ["name", "runtime", "image", "stack", "network_mode", "ports", "depends_on"] if field in cfg
+                field: cfg[field]
+                for field in ["name", "runtime", "image", "stack", "network_mode", "named_networks", "ports", "depends_on"]
+                if field in cfg
             }
             if "systemd" in cfg:
                 value["systemd"] = {field: cfg["systemd"][field] for field in ["requires", "wants"] if field in cfg["systemd"]}

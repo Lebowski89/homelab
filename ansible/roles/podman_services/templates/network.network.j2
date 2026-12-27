@@ -15,3 +15,6 @@ Driver={{ podman_service.network.driver }}
 {% if podman_service.network.enable_ipv6 is defined %}
 IPv6={{ podman_service.network.enable_ipv6 | lower }}
 {% endif %}
+{% if podman_service.network.bridge_interface is defined %}
+Options=com.docker.network.bridge.name={{ podman_service.network.bridge_interface }}
+{% endif %}
