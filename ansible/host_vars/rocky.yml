@@ -39,10 +39,11 @@ service_firewall_local_callers:
     verified: true
     restart_verified: true
 
-# Rocky's system Python includes psycopg2, so delegated PostgreSQL preparation
-# uses the direct controller interpreter rather than the mgt native wrapper.
+# The managed PostgreSQL firewall admits Rocky's SSH account in its user slice.
+# Only the delegated database preparation uses that account without become.
 ansible_python_interpreter: /usr/bin/python3
 service_common_postgres_operator_context: false
+service_common_postgres_become: false
 
 # Reconcile unicast VRRP peer allowances through the native Keepalived role.
 # Technitium DNS/cluster HTTPS firewalld access remains the explicit

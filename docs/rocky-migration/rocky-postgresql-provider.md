@@ -28,8 +28,10 @@ supported rootless provider:
 
 Every database-backed canonical service declares `postgres.enable: true`.
 Rocky uses its system `/usr/bin/python3` interpreter (which includes
-`psycopg2`) with `service_common_postgres_operator_context: false`; it does not
-require the mgt-only native operator wrapper. The accepted Patroni HBA addition
+`psycopg2`) with `service_common_postgres_operator_context: false` and
+`service_common_postgres_become: false`. The delegated database module runs as
+the SSH controller account in the user slice admitted by the managed firewall.
+The accepted Patroni HBA addition
 is declared through `postgres_patroni_pg_hba_extra` for the Infisical client.
 
 The Bazarr handler continues to use the documented `prep.postgres` contract and
