@@ -30,8 +30,13 @@ on:
       - 'ansible/action_plugins/**'
       - 'ansible/filter_plugins/**'
       - 'ansible/tasks/**'
+      - 'ansible/collection-sources.yml'
+      - 'ansible/requirements.yml'
+      - 'ansible/requirements.lock.yml'
+      - 'scripts/ansible_collections.py'
       - 'ansible/playbook.yml'
       - 'terraform/proxmox/modules/cloudinit-vm/**'
+      - '.github/actions/install-ansible-collections/**'
       - '.github/workflows/vm-tests.yml'
 
 permissions:
@@ -66,6 +71,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Install verified Ansible collections offline
+        uses: ./.github/actions/install-ansible-collections
+        with:
+          destination: ansible/collections
+          save-cache: "false"
       - name: Select and run serial cases on the approved allocation
         env:
           VM_SUITE: ${{ inputs.suite || 'all' }}
