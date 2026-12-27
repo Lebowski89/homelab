@@ -404,6 +404,7 @@ def credentials(tmp_path, parameters):
             output = ""
             position = 0
             pending = list(answers)
+            probe_output_length = None
             deadline = time.monotonic() + 45
             try:
                 while time.monotonic() < deadline:
@@ -418,10 +419,30 @@ def credentials(tmp_path, parameters):
                         if not chunk:
                             break
                         output += chunk.decode(errors="replace")
-                    if pending and pending[0][0] in output[position:] and not termios.tcgetattr(master)[3] & termios.ECHO:
-                        prompt, value = pending.pop(0)
-                        position = output.index(prompt, position) + len(prompt)
-                        os.write(master, value)
+                    if not pending:
+                        continue
+                    prompt, value = pending[0]
+                    if prompt not in output[position:]:
+                        continue
+                    mode = termios.tcgetattr(master)
+                    if mode[3] & termios.ECHO:
+                        continue
+                    if not mode[3] & termios.ICANON:
+                        # Ansible prints prompt_until prompts before switching to raw
+                        # mode and flushing pending input. Sending the answer as soon
+                        # as ECHO clears can race that flush. Probe with the erase
+                        # character, which clears an empty line and produces output
+                        # only after the flush when prompt_until is reading input.
+                        if probe_output_length is None:
+                            os.write(master, mode[6][termios.VERASE])
+                            probe_output_length = len(output)
+                            continue
+                        if len(output) == probe_output_length:
+                            continue
+                        probe_output_length = None
+                    pending.pop(0)
+                    position = output.index(prompt, position) + len(prompt)
+                    os.write(master, value)
                 else:
                     pytest.fail("Credential setup hung waiting for synthetic input")
                 code = process.wait(timeout=5)
