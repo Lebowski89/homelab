@@ -168,6 +168,26 @@ def test_real_repository_resolved_hosts_match_repository_host_definitions():
     assert all(entry["dispatch_host"] in repository_hosts for entry in effective)
 
 
+def test_rocky_controller_selects_only_native_technitium_on_rocky():
+    catalog_filters = load_module(
+        REPO_ROOT / "ansible/filter_plugins/service_catalog.py",
+        "service_catalog_rocky_dns",
+    )
+    services = load_services()
+    effective = catalog_items(catalog_filters, services, "rocky", {"tags_technitium_native": ["rocky", "blacktop"]})
+    technitium = [entry for entry in effective if entry["name"] == "technitium"]
+
+    rocky_dns = catalog_filters.service_catalog_select(technitium, run_all=True, action="deploy", dispatch_hosts=["rocky"])
+    assert [(entry["target"], entry["runtime"]) for entry in rocky_dns["selected"]] == [("native", "native")]
+    native = catalog_filters.service_catalog_merge_target(services["technitium"], "native")
+    assert native["native"]["config"]["dns_port"] == 53
+
+    legacy = catalog_filters.service_catalog_select(technitium, ["technitium:technitium_primary"], action="deploy")
+    assert legacy["disabled_only"]
+    secondary = catalog_filters.service_catalog_select(technitium, ["technitium:technitium_secondary"], action="deploy")
+    assert [entry["resolved_hosts"] for entry in secondary["selected"]] == [["plex"]]
+
+
 def test_real_podman_definitions_use_only_canonical_adapter_inputs():
     catalog_filters = load_module(
         REPO_ROOT / "ansible/filter_plugins/service_catalog.py",
