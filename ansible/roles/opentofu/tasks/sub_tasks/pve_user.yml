@@ -7,19 +7,12 @@
     fail_msg: Molecule permission management requires an explicit boolean opt-in.
   tags: [opentofu_molecule_permissions]
 
-- name: Reconcile declared permissions for existing Molecule tokens
-  when: opentofu_pve_molecule_permissions_enabled | default(false)
-  ansible.builtin.include_tasks:
-    file: pve_molecule_permissions.yml
-    apply:
-      tags: [opentofu_molecule_permissions]
-      delegate_to: '{{ opentofu_primary_manager }}'
-  tags: [opentofu_molecule_permissions]
-
 - name: Assert required OpenTofu Proxmox user vars are defined
   ansible.builtin.assert:
     that:
-      - opentofu_primary_manager is defined
+      - opentofu_controller_host is defined
+      - opentofu_controller_host is string
+      - opentofu_controller_host | trim | length > 0
       - opentofu_pve_host is defined
       - hostvars[opentofu_pve_host].opentofu_api_user is defined
       - hostvars[opentofu_pve_host].opentofu_api_token_name is defined
@@ -27,8 +20,38 @@
       - hostvars[opentofu_pve_host].proxmox_api_bootstrap_password is defined
     fail_msg: "Required OpenTofu Proxmox user vars are missing."
 
+- name: Prepare managed Proxmox Python environment for Proxmox API access
+  ansible.builtin.include_tasks:
+    file: proxmox_python.yml
+    apply:
+      tags: [opentofu, opentofu_pve_user]
+  tags: [opentofu, opentofu_pve_user]
+
+- name: Prepare managed Proxmox Python environment for Molecule permissions
+  when:
+    - opentofu_pve_molecule_permissions_enabled | default(false)
+    - opentofu_proxmox_python is not defined
+  ansible.builtin.include_tasks:
+    file: proxmox_python.yml
+    apply:
+      tags: [opentofu_molecule_permissions]
+  tags: [opentofu_molecule_permissions]
+
+- name: Reconcile declared permissions for existing Molecule tokens
+  when: opentofu_pve_molecule_permissions_enabled | default(false)
+  ansible.builtin.include_tasks:
+    file: pve_molecule_permissions.yml
+    apply:
+      tags: [opentofu_molecule_permissions]
+      delegate_to: '{{ opentofu_controller_host }}'
+  vars:
+    ansible_python_interpreter: "{{ opentofu_proxmox_python }}"
+  tags: [opentofu_molecule_permissions]
+
 - name: Manage Proxmox OpenTofu API objects
-  delegate_to: "{{ opentofu_primary_manager }}"
+  delegate_to: "{{ opentofu_controller_host }}"
+  vars:
+    ansible_python_interpreter: "{{ opentofu_proxmox_python }}"
   module_defaults:
     group/community.proxmox.proxmox:
       api_host: "{{ hostvars[opentofu_pve_host].ansible_host }}"

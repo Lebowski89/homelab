@@ -36,6 +36,12 @@ adminer:
     port: 18080
     backend_mode: host
     backend_host_inventory: "{{ services_controller_host }}"
+  # Access-only PostgreSQL client: allow this exact rootless caller to reach
+  # the protected controller HAProxy publication without provisioning databases
+  # or credentials here. Use operator-supplied credentials in the UI.
+  postgres:
+    enable: false
+    client: true
   ################################
   # RUNTIME/LIFECYCLE
   ################################

@@ -24,7 +24,7 @@ group_by:
 # Build Ansible variables from NetBox data
 compose:
   ansible_host: custom_fields['tailscale_ip'] | default(primary_ip4.address | regex_replace('/.*', ''), true)
-  ansible_user: custom_fields['ansible_user'] | default('mgt', true)
+  ansible_user: custom_fields['ansible_user'] | default('rocky', true)
   ansible_port: custom_fields['ssh_port'] | default('22', true)
   local_ip: primary_ip4.address | regex_replace('/.*', '')
 

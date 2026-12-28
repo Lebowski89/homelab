@@ -216,56 +216,67 @@ class ActionModule(ActionBase):
                 or any(character.isspace() or character in "%'\"\\" for character in interpreter)
             ):
                 raise ValueError("firewall interpreter must be an absolute executable path without systemd specifiers or quoting")
-            units = {}
-            if profile == "mgt" and phase not in {"rollback_binding", "check_dependents"}:
-                environment = Environment(undefined=StrictUndefined)
-                context = {
-                    "mgt_firewall_root": request["root"],
-                    "mgt_firewall_plan": {"endpoints": request["endpoints"]},
-                    "mgt_firewall_python": interpreter,
-                }
-                for name in [
-                    "skynet-mgt-firewall.service",
-                    "skynet-mgt-firewall-reconcile.service",
-                    "skynet-mgt-firewall-reconcile.timer",
-                    "docker-ordering.conf",
-                ]:
-                    destination = "/etc/systemd/system/" + (
-                        "docker.service.d/45-skynet-mgt-firewall.conf" if name == "docker-ordering.conf" else name
-                    )
-                    units[destination] = (
-                        environment.from_string((ROOT / ("templates/mgt/" + name + ".j2")).read_text()).render(**context) + "\n"
-                    )
-            args = {
-                "argv": [
-                    interpreter,
-                    "-c",
-                    bootstrap,
-                ],
-                "stdin": json.dumps(
-                    {
-                        "request": request,
-                        "phase": phase,
-                        "token": plan.get("token") if dependency_check else plan["token"],
-                        "helper": helper,
-                        "units": units,
-                        "policy": args.get("policy"),
-                        "rollback": args.get("rollback"),
+
+            def execute_remote(remote_phase):
+                units = {}
+                if profile == "mgt" and remote_phase not in {"rollback_binding", "check_dependents", "ownership"}:
+                    environment = Environment(undefined=StrictUndefined)
+                    context = {
+                        "mgt_firewall_root": request["root"],
+                        "mgt_firewall_plan": {"endpoints": request["endpoints"]},
+                        "mgt_firewall_python": interpreter,
                     }
-                ),
-                "expand_argument_vars": False,
-            }
-            observed = self._execute_module(module_name="ansible.builtin.command", module_args=args, task_vars=variables)
-            if observed.get("rc") != 0 or observed.get("failed") or observed.get("unreachable"):
-                # Never return the command module's invocation/embedded source.
-                message = observed.get("stderr", "remote firewall transaction failed").strip().splitlines()
-                raise ValueError(message[-1][:600] if message else "remote firewall transaction failed")
-            payload = json.loads(observed["stdout"])
-            if payload.get("failed"):
-                context = f"{plan['service']} on {host}, phase {phase}"
-                if "firewall_failure" in payload:
-                    payload["firewall_failure"] = f"{context}: {payload['firewall_failure']}"
-                payload["msg"] = f"{context}: {payload['msg']}. Protection and the selected reservation are retained."
+                    for name in [
+                        "skynet-mgt-firewall.service",
+                        "skynet-mgt-firewall-reconcile.service",
+                        "skynet-mgt-firewall-reconcile.timer",
+                        "docker-ordering.conf",
+                    ]:
+                        destination = "/etc/systemd/system/" + (
+                            "docker.service.d/45-skynet-mgt-firewall.conf" if name == "docker-ordering.conf" else name
+                        )
+                        units[destination] = (
+                            environment.from_string((ROOT / ("templates/mgt/" + name + ".j2")).read_text()).render(**context) + "\n"
+                        )
+                payload_args = {
+                    "argv": [
+                        interpreter,
+                        "-c",
+                        bootstrap,
+                    ],
+                    "stdin": json.dumps(
+                        {
+                            "request": request,
+                            "phase": remote_phase,
+                            "token": plan.get("token") if dependency_check else plan["token"],
+                            "helper": helper,
+                            "units": units,
+                            "policy": args.get("policy"),
+                            "rollback": args.get("rollback"),
+                        }
+                    ),
+                    "expand_argument_vars": False,
+                }
+                observed = self._execute_module(module_name="ansible.builtin.command", module_args=payload_args, task_vars=variables)
+                if observed.get("rc") != 0 or observed.get("failed") or observed.get("unreachable"):
+                    # Never return the command module's invocation/embedded source.
+                    message = observed.get("stderr", "remote firewall transaction failed").strip().splitlines()
+                    raise ValueError(message[-1][:600] if message else "remote firewall transaction failed")
+                payload = json.loads(observed["stdout"])
+                if payload.get("failed"):
+                    context = f"{plan['service']} on {host}, phase {remote_phase}"
+                    if "firewall_failure" in payload:
+                        payload["firewall_failure"] = f"{context}: {payload['firewall_failure']}"
+                    payload["msg"] = f"{context}: {payload['msg']}. Protection and the selected reservation are retained."
+                return payload
+
+            if not dependency_check and plan.get("access_only") and not phase.startswith("access_"):
+                ownership = execute_remote("ownership")
+                if ownership.get("failed"):
+                    return dict(result, **ownership)
+                if not ownership.get("owned_publications"):
+                    return dict(result, changed=False)
+            payload = execute_remote(phase)
             return dict(result, **payload)
         except (ValueError, KeyError, TypeError, OSError) as error:
             # A failed result participates in the task's bounded retry loop.

@@ -177,7 +177,9 @@ def test_netbox_inventory_preserves_unrelated_connection_grouping_and_priority_c
     compose = inventory["compose"]
 
     assert compose["ansible_host"] == ("custom_fields['tailscale_ip'] | default(primary_ip4.address | regex_replace('/.*', ''), true)")
-    assert compose["ansible_user"] == "custom_fields['ansible_user'] | default('mgt', true)"
+    assert compose["ansible_user"] == "custom_fields['ansible_user'] | default('rocky', true)"
+    assert render_expression(compose["ansible_user"], custom_fields={}) == "rocky"
+    assert render_expression(compose["ansible_user"], custom_fields={"ansible_user": "workstation-user"}) == "workstation-user"
     assert compose["ansible_port"] == "custom_fields['ssh_port'] | default('22', true)"
     assert compose["local_ip"] == "primary_ip4.address | regex_replace('/.*', '')"
     assert compose["keepalived_priority_dns_vip_a"] == ("custom_fields['keepalived_priority_dns_vip_a'] | default(omit, true)")
@@ -202,7 +204,9 @@ def test_playbook_normalizes_host_defaults_before_materializing_container_servic
     assert play["pre_tasks"].index(host_contract) < play["pre_tasks"].index(include)
     assert play["pre_tasks"].index(include) == play["pre_tasks"].index(host_contract) + 1
     assert play["pre_tasks"].index(load_services) < play["pre_tasks"].index(host_contract)
-    assert include["when"] == host_contract["when"]
+    assert include["when"] == "not (service_catalog_native_only | default(false))"
+    assert host_contract["when"].startswith(include["when"])
+    assert "opentofu_pve_user" in host_contract["when"]
     assert "service_catalog_native_only" in include["when"]
 
 

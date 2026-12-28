@@ -85,7 +85,7 @@ netbox_postgres_db_name: netbox
 ################################
 
 netbox_traefik_enable: true
-netbox_traefik_dynamic_dir: /opt/traefik/dynamic
+netbox_traefik_dynamic_dir: "{{ container_host_appdata_root | default('/opt') }}/traefik/dynamic"
 netbox_traefik_entrypoint: https_private
 netbox_traefik_authelia_enable: false
 netbox_traefik_headers_middleware: netbox-headers@file

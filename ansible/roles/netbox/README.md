@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/28 |
+| Readme update        | 2026/12/29 |
 
 
 
@@ -78,7 +78,7 @@
 | [netbox_postgres_path](defaults/main.yml#L80)   | str | `{{ netbox_base_path }}/postgres` |    
 | [netbox_postgres_db_name](defaults/main.yml#L81)   | str | `netbox` |    
 | [netbox_traefik_enable](defaults/main.yml#L87)   | bool | `True` |    
-| [netbox_traefik_dynamic_dir](defaults/main.yml#L88)   | str | `/opt/traefik/dynamic` |    
+| [netbox_traefik_dynamic_dir](defaults/main.yml#L88)   | str | `{{ container_host_appdata_root ¦ default('/opt') }}/traefik/dynamic` |    
 | [netbox_traefik_entrypoint](defaults/main.yml#L89)   | str | `https_private` |    
 | [netbox_traefik_authelia_enable](defaults/main.yml#L90)   | bool | `False` |    
 | [netbox_traefik_headers_middleware](defaults/main.yml#L91)   | str | `netbox-headers@file` |    

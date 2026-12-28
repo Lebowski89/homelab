@@ -58,7 +58,36 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
         raise ValueError("service catalog must be a mapping")
     records, principals, egress = [], {}, []
     logical_names = {}
-    database_callers = set()
+    database_clients = []
+    resolved_controller_ip = None
+
+    def controller_address():
+        nonlocal resolved_controller_ip
+        if resolved_controller_ip is None:
+            host = hostvars.get(controller) if isinstance(hostvars, Mapping) else None
+            if isinstance(host, Mapping) and isinstance(host.get("local_ip"), str):
+                resolved_controller_ip = host["local_ip"]
+            else:
+                rendered = template("{{ hostvars[" + json.dumps(controller) + "].local_ip }}", {})
+                if not isinstance(rendered, str) or not rendered.strip():
+                    raise ValueError(f"{controller}: controller local_ip is missing for PostgreSQL destination matching")
+                resolved_controller_ip = rendered
+        return resolved_controller_ip
+
+    def postgres_callers(provider_host, published):
+        matched = {
+            client["name"]
+            for client in database_clients
+            if DECL.postgres_destination_matches(
+                client["postgres"],
+                controller,
+                provider_host,
+                published,
+                controller_address() if "host" in client["postgres"] else None,
+            )
+        }
+        return matched | {"controller", "recovery"}
+
     for key, base in services.items():
         if not isinstance(base, Mapping) or type(base.get("enabled", True)) is not bool:
             raise ValueError(f"{key}: service/enabled is invalid")
@@ -72,9 +101,14 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 raise ValueError(f"{key}: effective enabled must be boolean")
             if not base.get("enabled", True) or not cfg.get("enabled", True):
                 continue
-            pg = cfg.get("postgres", {}).get("enable", False)
-            if type(pg) is not bool:
-                raise ValueError(f"{key}: PostgreSQL enable must be boolean")
+            pg_config = cfg.get("postgres", {})
+            pg_enabled, pg_client = DECL.postgres_flags(pg_config, key)
+            pg_destination = {field: pg_config[field] for field in ("host", "host_inventory", "port") if field in pg_config}
+            if pg_destination:
+                rendered_destination = template(pg_destination, {})
+                if not isinstance(rendered_destination, Mapping):
+                    raise ValueError(f"{key}: PostgreSQL destination metadata must be a mapping")
+                pg_config = {**pg_config, **rendered_destination}
             projection = {
                 "name": cfg.get("name", key),
                 "hosts": cfg.get("deploy", {}).get("hosts"),
@@ -103,8 +137,8 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 "future_account": metadata["account"],
                 "future_runtime": metadata["runtime"],
             }
-            if pg:
-                database_callers.add(name)
+            if pg_enabled or pg_client:
+                database_clients.append({"name": name, "postgres": pg_config})
             if metadata["host"] == controller:
                 records.append(metadata)
                 if metadata.get("firewall"):
@@ -137,7 +171,7 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
         # The production Infisical declaration uses the external HAProxy
         # database; NetBox uses its separately declared PostgreSQL publication.
         if record.get("bootstrap") == "infisical" and "lookup" in record["ports"]:
-            database_callers.add(record["name"])
+            database_clients.append({"name": record["name"], "postgres": {}})
     endpoints = {}
     bootstrap_apps = {record["bootstrap"]: record["name"] for record in bootstrap if set(record["ports"]) & {"recovery", "lookup"}}
     excluded = []
@@ -186,7 +220,7 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
             if port.get("callers") == "postgres_clients":
                 if publication != "postgres" or port.get("exposure") != "private":
                     raise ValueError(f"{name}.{publication}: postgres_clients requires a private postgres publication")
-                callers = database_callers | {"controller", "recovery"}
+                callers = postgres_callers(record["host"], published)
                 purpose = "declared PostgreSQL applications and recovery"
             elif port.get("exposure") == "private":
                 declared = port.get("callers", [])
@@ -211,7 +245,7 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 callers = {bootstrap_apps[record["bootstrap"]], "recovery"}
                 purpose = "bootstrap database"
             elif publication == "postgres":
-                callers = database_callers | {"controller", "recovery"}
+                callers = postgres_callers(record["host"], published)
                 purpose = "declared PostgreSQL applications and recovery"
             elif publication in {"recovery", "lookup"}:
                 callers = {"traefik", "controller", "recovery"}

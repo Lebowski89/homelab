@@ -506,8 +506,9 @@ targets an inventory-derived or explicit host address.
 
 | Option | Type | Required | Default | Runtime | Owner | Description |
 | ------ | ---- | -------- | ------- | ------- | ----- | ----------- |
-| `postgres` | Mapping | No | `{}` | Both | `service_common` | Runtime-neutral database preparation; unknown nested fields are rejected. |
-| `postgres.enable` | Strict Boolean-like | No | `false` | Both | `service_common` | Enables reconciliation. |
+| `postgres` | Mapping | No | `{}` | Both | `service_common` | Runtime-neutral database preparation and protected provider access; unknown nested fields are rejected. |
+| `postgres.enable` | Strict Boolean-like | No | `false` | Both | `service_common` | Enables database reconciliation (and protected provider client access). |
+| `postgres.client` | Strict Boolean-like | No | `false` | Both | `service_common` | Enables protected PostgreSQL provider client access without database or credential preparation. |
 | `postgres.databases` | Non-empty string or list of strings | Conditional | `[]` | Both | `service_common` | Required when enabled; every database is ensured present. |
 | `postgres.port` | Integer | No | `5432` | Both | `service_common` | `1..65535`; booleans and numeric strings are rejected. |
 | `postgres.user_var` | Identifier string | No | `postgres_user` | Both | `service_common` | Current-service Infisical login-user variable. |
@@ -518,7 +519,18 @@ targets an inventory-derived or explicit host address.
 Enabled definitions must declare both credential variables in their effective
 `infisical.secrets_map`. Live deploy/update/recreate/bootstrap ensures databases
 on the controller with hidden credentials. Check mode validates the complete
-plan without lookup or database connection.
+plan without lookup or database connection. Access-only inspection clients may
+set `client: true` with `enable: false`; this contributes only their exact
+protected provider caller identity and does not require database credentials,
+create databases or grant PostgreSQL privileges. Disabling or removing that
+client declaration withdraws only its previously owned provider caller entry on
+the next managed reconciliation; provider-owned shared grants are preserved.
+Removing the entire `postgres` mapping from a controller-local service keeps
+the same controller access-cleanup plan, including when no firewall publication
+remains. Services outside the controller boundary or using external PostgreSQL
+destinations keep their explicit database lifecycle and do not acquire
+automatic protected controller provider grants; deleting the service entry
+itself is not an automatic withdrawal path.
 
 ## Deployment and placement
 

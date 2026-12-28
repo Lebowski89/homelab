@@ -234,6 +234,7 @@ class ActionModule(ActionBase):
         facts=None,
         ostree=False,
         update_policy=None,
+        host_groups=None,
     ):
         host_facts = {
             "system": "Linux",
@@ -433,6 +434,8 @@ class ActionModule(ActionBase):
                         ]
                     )
                 )
+        for group in host_groups or []:
+            inventory["all"]["children"].setdefault(group, {"hosts": {}})["hosts"].setdefault(selected_host, {})
         inv = tmp_path / "inventory.yml"
         inv.write_text(yaml.safe_dump(inventory))
         play = {**deepcopy(source_play), "tasks": deepcopy(selected_tasks)}
@@ -1207,7 +1210,34 @@ def test_runner_check_mode_validates_dedicated_vm_without_authentication_or_inst
     if allowed:
         assert "Would manage homelab-ci/homelab-ci" in result.stdout
     else:
-        assert "dedicated Rocky 10 controller VM" in result.stdout
+        assert "dedicated Rocky 10 runner VM" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("overrides", "host_groups", "accepted"),
+    [
+        ({"services_controller_host": "rocky"}, ["tags_opentofu_managed"], True),
+        ({}, ["tags_service_controller"], False),
+        ({"services_controller_inventory_group": "fixture_controllers"}, ["fixture_controllers"], False),
+        ({"services_controller_host": "rocky"}, ["tags_workstation"], False),
+        ({"services_controller_host": "rocky"}, ["device_roles_hypervisor"], False),
+        ({"services_controller_host": "rocky"}, ["tags_haproxy"], False),
+        ({"services_controller_host": "rocky"}, ["tags_dns"], False),
+    ],
+)
+def test_runner_guard_uses_controller_and_inventory_roles_not_legacy_hostnames(native_run, overrides, host_groups, accepted):
+    facts = rpm_alloy_facts("Rocky", "10.2") | {"virtualization_role": "guest", "virtualization_type": "kvm"}
+    result, calls = native_run(
+        ["forgejo_runner"],
+        check=True,
+        account=False,
+        facts=facts,
+        overrides=overrides,
+        host_groups=host_groups,
+    )
+    assert (result.returncode == 0) is accepted, result.stdout + result.stderr
+    if not accepted:
+        assert "dedicated Rocky 10 runner VM" in result.stdout
 
 
 @pytest.mark.parametrize("busy", [False, True])

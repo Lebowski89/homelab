@@ -68,14 +68,14 @@ output "private_https_port" {
 
 output "dns_ips" {
   value = {
-    dns01     = split("/", netbox_ip_address.mgmt["mgt"].ip_address)[0]
+    dns01     = split("/", netbox_ip_address.mgmt[local.controller_host].ip_address)[0]
     dns02     = split("/", netbox_ip_address.mgmt["plex"].ip_address)[0]
     dns03     = split("/", netbox_ip_address.mgmt["dns03"].ip_address)[0]
     dns_vip_a = split("/", netbox_ip_address.reserved["dns_vip_a"].ip_address)[0]
     dns_vip_b = split("/", netbox_ip_address.reserved["dns_vip_b"].ip_address)[0]
   }
 
-  description = "DNS node and DNS VIP IPv4 addresses without CIDR suffix."
+  description = "DNS node and DNS VIP IPv4 addresses without CIDR suffix. dns01 follows the service_controller-tagged host."
 }
 
 output "hosts_by_tag" {

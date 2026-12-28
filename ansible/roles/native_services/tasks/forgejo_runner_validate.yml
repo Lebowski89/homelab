@@ -4,7 +4,10 @@
   ansible.builtin.assert:
     that:
       - native_services_forgejo_runner_controller is sameas true
-      - inventory_hostname not in ['mgt', 'blacktop', 'pve1']
+      - inventory_hostname not in (groups.get(services_controller_inventory_group | default('tags_service_controller'), []))
+      - "'tags_workstation' not in group_names"
+      - "'device_roles_hypervisor' not in group_names"
+      - group_names | intersect(['tags_docker', 'tags_podman', 'tags_haproxy', 'tags_dns', 'tags_keepalived', 'tags_postgres', 'tags_opentofu_pve_user']) | length == 0
       - ansible_facts.distribution == 'Rocky'
       - ansible_facts.distribution_major_version == '10'
       - ansible_facts.pkg_mgr in ['dnf', 'dnf5']
@@ -12,7 +15,7 @@
       - ansible_facts.virtualization_role == 'guest'
       - ansible_facts.virtualization_type in ['kvm', 'qemu']
       - native_services_action == 'remove' or ansible_facts.selinux.mode | default('') == 'enforcing'
-    fail_msg: The host executor requires the explicitly selected dedicated Rocky 10 controller VM with enforcing SELinux.
+    fail_msg: The host executor requires the explicitly selected dedicated Rocky 10 runner VM with enforcing SELinux, distinct from the controller, workstation, hypervisor and application hosts.
 
 - name: Forgejo Runner | Inspect existing account without creating it
   ansible.builtin.getent:

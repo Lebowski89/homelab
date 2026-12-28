@@ -409,6 +409,7 @@ def service_common_postgres_normalize(
     config = _mapping(postgres, name="service_common_service.postgres")
     unsupported = set(config) - {
         "enable",
+        "client",
         "databases",
         "port",
         "user_var",
@@ -420,6 +421,7 @@ def service_common_postgres_normalize(
         raise AnsibleFilterError(f"service_common_service.postgres contains unsupported fields: {', '.join(sorted(unsupported))}")
 
     enabled = _strict_bool(config.get("enable", False), name="service_common_service.postgres.enable")
+    client = _strict_bool(config.get("client", False), name="service_common_service.postgres.client")
     raw_databases = config.get("databases", [])
     if isinstance(raw_databases, str):
         databases = [_nonempty_text(raw_databases, name="service_common_service.postgres.databases")]
@@ -448,6 +450,7 @@ def service_common_postgres_normalize(
 
     result: dict[str, Any] = {
         "enable": enabled,
+        "client": client,
         "databases": databases,
         "port": port,
         "user_var": user_var,
@@ -831,7 +834,7 @@ def service_common_requirements_metadata(service: Any, name: str) -> dict[str, A
     for section, keys in {
         "deploy": ("type", "mode", "hosts", "constraints", "execution"),
         "traefik": ("port", "backend_mode", "backend_host_inventory"),
-        "postgres": ("enable",),
+        "postgres": ("enable", "client"),
         "application_prepare": ("handler",),
     }.items():
         value = _mapping(service.get(section, {}), name=section)
