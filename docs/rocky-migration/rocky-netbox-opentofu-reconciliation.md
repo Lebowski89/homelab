@@ -1,11 +1,12 @@
 # Rocky NetBox and OpenTofu reconciliation plan
 
 This is a read-only comparison and planning record. Gate A custom firewall
-retirement completed on 28 December 2026; Gate B has not started and this plan
-does not change NetBox, OpenTofu state, Proxmox VM configuration, VM100/VM104,
-cloud-init media, snapshots or DNS records. Apply any provider-side change only
-after separate explicit authorization and a reviewed dry run (`tofu plan`) with
-preserved rollback material.
+retirement completed on 28 December 2026. Gate B preparation capture and
+read-only plans completed on 28 December 2026 without changing NetBox, OpenTofu
+state, Proxmox VM configuration, VM100/VM104, cloud-init media, snapshots or
+DNS records. Apply any provider-side change only after separate explicit
+authorization and a reviewed dry run (`tofu plan`) with preserved rollback
+material.
 
 ## Observed drift
 
@@ -88,6 +89,153 @@ document intentionally does not contact Proxmox, NetBox or provider APIs.
    legacy inode classes throughout. Keep `device_roles_storage`, legacy tags and
    source management records until their managed cleanup completes. No source
    retirement is authorized here.
+
+## Gate B preparation capture and read-only plan results (28 December 2026)
+
+Synchronised against `origin/main` (`89c7f0f5`) and PR #827
+(`e084cec2`) before capture. Unrelated branches, worktrees and uncommitted
+changes were preserved. The authoritative local OpenTofu states and private
+inputs were located in the operator workstation checkout on **Blacktop**
+(`hostname=blacktop`); copies and hashes were captured privately outside Git
+and the originals were verified unchanged after all read-only plans. No
+OpenTofu state write, provider mutation, DNS change, reboot or source-VM
+change was performed.
+
+State ownership confirmation: Blacktop owns the local state files for these
+roots (`terraform/netbox`, `terraform/proxmox/vms/rocky`,
+`terraform/proxmox/containers/dns03`,
+`terraform/proxmox/mappings/resources`, `terraform/proxmox/settings/pve1`,
+`terraform/proxmox/vms/fedora`, `terraform/technitium/internal-dns`). The
+`opentofu_primary_manager` variable is an Ansible delegation target for
+Proxmox API account tasks, not the state store; repository preparation now
+resolves it from `services_controller_host` while keeping the legacy variable
+name as a compatibility alias. State ownership was not moved.
+
+Live NetBox capture (4.7.5) confirmed 12 devices, the
+`fedora-server-45` platform assigned only to Plex, 21 tags with
+`service_controller` only on Rocky, one services config context and 10 device
+custom fields; Rocky retains `/mnt/firecuda/appdata` and `/mnt/matrix/data`.
+Live Proxmox capture confirmed one online node (`pve1`) with VM100 stopped,
+VM104 running, LXC253 `dns03` running, templates 9003–9005, VM9100 `rocky`
+running, pg95–pg97 running and VM9300 `molecule-controller` running; no Fedora
+VM9101 exists.
+
+### Read-only plan disposition
+
+| Root | Read-only result | Disposition |
+| --- | --- | --- |
+| `terraform/netbox` | Original plan: zero resource changes and zero output changes. After the repository controller-output correction: zero resource changes, one output-only update (`dns_ips.dns01` follows the unique `service_controller` host instead of legacy `mgt`). | Proposed output-only provider/state update requires approval; no NetBox resource change. Rollback is the captured pre-change state plus reverting the output expression. |
+| `terraform/proxmox/vms/rocky` | No changes. Live VM9100 matches accepted configuration: 8 cores, 28672 MiB, on-boot enabled, 64 GiB boot disk, 8 GiB `PHASE1ZFS9100` scratch disk, `UnRaid-Cache`/`UnRaid-HBA`/`UnRaid-NIC` PCI mappings and `vmbr1` preserved. Guest read-only verification confirmed 8 vCPU, ~27.1 GiB RAM, `zfs_arc_max` = 6442450944 bytes (6 GiB), both storage roots mounted and active boot/DNS/VRRP/NFS services. | No provider change. Preserve exactly. |
+| `terraform/proxmox/mappings/resources` | No changes. `UnRaid-HBA`, `UnRaid-NIC`, `UnRaid-Cache` PCI mappings and `UnRaid-Boot` USB mapping match live Proxmox. | No provider change. Preserve. |
+| `terraform/proxmox/containers/dns03` | Initial plan proposed destroy/recreate replacement because live root disk datastore is `local-lvm` while the repository default resolved to `local-zfs`. Replacement was stopped at plan review; no apply. Adding `container_storage = "local-lvm"` to the root's tracked tfvars aligns the repository with the accepted live container; re-plan is a complete no-op. | Repository-only correction committed; no provider replacement or provider change. Preserve dns03. |
+| `terraform/proxmox/settings/pve1` | Two in-place updates, no replacement: node DNS currently uses Tailscale DNS/search (`100.100.100.100`, `fd7a:115c:a1e0::53`, `magpie-hexatonic.ts.net cluster.skynet`) rather than internal-zone VIP DNS (`.53`/`.54`, `int.nosugarmaxtaste.com`), and `/etc/hosts` uses `pve1.cluster.skynet` rather than `pve1.int.nosugarmaxtaste.com`. | Cosmetic/stale node settings drift, not required to remove mgt management dependency; do not apply in Gate B. Any later in-place update needs separate approval and captured `/nodes/pve1/dns` and `/nodes/pve1/hosts` rollback copies. |
+| `terraform/proxmox/vms/fedora` | State contains zero resources; ignored placeholder tfvars points at VMID 9101/template 9005; plan proposes creating a snippet and a new VM. No VM9101 exists on pve1. | Do not apply. Preserve the existing Fedora Server 45 Plex platform assignment and active Plex/DNS/VRRP/monitoring/backup services; treat this root as an unapplied placeholder needing a separate design decision. |
+| `terraform/proxmox/vms/unraid` | No local state exists; live VM100 is stopped with protection and accepted boot/USB/PCI layout. Repository tfvars differs from the live source VM. | No plan/apply/import/state write. Preserve VM100, source disks, snapshots and recovery material. |
+| `terraform/technitium/internal-dns` | State still contains 45 A records at `192.168.80.48` and outputs `technitium_server`/`traefik_ipv4` at `.48`; repository targets Rocky `.46`. Live provider refresh from the workstation failed because Technitium HTTP API port 5380 is not reachable over LAN (`no route to host`; loopback/firewall boundary requires an approved tunnel/on-host operation). | Stale `.48` DNS drift remains for Gate C; no DNS change was made. Future reconciliation requires fresh DNS backup/restore proof, reviewed provider plan and explicit approval. |
+
+### Repository preparation completed
+
+- `ansible/group_vars/all/opentofu.yml`, `ansible/roles/opentofu/defaults/main.yml`
+  and `ansible/roles/opentofu/tasks/sub_tasks/pve_user.yml`: Proxmox API
+  bootstrap delegation now follows inventory-discovered
+  `services_controller_host` through canonical `opentofu_controller_host`,
+  retaining `opentofu_primary_manager` as a compatibility alias/override.
+- `ansible/inventory/netbox-bootstrap.yml.sample`, affected operator docs
+  (`docs/cheat_sheets/workstation-setup.md`, `docs/cheat_sheets/skynet.md`,
+  `docs/ansible/netbox.md`) and the Skynet wrapper template now describe and
+  target the retained controller host (`rocky`) with the accepted controller
+  UID/GID and `/mnt/firecuda/appdata` + `/mnt/matrix/data` roots. The private
+  `ansible/inventory/netbox-bootstrap.yml` still targets legacy `mgt`; a
+  prepared controller-targeted replacement was captured privately for
+  operator approval, and refreshing the installed Skynet wrapper remains a
+  separate approved workstation step.
+- `ansible/netbox.yml.sample` default SSH user fallback is now `rocky`
+  instead of legacy `mgt`.
+- `ansible/roles/native_services/tasks/forgejo_runner_validate.yml` replaces
+  the legacy hostname list with runtime-neutral controller/inventory-role
+  guards (rejects the discovered service controller, workstation, hypervisor
+  and application-role hosts) while retaining the dedicated runner host/tag
+  requirement.
+- `terraform/netbox/locals.tf` and `outputs.tf` derive `dns_ips.dns01` from
+  the unique `service_controller`-tagged host rather than a hard-coded `mgt`
+  key; the output-only plan is listed for approval above.
+- `terraform/proxmox/containers/dns03/terraform.tfvars` pins the accepted
+  `local-lvm` root disk datastore, eliminating the destructive replacement
+  plan.
+- `terraform/proxmox/vms/rocky/variables.tf` and
+  `terraform/proxmox/vms/fedora/variables.tf` replace the single legacy
+  `mgt` name guard with reserved managed-host collision lists (retaining the
+  source host reservation and current managed hosts), with regression
+  coverage; accepted Rocky/Fedora names remain valid.
+- Naming reconciliation retained installed runtime identities and rollback
+  boundaries unchanged: `/etc/skynet-mgt-firewall` and
+  `skynet-mgt-firewall.service`, `mgt-services` network, `alloy-mgt`,
+  `mgt` service targets/ACLs/profile names, `host_vars/mgt.yml`,
+  `docker_swarm_primary_manager: mgt` (until Gate D), historical migration
+  documents, source VM/rollback records and the retained `mgt` NetBox host
+  entry (until Gate E).
+- Focused validation passed: OpenTofu formatting, validation and read-only
+  plans in private copies; focused NetBox bootstrap/inventory/host-contract,
+  OpenTofu role and native runner tests; Ruff check/format; ansible-lint on
+  changed Ansible paths; offline playbook syntax check. No state file in the
+  operator checkout changed.
+
+### Private configuration and provider endpoint findings
+
+- Active NetBox endpoint resolves to Rocky `192.168.80.46`; Proxmox API
+  endpoint is pve1 `192.168.80.80`. The existing Proxmox CA file validates the
+  pve1 API certificate, so read-only plans for
+  `vms/rocky`, `mappings/resources` and `settings/pve1` succeeded without
+  disabling TLS verification. `containers/dns03` retains its tracked
+  temporary `pm_tls_insecure = true` setting.
+- The private static NetBox bootstrap inventory still has host `mgt`, user
+  `mgt`, Tailscale SSH address `100.70.162.91`, LAN `192.168.80.48`; it was
+  captured and a controller-targeted replacement (`rocky`, Rocky's numeric
+  addresses, accepted roots/IDs) prepared privately. Do not install it until
+  the operator approves replacing the local private file.
+- `mgt` remains in the retained NetBox inventory, `host_vars/mgt.yml`, SSH
+  rollback access and historical records while VM104/source retention
+  continues; removing those entries remains Gate E/F work, not a Gate B
+  prerequisite.
+
+### Gate B proposed provider changes and approval boundary
+
+1. **NetBox output-only update (approval requested):** after merging the
+   repository controller-output change, run the reviewed `terraform/netbox`
+   plan and apply only the output update to the local state; expected result is
+   zero resource changes and only `dns_ips.dns01` changing from legacy `mgt`
+   to the current `service_controller` host. No provider resource is added,
+   changed, replaced or destroyed. Rollback: preserve the captured pre-change
+   state, stop on any non-output plan, and restore the captured state / revert
+   the expression if required.
+2. **No dns03 provider change:** the repository tfvars correction makes the
+   dns03 plan a no-op; never apply the earlier replacement plan.
+3. **No Rocky, mappings or Fedora provider changes:** preserve VM9100,
+   mappings, PCI assignments, disks and boot settings; do not apply the
+   placeholder Fedora creation plan.
+4. **pve1 DNS/hosts updates are cosmetic and not approved:** leave live values
+   unchanged; if separately approved later, they are in-place updates with
+   captured DNS/hosts rollback and no VM replacement.
+5. **No Technitium/DNS change:** stale `.48` records remain for Gate C after
+   fresh backup/restore proof and approved provider access; no DNS withdrawal.
+
+### Remaining acceptance requirements
+
+- **Adminer PostgreSQL access:** still open. Adminer (`podman-adminer`, UID
+  24137) must be validated with operator-supplied credentials for authenticated
+  read-only access to the intended databases through the protected Rocky
+  HAProxy PostgreSQL listener `192.168.80.46:5432`. It is not a declared
+  `postgres_clients` caller; do not grant unrestricted database access or
+  broaden existing firewall rules. Any scoped caller/credential change
+  requires a separate reviewed proposal.
+- **Operator/private follow-up:** approve and install the prepared static
+  NetBox recovery inventory on the workstation, refresh the installed Skynet
+  wrapper from the approved workstation role, and keep legacy mgt recovery
+  access until source-retirement gates complete.
+- **Other accepted gates:** post-Gate-A reboot validation, authenticated IRC
+  sessions, UniFi update-policy management, Gate C DNS/VRRP peer withdrawal,
+  Gate D dormant Swarm/service withdrawal, Gate E legacy inventory cleanup and
+  Gate F VM104 shutdown remain pending separate approvals.
 
 ## Rollback and safety boundary
 

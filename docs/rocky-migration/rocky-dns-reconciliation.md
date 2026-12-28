@@ -54,7 +54,13 @@ Read-only checks on Rocky on 2026-12-24, refreshed on 2026-12-28, found:
 - The repository Technitium defaults already target Rocky
   (`technitium_server_host` and `traefik_host`). The local Technitium state still
   contains stale `.48` records; do not update them until the approved provider
-  workflow, fresh DNS backup and rollback verification are complete.
+  workflow, fresh DNS backup and rollback verification are complete. Gate B
+  read-only capture on 28 December confirmed the `terraform/technitium/internal-dns`
+  state still has 45 A records and `technitium_server`/`traefik_ipv4` outputs at
+  `192.168.80.48`, while repository configuration targets Rocky
+  `192.168.80.46`; live provider refresh from the workstation could not reach
+  HTTP API port 5380 (`no route to host`, loopback/firewall boundary) and made
+  no DNS change.
 
 ## Explicit operator-managed DNS/cluster firewall policy
 
