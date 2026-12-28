@@ -1,0 +1,13 @@
+---
+
+- name: UniFi prepare | Validate configuration contract
+  no_log: true
+  diff: false
+  ansible.builtin.assert:
+    that:
+      - service_prepare_context.filesystem_hosts | length > 0
+      - service_prepare_context.service.image | default('') | string | trim | length > 0
+    fail_msg: >-
+      UniFi preparation requires at least one filesystem host and a declared
+      pinned image before updating the application-owned auto-update policy.
+  tags: [deploy, update, remove, recreate, bootstrap, drift]

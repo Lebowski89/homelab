@@ -670,3 +670,25 @@ def test_podman_target_role_prefix_and_explicit_name_produce_collision_free_name
 
     assert blue_normalized["name"] == blue_normalized["unit_name"] == "app-blue"
     assert green_normalized["name"] == green_normalized["unit_name"] == "custom-green"
+
+
+def test_repository_service_publications_do_not_repeat_published_protocol_aliases():
+    catalog_filters = load_module(
+        REPO_ROOT / "ansible/filter_plugins/service_catalog.py",
+        "service_catalog_duplicate_publication_repository",
+    )
+    duplicates = {}
+    for service_name, service in load_services().items():
+        for target in [None, *(service.get("targets") or {})]:
+            effective = catalog_filters.service_catalog_merge_target(service, target)
+            ports = effective.get("ports", {})
+            values = ports.values() if isinstance(ports, dict) else ports
+            seen = set()
+            for port in values:
+                if not isinstance(port, dict) or not isinstance(port.get("published"), int):
+                    continue
+                key = (port.get("protocol", "tcp"), port["published"])
+                if key in seen:
+                    duplicates[f"{service_name}:{target or 'base'}"] = key
+                seen.add(key)
+    assert duplicates == {}

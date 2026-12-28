@@ -30,7 +30,14 @@ def load_module(path: Path, name: str):
 
 
 def load_service(name: str):
-    return yaml.safe_load((SERVICES_DIR / f"{name}.yml").read_text())[name]
+    path = SERVICES_DIR / f"{name}.yml"
+    if path.exists():
+        return yaml.safe_load(path.read_text())[name]
+    for candidate in sorted(SERVICES_DIR.glob("*.yml")):
+        document = yaml.safe_load(candidate.read_text()) or {}
+        if name in document:
+            return document[name]
+    raise KeyError(name)
 
 
 def task_named(tasks, name: str):
@@ -176,6 +183,7 @@ def test_real_migrated_services_declare_registered_application_handlers():
         "vaultwarden": "vaultwarden",
         "romm": "romm",
         "haproxy": "haproxy",
+        "unifi": "unifi",
     }
     actual = {}
 
@@ -195,7 +203,9 @@ def test_real_migrated_services_declare_registered_application_handlers():
 
 def test_real_preparation_workflows_materialize_through_the_canonical_catalog():
     catalog = load_module(REPO_ROOT / "ansible/filter_plugins/service_catalog.py", "service_catalog_prepare_real")
-    services = {name: load_service(name) for name in ("authelia", "qbittorrent", "plex", "bazarr", "nzbhydra2", "vaultwarden", "romm")}
+    services = {
+        name: load_service(name) for name in ("authelia", "qbittorrent", "plex", "bazarr", "nzbhydra2", "vaultwarden", "romm", "unifi")
+    }
     expected = {
         ("authelia", "main", "authelia"),
         ("qbittorrent", None, "qbittorrent"),
@@ -203,6 +213,7 @@ def test_real_preparation_workflows_materialize_through_the_canonical_catalog():
         ("nzbhydra2", None, "nzbhydra2"),
         ("vaultwarden", None, "vaultwarden"),
         ("romm", None, "romm"),
+        ("unifi", None, "unifi"),
     }
     actual = set()
 
@@ -982,4 +993,68 @@ def test_real_bazarr_handler_converges_postgresql_settings_from_supported_declar
     converged = target.read_bytes()
     second = [edit(key, value)["changed"] for key, value in rendered.items()]
     assert second == [False] * len(rendered)
+    assert target.read_bytes() == converged
+
+
+def test_unifi_handler_disables_application_updates_without_replacing_other_firmware_state(tmp_path):
+    yedit = load_module(ROLE / "library/yedit.py", "service_prepare_yedit_unifi")
+    configure = yaml.safe_load((ROLE / "tasks/applications/unifi/configure.yml").read_text())
+    update = task_named(list(iter_tasks(configure)), "UniFi prepare | Disable automatic UniFi application updates")["yedit"]
+    assert update["key"] == "autoUpdate.includeApplications"
+    assert update["value"] is False
+
+    target = tmp_path / "firmware.yaml"
+    target.write_text(
+        "latest:\n"
+        "  version: v6.0.24\n"
+        "  platform: linux-x64\n"
+        "update:\n"
+        "  state: NOT_STARTED\n"
+        "autoUpdate:\n"
+        "  schedule:\n"
+        "    frequency: weekly\n"
+        "  includeApplications: true\n"
+        "  preferencesPrompt: null\n"
+        "token: SYNTHETIC\n"
+    )
+
+    def apply_update():
+        return yedit.Yedit.run_ansible(
+            {
+                "src": str(target),
+                "content": None,
+                "content_type": "yaml",
+                "state": "present",
+                "key": "autoUpdate.includeApplications",
+                "value": False,
+                "value_type": "",
+                "update": False,
+                "append": False,
+                "insert": False,
+                "index": None,
+                "curr_value": None,
+                "curr_value_format": "yaml",
+                "backup": False,
+                "backup_ext": ".bak",
+                "separator": ".",
+                "edits": [],
+            }
+        )
+
+    first = apply_update()
+    assert first["changed"] is True
+    document = yaml.safe_load(target.read_text())
+    assert document == {
+        "latest": {"version": "v6.0.24", "platform": "linux-x64"},
+        "update": {"state": "NOT_STARTED"},
+        "autoUpdate": {
+            "schedule": {"frequency": "weekly"},
+            "includeApplications": False,
+            "preferencesPrompt": None,
+        },
+        "token": "SYNTHETIC",
+    }
+    converged = target.read_bytes()
+    second = apply_update()
+    assert second["changed"] is False
     assert target.read_bytes() == converged

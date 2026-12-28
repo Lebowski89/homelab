@@ -39,11 +39,6 @@ loki:
   ################################
   # FILESYSTEM
   ################################
-    backend:
-      host_ip: "{{ local_ip }}"
-      published: 3100
-      target: 3100
-      protocol: tcp
   paths:
     - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/loki"
       state: directory

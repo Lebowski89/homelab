@@ -41,11 +41,6 @@ prometheus:
   ################################
   # FILESYSTEM
   ################################
-    backend:
-      host_ip: "{{ local_ip }}"
-      published: 19090
-      target: 9090
-      protocol: tcp
   paths:
     - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/prometheus"
       state: directory

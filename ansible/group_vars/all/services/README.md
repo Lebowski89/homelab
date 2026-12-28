@@ -628,7 +628,7 @@ catalog validation rejects it.
 | Option | Type | Required | Default | Runtime | Owner | Description |
 | ------ | ---- | -------- | ------- | ------- | ----- | ----------- |
 | `application_prepare` | Mapping | No | `{}` | Both | `service_prepare` | Selects one registered handler. |
-| `application_prepare.handler` | String enum | No | Empty/no handler | Both | `service_prepare` | `authelia`, `qbittorrent`, `plex`, `bazarr`, `nzbhydra2`, `vaultwarden`, or `romm`. |
+| `application_prepare.handler` | String enum | No | Empty/no handler | Both | `service_prepare` | `authelia`, `qbittorrent`, `plex`, `bazarr`, `nzbhydra2`, `vaultwarden`, `romm`, `haproxy`, or `unifi`. |
 | `application_prepare.bootstrap` | Mapping | Conditional | `{}` | Docker | `service_prepare` | Plex bootstrap settings only. |
 | `application_prepare.bootstrap.enabled` | Strict YAML Boolean | Conditional | None | Docker | `service_prepare` | Allows Plex API/token/claim work only with explicit bootstrap action. |
 | `prep` | Mapping | Conditional | `{}` | Both | `service_prepare` | Handler-specific non-secret preparation input. Bazarr uses it for its PostgreSQL connection. |
@@ -653,6 +653,7 @@ catalog validation rejects it.
 | Bazarr | Creates initial config only when absent, then updates it on deploy/update/recreate. | Derives private Radarr/Sonarr endpoints from the canonical inventory topology; requires PostgreSQL `prep` fields and declared API values; optional subtitle credentials must be paired. |
 | NZBHydra2 | Creates initial YAML only when absent, then manages auth/downloader/indexers on deploy/update/recreate. | Derives the private SABnzbd endpoint from the canonical inventory topology; required values and every optional provider user/API pair must be complete. |
 | RomM | Merges required filesystem structure on deploy/update/recreate/bootstrap; skips edits in check mode. | Requires filesystem hosts and one `files/romm/config.yml` seed copy. Preserves unrelated YAML settings and file permissions. |
+| UniFi | Sets `autoUpdate.includeApplications: false` in the application-owned `firmware.yaml` on deploy/update/recreate/bootstrap; defers only when the config is not initialized yet. | Requires filesystem hosts and the pinned image; preserves unrelated application metadata and file permissions, and verifies the value after writing. |
 | Conditional | Reads or creates a persistent Argon2 token on deploy/update/recreate/bootstrap. | Requires all `paths_vault` fields; partial files are removed after failure. |
 
 Validation occurs before destructive runtime cleanup. Outputs reset per service.
