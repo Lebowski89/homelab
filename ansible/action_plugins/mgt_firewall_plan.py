@@ -103,6 +103,12 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 continue
             pg_config = cfg.get("postgres", {})
             pg_enabled, pg_client = DECL.postgres_flags(pg_config, key)
+            pg_destination = {field: pg_config[field] for field in ("host", "host_inventory", "port") if field in pg_config}
+            if pg_destination:
+                rendered_destination = template(pg_destination, {})
+                if not isinstance(rendered_destination, Mapping):
+                    raise ValueError(f"{key}: PostgreSQL destination metadata must be a mapping")
+                pg_config = {**pg_config, **rendered_destination}
             projection = {
                 "name": cfg.get("name", key),
                 "hosts": cfg.get("deploy", {}).get("hosts"),

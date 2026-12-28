@@ -287,6 +287,70 @@ def test_postgres_provider_callers_require_matching_destination_and_strict_boole
     ]
 
 
+def test_postgres_destination_metadata_is_templated_without_rendering_other_service_fields():
+    def service(name, **extra):
+        return {
+            "name": name,
+            "runtime": "podman",
+            "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-" + name}},
+            **extra,
+        }
+
+    services = {
+        "database": service(
+            "database",
+            ports={
+                "postgres": {
+                    "exposure": "private",
+                    "callers": "postgres_clients",
+                    "published": 5432,
+                    "target": 5432,
+                }
+            },
+        ),
+        "literal": service("literal", postgres={"enable": False, "client": True, "host": "192.0.2.48", "port": 5432}),
+        "templated-host-port": service(
+            "templated-host-port",
+            environment={"POISON": "{{ lookup('must_not_run') }}"},
+            infisical={"secrets_map": [{"var": "postgres_pass", "path": "/secret"}]},
+            postgres={
+                "enable": False,
+                "client": True,
+                "host": "{{ hostvars['manager'].local_ip }}",
+                "port": "{{ 5432 }}",
+                "user_var": "{{ lookup('must_not_run') }}",
+                "password_var": "{{ lookup('must_not_run') }}",
+            },
+        ),
+        "templated-inventory": service(
+            "templated-inventory", postgres={"enable": False, "client": True, "host_inventory": "{{ 'manager' }}", "port": 5432}
+        ),
+        "templated-wrong-port": service(
+            "templated-wrong-port", postgres={"enable": False, "client": True, "host_inventory": "manager", "port": "{{ 5433 }}"}
+        ),
+        "templated-wrong-host": service(
+            "templated-wrong-host",
+            postgres={"enable": False, "client": True, "host": "{{ hostvars['rocky'].local_ip }}", "port": 5432},
+        ),
+    }
+    rendered_destinations = []
+
+    def guarded_template(value, defaults=None):
+        if isinstance(value, dict) and value and set(value) <= {"host", "host_inventory", "port"}:
+            rendered_destinations.append(deepcopy(value))
+            assert "must_not_run" not in str(value) and "POISON" not in str(value)
+        return template(value, defaults)
+
+    plan = PLAN.build_plan(services, "manager", guarded_template, [], INVENTORY)
+    endpoint = next(entry for entry in plan["endpoints"] if "database/postgres" in entry["ids"])
+    assert endpoint["callers"] == ["controller", "literal", "recovery", "templated-host-port", "templated-inventory"]
+    assert {tuple(sorted(value)) for value in rendered_destinations if "host" in value or "host_inventory" in value} >= {
+        ("host", "port"),
+        ("host_inventory", "port"),
+    }
+    assert all(not ({"environment", "infisical", "secrets_map"} & set(value)) for value in rendered_destinations)
+
+
 def test_effective_target_overrides_and_separate_proxy_metrics_callers():
     services = synthetic()
     result = PLAN.build_plan(services, "manager", template, [], INVENTORY)

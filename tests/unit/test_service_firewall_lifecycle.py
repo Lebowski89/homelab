@@ -2817,7 +2817,7 @@ def test_real_rocky_traefik_and_custom_guard_declarations_match_supported_policy
     assert haproxy_plan["callers"]["haproxy"]["binding"]["mode"] == "rootless"
 
 
-def test_access_only_firewall_plan_skips_main_transaction_but_runs_access_reconciliation(monkeypatch):
+def test_access_only_firewall_plan_skips_main_transaction_when_no_publications_are_owned(monkeypatch):
     from ansible.plugins.action import ActionBase
 
     monkeypatch.setattr(ActionBase, "run", lambda *args: {})
@@ -2837,8 +2837,11 @@ def test_access_only_firewall_plan_skips_main_transaction_but_runs_access_reconc
     calls = []
 
     def execute(**kwargs):
-        calls.append(kwargs)
-        return {"rc": 0, "stdout": json.dumps({"changed": False})}
+        data = json.loads(kwargs["module_args"]["stdin"])
+        calls.append((data["phase"], data["units"]))
+        if data["phase"] == "ownership":
+            return {"rc": 0, "stdout": json.dumps({"changed": False, "owned_publications": False})}
+        raise AssertionError("main transaction must not run without installed ownership")
 
     action._execute_module = execute
     task_vars = {"hostvars": {"manager": {"ansible_python_interpreter": sys.executable}}}
@@ -2846,10 +2849,140 @@ def test_access_only_firewall_plan_skips_main_transaction_but_runs_access_reconc
         action._task = SimpleNamespace(args={"phase": phase, "plan": plan, "inventory_host": "manager"}, check_mode=False)
         result = action.run(task_vars=task_vars)
         assert result == {"changed": False}
-    assert calls == []
+    assert [phase for phase, _ in calls] == ["ownership"] * 7
+    assert all(units == {} for _, units in calls)
+
+    calls.clear()
+
+    def access_execute(**kwargs):
+        data = json.loads(kwargs["module_args"]["stdin"])
+        calls.append(data["phase"])
+        return {"rc": 0, "stdout": json.dumps({"changed": False})}
+
+    action._execute_module = access_execute
     action._task = SimpleNamespace(args={"phase": "access_remove", "plan": plan, "inventory_host": "manager"}, check_mode=False)
     result = action.run(task_vars=task_vars)
-    assert result["changed"] is False and len(calls) == 1
+    assert result["changed"] is False and calls == ["access_remove"]
+
+
+def test_access_only_firewall_plan_runs_main_transaction_when_publications_are_owned(monkeypatch):
+    from ansible.plugins.action import ActionBase
+
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    action = object.__new__(ACTION.ActionModule)
+    plan = {
+        "managed": True,
+        "access_only": True,
+        "profile": {"manager": "mgt"},
+        "service": "newapp",
+        "runtime": identity("newapp"),
+        "action": "deploy",
+        "endpoints": [],
+        "callers": {},
+        "inventory": {"manager": "192.0.2.48"},
+        "token": "access-only",
+    }
+    calls = []
+
+    def execute(**kwargs):
+        data = json.loads(kwargs["module_args"]["stdin"])
+        calls.append((data["phase"], data["units"]))
+        if data["phase"] == "ownership":
+            return {"rc": 0, "stdout": json.dumps({"changed": False, "owned_publications": True})}
+        assert data["phase"] == "finish"
+        return {"rc": 0, "stdout": json.dumps({"changed": True, "families": [4, 6]})}
+
+    action._execute_module = execute
+    action._task = SimpleNamespace(args={"phase": "finish", "plan": plan, "inventory_host": "manager"}, check_mode=False)
+    result = action.run(task_vars={"hostvars": {"manager": {"ansible_python_interpreter": sys.executable}}})
+    assert result["changed"] is True
+    assert [phase for phase, _ in calls] == ["ownership", "finish"]
+    assert calls[0][1] == {} and calls[1][1]
+
+
+def test_ownership_inspection_detects_installed_owned_staged_and_manual_publications(tmp_path, monkeypatch):
+    class OwnershipStore:
+        def __init__(self, policy_path, policy):
+            self.policy_path = policy_path
+            self.policy = policy
+
+        @contextmanager
+        def lock(self):
+            yield
+
+        def read(self):
+            return deepcopy(self.policy)
+
+    request = {
+        "host": "manager",
+        "address": "192.0.2.48",
+        "service": "newapp",
+        "runtime": identity("newapp"),
+        "action": "deploy",
+        "profile": "mgt",
+        "root": "/etc/skynet-mgt-firewall",
+    }
+    data = {"request": request, "phase": "ownership", "token": "op", "helper": "", "units": {}}
+    policy_path = tmp_path / "policy.json"
+    base = {
+        "schema": 1,
+        "inventory_host": "manager",
+        "inventory_address": "192.0.2.48",
+        "endpoints": [],
+        "callers": {},
+        "managed_services": {},
+    }
+
+    def inspect(policy, exists=True):
+        if exists:
+            policy_path.write_text(json.dumps(policy))
+        store = OwnershipStore(policy_path if exists else tmp_path / "missing.json", policy)
+        monkeypatch.setattr(REMOTE, "Store", lambda *args: store)
+        return REMOTE.run_lifecycle(ENGINE, None, data)
+
+    assert inspect(base, exists=False)["owned_publications"] is False
+    assert inspect({**base, "managed_services": {"newapp": {"ports": [18010]}}})["owned_publications"] is True
+    assert inspect({**base, "managed_services": {"newapp": {"ports": [], "staged_ports": [18010]}}})["owned_publications"] is True
+    assert inspect({**base, "endpoints": [{"port": 18010, "service": "newapp"}]})["owned_publications"] is True
+    assert inspect({**base, "egress": [{"owner": "newapp", "ids": ["newapp/egress"]}]})["owned_publications"] is True
+    assert (
+        inspect({**base, "managed_services": {"unrelated": {"ports": [18010]}}, "endpoints": [{"port": 18010, "service": "unrelated"}]})[
+            "owned_publications"
+        ]
+        is False
+    )
+
+
+def test_access_only_transition_withdraws_existing_publications_and_recovers_after_failure(tmp_path, monkeypatch):
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    initial = request("utility", 18010)
+    unrelated = request("other", 18020)
+    for desired in (initial, unrelated):
+        ENGINE.transact(store, desired, "stage", desired["service"], lambda _: None)
+        ENGINE.transact(store, desired, "finish", desired["service"], lambda _: None)
+    unrelated_endpoint = deepcopy(next(entry for entry in store.current["endpoints"] if entry["port"] == 18020))
+    transition = {**initial, "endpoints": [], "callers": {}, "providers": [], "action": "deploy"}
+    ENGINE.transact(store, transition, "stage", "transition", lambda _: None)
+    assert any(entry["port"] == 18010 for entry in store.current["endpoints"])
+    assert store.current["managed_services"]["utility"]["ports"] == [18010]
+
+    def listener_remains(phase):
+        if isinstance(phase, tuple) and phase[0] == "obsolete_absent":
+            raise RuntimeError("obsolete publication still has a listener; protection retained")
+
+    with pytest.raises(RuntimeError, match="still has a listener"):
+        ENGINE.transact(store, transition, "finish", "transition", listener_remains)
+    assert any(entry["port"] == 18010 for entry in store.current["endpoints"])
+    assert store.current["managed_services"]["utility"]["pending"] is True
+    assert unrelated_endpoint in store.current["endpoints"]
+
+    observed = []
+    ENGINE.transact(store, transition, "finish", "transition", observed.append)
+    assert ("obsolete_absent", [18010]) in observed
+    assert not any(entry["port"] == 18010 for entry in store.current["endpoints"])
+    assert unrelated_endpoint in store.current["endpoints"]
+    assert store.current["callers"]["proxy"] == [unrelated["callers"]["proxy"]["binding"]]
+    assert "utility" not in store.current["managed_services"] or not store.current["managed_services"]["utility"].get("pending")
 
 
 def _synthetic_postgres_firewall_catalog(client_flag):
