@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/11/16 |
+| Readme update        | 2026/12/29 |
 
 
 
@@ -19,7 +19,15 @@
 
 
 
+### Defaults
 
+**These are static variables with lower priority**
+
+#### File: defaults/main.yml
+
+| Var          | Type         | Value       |
+|--------------|--------------|-------------|
+| [opentofu_controller_host](defaults/main.yml#L4)   | str | `{{ opentofu_primary_manager ¦ default(services_controller_host) }}` |    
 
 
 
