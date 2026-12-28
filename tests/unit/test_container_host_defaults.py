@@ -177,7 +177,9 @@ def test_netbox_inventory_preserves_unrelated_connection_grouping_and_priority_c
     compose = inventory["compose"]
 
     assert compose["ansible_host"] == ("custom_fields['tailscale_ip'] | default(primary_ip4.address | regex_replace('/.*', ''), true)")
-    assert compose["ansible_user"] == "custom_fields['ansible_user'] | default('mgt', true)"
+    assert compose["ansible_user"] == "custom_fields['ansible_user'] | default('rocky', true)"
+    assert render_expression(compose["ansible_user"], custom_fields={}) == "rocky"
+    assert render_expression(compose["ansible_user"], custom_fields={"ansible_user": "workstation-user"}) == "workstation-user"
     assert compose["ansible_port"] == "custom_fields['ssh_port'] | default('22', true)"
     assert compose["local_ip"] == "primary_ip4.address | regex_replace('/.*', '')"
     assert compose["keepalived_priority_dns_vip_a"] == ("custom_fields['keepalived_priority_dns_vip_a'] | default(omit, true)")

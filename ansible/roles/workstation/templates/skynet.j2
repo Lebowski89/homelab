@@ -99,11 +99,12 @@ Role/action examples:
   skynet run worker-backend-firewall check
   skynet remove worker-backend-firewall
 
-NetBox operations always use the static mgt SSH inventory and bootstrap.yml,
+NetBox operations always use the static controller SSH inventory and bootstrap.yml,
 including when NetBox is down. They load the existing encrypted NetBox Vault
 file using VAULT_PASS_FILE. Ordinary service commands still use NetBox inventory.
 Create ansible/inventory/netbox-bootstrap.yml from its .sample once per machine;
-fill in mgt's verified numeric addresses. The populated inventory is gitignored.
+fill in the retained controller's verified numeric addresses. The populated
+inventory is gitignored.
 
 Workstation credentials setup runs locally without NetBox or saved password files.
 It prompts only for missing files: the existing Ansible Vault encryption password

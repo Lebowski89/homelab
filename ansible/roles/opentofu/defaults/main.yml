@@ -1,2 +1,4 @@
 ---
 # Binary installation belongs to workstation; this role configures Proxmox API access.
+# Canonical controller target; legacy opentofu_primary_manager remains accepted.
+opentofu_controller_host: "{{ opentofu_primary_manager | default(services_controller_host) }}"

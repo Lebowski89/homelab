@@ -1,15 +1,20 @@
 ---
 # Copy to netbox-bootstrap.yml (gitignored) and fill in verified numeric IPs.
-# Use the existing mgt connection details; never substitute the workstation.
-# Host variables supply the SSH user. Application settings and secrets stay separate.
+# Use the retained controller connection details; never substitute the workstation.
+# Host variables supply the runtime interpreter; application settings and secrets
+# stay separate. The recovery target preserves the accepted Rocky placement roots.
 all:
   children:
     service_recovery:
       hosts:
-        mgt:
+        rocky:
           ansible_connection: ssh
-          ansible_host: REPLACE_WITH_MGT_NUMERIC_SSH_IP
-          ansible_user: "{{ docker_user }}"
+          ansible_host: REPLACE_WITH_CONTROLLER_NUMERIC_SSH_IP
+          ansible_user: rocky
           ansible_port: 22
-          local_ip: REPLACE_WITH_MGT_NUMERIC_LAN_IP
-          recovery_application_host: mgt
+          local_ip: REPLACE_WITH_CONTROLLER_NUMERIC_LAN_IP
+          container_host_puid: "1000"
+          container_host_pgid: "1000"
+          container_host_appdata_root: /mnt/firecuda/appdata
+          container_host_data_root: /mnt/matrix/data
+          recovery_application_host: rocky

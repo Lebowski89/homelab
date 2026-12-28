@@ -666,3 +666,10 @@ locals {
     )
   }
 }
+
+locals {
+  controller_host = one([
+    for host_key, host in local.base_hosts : host_key
+    if contains(try(host.tags, []), "service_controller")
+  ])
+}

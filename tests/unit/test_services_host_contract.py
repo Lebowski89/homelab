@@ -273,6 +273,20 @@ def test_limited_update_preflight_resolves_application_timezone_without_controll
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("controller", ["rocky", "controller", "manager"])
+def test_opentofu_primary_manager_follows_discovered_controller(controller):
+    group_vars = yaml.safe_load((REPO_ROOT / "ansible/group_vars/all/opentofu.yml").read_text())
+    role_defaults = yaml.safe_load((REPO_ROOT / "ansible/roles/opentofu/defaults/main.yml").read_text())
+    environment = NativeEnvironment(undefined=StrictUndefined)
+    manager = environment.from_string(group_vars["opentofu_primary_manager"]).render(services_controller_host=controller)
+    canonical = environment.from_string(role_defaults["opentofu_controller_host"]).render(
+        opentofu_primary_manager=manager, services_controller_host=controller
+    )
+    assert manager == controller
+    assert canonical == controller
+    assert group_vars["opentofu_pve_host"] == "pve1"
+
+
 def test_netbox_terraform_config_context_matches_inventory_topology_contract():
     main = (REPO_ROOT / "terraform/netbox/main.tf").read_text()
     locals_source = (REPO_ROOT / "terraform/netbox/locals.tf").read_text()
