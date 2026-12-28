@@ -275,7 +275,7 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
     # Use the placement under which the Rocky runtime baseline was accepted.
     variables = context() | {"services_controller_host": "rocky", "inventory_hostname": "rocky"}
     variables["local_ip"] = variables["hostvars"]["rocky"]["local_ip"]
-    held, rootful_networks = set(), set()
+    held, rootful_networks, automatic = set(), set(), set()
     items = [
         entry
         for entry in catalog_items(services, "rocky")
@@ -312,21 +312,22 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
                 # allocations; their real IDs must be checked before reboot.
                 if "host_id" in execution:
                     assert f"user@{execution['host_id']}.service" in ordered_units
-                if template == "container.container.j2" and "WantedBy=default.target" not in quadlet:
-                    held.add(service["unit_name"])
-    assert held == {"sportarr", "unpackerr"}
+                if template == "container.container.j2":
+                    if "WantedBy=default.target" in quadlet:
+                        automatic.add(service["unit_name"])
+                    else:
+                        held.add(service["unit_name"])
+    assert not held
+    assert {"sportarr", "unpackerr"} <= automatic
     for tags, run_all in [(["update"], True), (["update", "arrs", "torrents"], False)]:
         selected = CATALOG.service_catalog_select(items, tags, run_all=run_all, action="update")["selected"]
-        assert selected and held.isdisjoint(entry["name"] for entry in selected)
-    for name in held:
-        selected = CATALOG.service_catalog_select(items, ["update", name], action="update")["selected"]
-        assert [entry["name"] for entry in selected] == [name]
+        assert {"sportarr", "unpackerr"} <= {entry["name"] for entry in selected}
     accepted_networks = {"blackbox-exporter-network.service", "qbittorrent-network.service"}
     assert accepted_networks <= rootful_networks
     assert accepted_networks <= ordered_units
 
 
-def test_worker_routes_match_unique_published_ports_without_changing_container_listeners():
+def test_legacy_worker_routes_and_qbittorrent_keep_their_listener_contracts():
     services = catalog()
     selected = worker_backend_entries(services)
     allocated = set()
@@ -353,24 +354,6 @@ def test_worker_routes_match_unique_published_ports_without_changing_container_l
             inventory_hosts=context()["hostvars"],
         )
         assert result["backend_url"] == f"http://{context()['hostvars'][target_host]['local_ip']}:{port['published']}"
-        if item["name"] == "qbittorrent":
-            env = Environment(loader=FileSystemLoader(ROOT / "ansible/roles/service_common/templates"), undefined=StrictUndefined)
-            rendered = env.get_template("configs/qbittorrent/qBittorrent.env.j2").render(
-                service_common_service=cfg, services_lan_cidr="192.0.2.0/24"
-            )
-            assert f"WEBUI_PORTS={port['target']}/tcp,{port['target']}/udp" in rendered
-            conf = env.get_template("configs/qbittorrent/qBittorrent.conf.j2").render(
-                service_common_service=cfg,
-                service_common_infisical_values={"qbittorrent_user": "NONPRODUCTION", "qbittorrent_api": "NONPRODUCTION_API"},
-                service_common_template_vars={"qbittorrent_pass_pbkdf2": "NONPRODUCTION"},
-                **context(),
-            )
-            assert f"WebUI\\Port={port['target']}" in conf
-            assert "WebUI\\APIKey=NONPRODUCTION_API" in conf
-            assert f"Session\\DefaultSavePath={cfg['volumes']['media']['target']}/completed" in conf
-            assert f"Session\\TempPath={cfg['volumes']['media']['target']}/incoming" in conf
-            assert "172.98.0.0/24;192.0.2.10" in conf
-    assert allocated
     for name in ["haproxy", "alloy"]:
         worker = CATALOG.service_catalog_merge_target(services[name], "workers")
         assert worker["runtime"] == "docker"
@@ -1049,12 +1032,38 @@ def test_data_acknowledgement_uses_actual_service_name_and_strict_boolean():
         {"acl": [True]},
         {"ownership_transition": "true"},
         {"ownership_transition": 1},
+        {"restored_data": True},
+        {"restored_data": "true"},
+        {"ownership_transition": True, "restored_data": "true"},
+        {"ownership_transition": True, "restored_data": 1},
     ],
 )
 def test_invalid_requirement_declarations_fail_even_for_planning_and_recovery(requirements):
     for action, check in [("deploy", True), ("remove", False), ("drift", False)]:
         with pytest.raises(AnsibleFilterError):
             COMMON.service_common_requirements_validate({"operational_requirements": requirements}, "fake", action, {}, check)
+
+
+def test_restored_data_requires_strict_boolean_and_ownership_transition():
+    assert COMMON.service_common_requirements_normalize({"ownership_transition": True, "restored_data": True}) == {
+        "acl": [],
+        "ownership_transition": True,
+        "restored_data": True,
+    }
+    with pytest.raises(AnsibleFilterError, match="requires ownership_transition"):
+        COMMON.service_common_requirements_normalize({"restored_data": True})
+    assert COMMON.service_common_requirements_normalize({"ownership_transition": True, "restored_data": False}) == {
+        "acl": [],
+        "ownership_transition": True,
+        "restored_data": False,
+    }
+    for value in [None, "true", 1, []]:
+        with pytest.raises(AnsibleFilterError, match="restored_data"):
+            COMMON.service_common_requirements_normalize({"ownership_transition": True, "restored_data": value})
+    service = {"operational_requirements": {"ownership_transition": True, "restored_data": True, "acl": []}}
+    with pytest.raises(AnsibleFilterError, match="services_rootless_data_ready"):
+        COMMON.service_common_requirements_validate(service, "fake", "deploy", {})
+    assert COMMON.service_common_requirements_validate(service, "fake", "deploy", {"services_rootless_data_ready": {"fake": True}})
 
 
 def test_planning_removal_drift_and_account_only_preparation_need_no_deployment_acknowledgements():
@@ -1078,6 +1087,7 @@ def test_planning_removal_drift_and_account_only_preparation_need_no_deployment_
 
 def test_real_service_and_batch_selection_keep_requirements_after_all_configuration_tags_are_removed():
     services = catalog()
+    services["alloy"]["targets"]["workers"]["enabled"] = True
     # This migration exercises container protection, independently of optional
     # native inventory groups (which no longer implicitly disable entries).
     effective = catalog_items(services, "mgt", runtimes=["docker", "podman"])
@@ -1131,8 +1141,8 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
     selected = mgt_entries(services) + worker_backend_entries(services)
     for item in selected:
         cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), context())
-        # These five retain their already published listener contracts.
-        if not cfg.get("ports") or item["name"] in {"adminer", "forgejo", "homepage", "thelounge", "unifi"}:
+        # These two retain their already published listener contracts.
+        if not cfg.get("ports") or item["name"] in {"forgejo", "unifi"}:
             continue
         ports = list(cfg["ports"].values()) if isinstance(cfg["ports"], dict) else cfg["ports"]
         if any("exposure" in port for port in ports):
@@ -1178,6 +1188,61 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
     assert "PublishPort=192.0.2.10:18084:8082/tcp" in render_container(normalized)
     with pytest.raises(AnsibleFilterError, match="services_mgt_backend_acl_ready"):
         COMMON.service_common_requirements_validate(traefik, "traefik", "deploy", {"services_rootless_data_ready": {"traefik": True}})
+
+
+@pytest.mark.parametrize("service", ["adminer", "autobrr", "homepage", "syncthing", "thelounge"])
+def test_new_private_web_publication_on_rocky_is_managed_for_traefik_only(service):
+    variables = context()
+    planned = DECLARATIONS.plan(
+        service,
+        effective_firewall_catalog(variables, "rocky"),
+        "rocky",
+        ["unraid", "plex"],
+        variables["hostvars"],
+        include_providers=False,
+        groups=variables["groups"],
+    )
+    assert planned["managed"]
+    (endpoint,) = planned["endpoints"]
+    assert endpoint["callers"] == ["traefik"]
+
+
+def test_syncthing_dispatch_renders_an_authenticated_ui_without_file_sharing():
+    variables = context()
+    rocky_address = variables["hostvars"]["rocky"]["local_ip"]
+    variables.update(services_controller_host="rocky", local_ip=rocky_address)
+    entries = catalog_items(catalog(), "rocky")
+    selected = CATALOG.service_catalog_select(entries, ["deploy", "syncthing"], action="deploy", dispatch_hosts=["rocky"])["selected"]
+    (entry,) = selected
+    assert entry["dispatch_host"] == "rocky" and entry["runtime"] == "podman"
+    cfg = resolve(CATALOG.service_catalog_merge_target(catalog()["syncthing"], None), variables)
+    normalized = PODMAN.podman_service_normalize(cfg, "syncthing")
+    quadlet = render_container(normalized)
+    assert [line for line in quadlet.splitlines() if line.startswith("PublishPort=")] == [f"PublishPort={rocky_address}:22618:8384/tcp"]
+    (bind,) = [line for line in quadlet.splitlines() if line.startswith("Volume=")]
+    assert ":/config:" in bind
+    route = COMMON.service_common_traefik_context(
+        name="syncthing",
+        service=cfg,
+        internal_zone="int.example.test",
+        target_hosts=["rocky"],
+        inventory_hosts=variables["hostvars"],
+    )
+    assert route["backend_url"] == f"http://{rocky_address}:22618"
+    assert route["authelia_enabled"]
+
+
+def test_podman_route_path_follows_traefik_inventory_root():
+    services = yaml.safe_load((ROOT / "ansible/group_vars/all/podman.yml").read_text())
+    variables = {
+        "podman_services_traefik_delegate": "rocky",
+        "inventory_hostname": "plex",
+        "hostvars": {
+            "rocky": {"container_host_appdata_root": "/mnt/firecuda/appdata"},
+            "plex": {"container_host_appdata_root": "/opt"},
+        },
+    }
+    assert resolve(services["podman_services_traefik_dynamic_dir"], variables) == "/mnt/firecuda/appdata/traefik/dynamic"
 
 
 @pytest.mark.integration

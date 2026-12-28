@@ -206,7 +206,7 @@ Perform the reboot acceptance only after sections 1-4 pass:
 1. Confirm the fresh recovery points and protected-mirror cycle are verified.
 2. Confirm the storage-boot configuration, installed unit and isolated
    rehearsal are accepted. Verify boot-persistent linger, generated
-   default-target membership, the held inactive services, and the accepted
+   default-target membership (including Sportarr and Unpackerr), and the accepted
    service placement before scheduling the reboot.
 3. Exclude or record an approved pause of backup maintenance timers for the
    full reboot window, including catch-up executions, and record the exact

@@ -9,10 +9,18 @@ The shared service catalogue in `ansible/group_vars/all/services/*.yml` is runti
 
 ## Operating selectors and recovery
 
-Use an exact service/target for routine changes. `haproxy` and `alloy` select
-both worker and mgt targets; `mgt-haproxy` / `mgt-collector` and
-`haproxy-workers` / `alloy-workers` select one side. Keep worker placement
-exclusions. Authelia's base selector includes its cache; inspect effective target
+Use an exact service/target for routine changes. Base selectors such as
+`haproxy` and `alloy` select enabled targets; `mgt-haproxy` / `mgt-collector`
+select their container targets, while `alloy-native` selects native Alloy.
+The legacy `haproxy:workers` and `alloy:workers` targets are disabled.
+Their worker selectors do not select an enabled deployment and are not routine
+update instructions. Re-enabling either target requires a deliberate rollback
+decision, retained placement exclusions and the source Swarm manager's reviewed
+inventory/controller context. Explicit `remove` with either target identity
+still selects the disabled target through that source-manager context; it does
+not require re-enabling deployment. Before restoring HAProxy workers, follow the
+[worker firewall rollback requirements](worker-backend-firewall.md#scope-and-ownership).
+Authelia's base selector includes its cache; inspect effective target
 selection before changing a member. Bootstrap NetBox/Infisical recovery remains
 independent through `ansible/bootstrap.yml` and explicit private Vault inputs.
 
@@ -165,6 +173,10 @@ bind roots stop maintenance for consistent restoration. New/changed mappings or 
 unmanaged stores and legacy state without sufficient ownership evidence retain
 the explicit per-service transition gate; do not set it until the transition is
 actually proved. A running unit or a path's existence alone grants no exemption.
+A restored migration can also declare `restored_data: true` alongside
+`ownership_transition: true`; an absent or empty writable bind root is then not a
+fresh-store exemption, and the per-service acknowledgement remains required
+until managed, unchanged execution is recorded.
 
 Managed endpoints are compared with the current installed firewall policy and
 its expected callers before secret preflight, file preparation or runtime stops.
@@ -499,12 +511,13 @@ former Docker stack, external overlay, Swarm profile, and placement constraint
 are not carried into Podman. Its Quadlets live under
 `/var/lib/podman-adminer/.config/containers/systemd`, and its image, container,
 and managed `adminer.network` bridge live only in that account's Podman storage.
-It publishes container port 8080 as host port 18080 on the controller
-`local_ip`. The common Traefik route uses that host endpoint, so it does not
-depend on cross-runtime network attachment.
+It publishes container port 8080 as a private host port 18080 on the controller
+`local_ip`. The managed firewall allows Traefik to reach that endpoint. The
+Podman adapter renders the route under the delegated Traefik host's inventory
+appdata root, including when the application runs on another host.
 
-The declaration has no persistent volume or native secret. Its Infisical entry
-remains lookup-only for the private route zone. `systemd` retains the intended
+The declaration has no persistent volume or native secret. The private route
+zone comes from the service inventory contract. `systemd` retains the intended
 on-failure restart policy with a ten-second delay. Repository tests prove the
 effective catalog selection, common check-mode lookup shape, host-backed
 Traefik address, generated user Quadlet, account isolation, and transition

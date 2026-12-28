@@ -11,7 +11,7 @@ adminer:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: docker.io/library/adminer:6.3.2
+  image: docker.io/library/adminer:5.5.1@sha256:890cffec7caa20159fb6f68c1a521b2e5879f7314f4845d4ebca7cc1cf145971
   ################################
   # CONNECTIVITY
   ################################
@@ -20,7 +20,10 @@ adminer:
       driver: bridge
       external: false
   ports:
-    - host_ip: "{{ local_ip }}"
+    backend:
+      exposure: private
+      callers: [traefik]
+      host_ip: "{{ local_ip }}"
       published: 18080
       target: 8080
       protocol: tcp

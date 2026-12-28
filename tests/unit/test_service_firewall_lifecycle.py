@@ -1470,6 +1470,29 @@ def test_only_inspected_empty_bind_storage_avoids_an_existing_data_transition(mo
         assert not calls
 
 
+@pytest.mark.parametrize("exists,matched", [(False, 0), (True, 0), (True, 1)])
+def test_restored_data_never_uses_an_empty_or_missing_bind_as_a_fresh_store(monkeypatch, exists, matched):
+    from ansible.plugins.action import ActionBase
+
+    check = load("ansible/action_plugins/service_operational_check.py", "lifecycle_restored_storage_test")
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    action = object.__new__(check.ActionModule)
+    metadata = {
+        "name": "syncthing",
+        "operational_requirements": {"acl": [], "ownership_transition": True, "restored_data": True},
+        "volumes": {"config": {"type": "bind", "source": "/nonproduction/restored", "read_only": False}},
+    }
+    action._task = SimpleNamespace(check_mode=False, args={"phase": "ownership", "metadata": metadata})
+    action.runtime = lambda *args: {"managed": False}
+    action.module = lambda name, args: {
+        "stat": {"exists": exists, "isdir": True},
+        "matched": matched,
+        "skipped_paths": {},
+    }
+    result = action.run(task_vars={})
+    assert result["ownership_transition"] is False
+
+
 def test_new_rootful_podman_caller_can_wait_without_inventing_a_container_identity():
     binding = {"kind": "service", "runtime": "podman", "phase": "podman", "mode": "rootful", "selector": "future"}
     with pytest.raises(MGT.FW.MissingRuntimeCaller):

@@ -25,6 +25,7 @@ alloy:
     TZ: "{{ timezone }}"
   targets:
     workers:
+      enabled: false # Rocky now collects production worker logs through native Alloy.
       tags:
         - docker-workers
         - alloy-workers

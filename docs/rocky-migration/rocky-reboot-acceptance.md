@@ -20,7 +20,7 @@ before this test. Confirm:
 - the isolated application-state stream and the Fedora-media protected mirror
   have verified recovery points and successful restore validation;
 - the storage-boot configuration, installed unit and isolated rehearsal passed;
-- the sole mount path, guarded Quadlet ordering, linger and manual-start
+- the sole mount path, guarded Quadlet ordering, linger and automatic-start
   policy pass the [read-only boot checks](#read-only-boot-checks);
 - a limited catalogue preview resolves application timezone without
   controller facts and selects only the intended dispatch hosts; controller
@@ -109,9 +109,8 @@ Do not start this test while any prerequisite is failing or deferred.
    - Confirm all application bind guards are present and no running unit
      references an unapproved mount.
    - Confirm accepted rootless accounts linger and their intended units are in
-     their user manager's `default.target`. Verify that Sportarr and Unpackerr
-     are inactive and have no default-target dependency, including stale
-     administrator-created links. Record the transitional PostgreSQL proxy
+     their user manager's `default.target`. Include Sportarr and Unpackerr
+     in the expected boot set. Record the transitional PostgreSQL proxy
      separately under its actual runtime owner until its handover is accepted.
    - Record the current next-run times for Rocky
      publish/mirror/maintain/restore, Fedora publish, Blacktop mirror wake,
@@ -173,8 +172,8 @@ Every check must pass before automatic startup is considered:
    - Rootful and rootless Podman services return to their accepted active set
      (3 rootful and 34 rootless in the acceptance record, with the transitional
      PostgreSQL proxy reconciled against that record separately). Verify manager
-     linger, UID identities and current health. Sportarr and Unpackerr remain
-     inactive. A manual login, starting a user manager or target, or restarting
+     linger, UID identities and current health, including Sportarr and Unpackerr.
+     A manual login, starting a user manager or target, or restarting
      a failed service to reach this state invalidates the attempt.
    - Native DNS/Technitium, Keepalived VIPs, Node Exporter and Alloy are active;
      Traefik private ingress and Authelia authentication answer normally.
@@ -267,8 +266,11 @@ systemctl show "user@$uid.service" -p After
 ```
 
 Expect `Linger=yes`, an active manager ordered after storage, and successful
-active application units wanted by `default.target`. The two held units must be
-loadable but inactive and absent from `Wants` and `Requires`. Compare the actual
+active application units wanted by `default.target`, including Sportarr and
+Unpackerr. Inspect each installed Quadlet at its reported source path and
+confirm its `[Install]` section declares `WantedBy=default.target`; an
+administrator-created dependency alone does not prove the managed boot policy
+has been reconciled. Preserve and verify the pre-start storage guards. Compare the actual
 UIDs, including accounts without a catalogue-pinned UID, against the sequencer's
 `Before=`. Examine the system and user journals from the current boot for any
 failed transient health unit and its owning container. Record legacy rehearsal
