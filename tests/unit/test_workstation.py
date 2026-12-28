@@ -481,7 +481,11 @@ class ActionModule(ActionBase):
             variables.pop("workstation_tools_enabled")
             variables.pop("workstation_opentofu_enabled")
             variables.update(fixture_system_facts=facts, ansible_connection="local")
-            variables.update(services_controller_inventory_group="fixture_controllers", services_storage_inventory_group="fixture_storage")
+            variables.update(
+                services_controller_inventory_group="fixture_controllers",
+                services_storage_inventory_group="fixture_storage",
+                services_legacy_worker_inventory_group="fixture_legacy_worker",
+            )
             variables.update(overrides or {})
             inventory = tmp_path / "inventory.yml"
             children = {"tags_workstation": {"hosts": {"blacktop": variables}}}

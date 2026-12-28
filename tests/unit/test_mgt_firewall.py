@@ -83,6 +83,7 @@ def template(value, defaults=None):
     context = {
         "services_controller_host": "manager",
         "services_storage_host": "storage",
+        "services_legacy_worker_host": "storage",
         "services_plex_host": "media",
         "inventory_hostname": "manager",
         "local_ip": "192.0.2.48",
@@ -2448,6 +2449,7 @@ def test_actual_ansible_loader_guards_readme_and_offline_recovery(tmp_path, oper
     variables = {
         "services_controller_host": "manager",
         "services_storage_host": "storage",
+        "services_legacy_worker_host": "storage",
         "services_plex_host": "media",
         "local_ip": "192.0.2.48",
         "mgt_firewall_operation": "install" if operation == "install-real" else operation,

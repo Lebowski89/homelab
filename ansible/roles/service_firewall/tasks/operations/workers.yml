@@ -4,15 +4,23 @@
   ansible.builtin.assert:
     that:
       - groups[services_controller_inventory_group] | default([]) | length == 1
-      - groups[services_storage_inventory_group] | default([]) | length == 1
-      - groups[services_storage_inventory_group][0] != services_plex_host
-      - groups[services_controller_inventory_group][0] not in [groups[services_storage_inventory_group][0], services_plex_host]
+      - groups[services_controller_inventory_group][0] != services_plex_host
+      - services_legacy_worker_inventory_group is string
+      - services_legacy_worker_inventory_group | trim | length > 0
+      - groups.get(services_legacy_worker_inventory_group, []) | length <= 1
+      - >-
+        groups.get(services_legacy_worker_inventory_group, []) | length == 0 or
+        (groups[services_legacy_worker_inventory_group][0] != services_plex_host and
+         groups[services_controller_inventory_group][0] != groups[services_legacy_worker_inventory_group][0])
+      - >-
+        groups.get(services_legacy_worker_inventory_group, []) | length == 1 or
+        ('worker_backend_firewall_remove' in ansible_run_tags and ansible_limit | default('') == services_plex_host)
   tags: [always]
 
 - name: Service firewall | Workers | Select the inventory hosts and requested operation # noqa var-naming[no-role-prefix]
   ansible.builtin.set_fact:
     services_controller_host: "{{ groups[services_controller_inventory_group][0] }}"
-    services_storage_host: "{{ groups[services_storage_inventory_group][0] }}"
+    services_legacy_worker_host: "{{ groups.get(services_legacy_worker_inventory_group, []) | first | default('') }}"
     worker_backend_firewall_operation: >-
       {{ 'remove' if 'worker_backend_firewall_remove' in ansible_run_tags else
          'check' if 'worker_backend_firewall_check' in ansible_run_tags else 'install' }}
@@ -35,7 +43,7 @@
     service_firewall_profile: workers
     service_firewall_operation: "{{ worker_backend_firewall_operation }}"
   when:
-    - inventory_hostname in [services_storage_host, services_plex_host]
+    - inventory_hostname in [services_legacy_worker_host, services_plex_host]
     - >-
       inventory_hostname in groups['tags_swarm_worker'] | default([]) or
       (worker_backend_firewall_operation == 'remove' and ansible_limit | default('') == inventory_hostname)

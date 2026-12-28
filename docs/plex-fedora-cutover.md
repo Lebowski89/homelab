@@ -179,8 +179,10 @@ Do not enable a Docker
 install or Swarm join on Fedora. Do not activate duplicate application
 writers. The following invocations use the normal NetBox inventory and
 existing become and Vault password files. Confirm the host list first.
-Set `plex_media_nfs_export` to the verified Unraid export from the
-cutover receipt, previously `192.168.80.20:/mnt/user/data/media`.
+Set `plex_media_nfs_export` to the verified NFS export from the current
+recovery receipt. The accepted live value is the Rocky export recorded in
+`ansible/host_vars/plex.yml`; the earlier Unraid export is retained only for
+the separate source rollback.
 
 ```bash
 export ANSIBLE_CONFIG="$PWD/ansible/ansible.cfg"
@@ -317,7 +319,7 @@ file during the switch.
    client stopped. Verify the restored identity from a distinct client.
 2. Install the scoped firewall policy, establish trusted network routes
    and service accounts, and confirm the NFS client mount maps exactly
-   to the Unraid export. The transcode path stays RAM-backed. Check a
+   to the configured verified export. The transcode path stays RAM-backed. Check a
    representative library file as the Plex application user before
    starting a writer. The Podman storage contract requires the exact
    native NFS source before filesystem preparation and every start.
@@ -442,11 +444,11 @@ file during the switch.
 ### Recover Plex after an NFS timeout at boot
 
 The mount has a 30-second startup timeout. When it fails during boot,
-the dependency failure leaves Plex stopped. After Unraid is serving
-the library again, run on Fedora with `plex_media_nfs_export` set to
-the same verified value used for deployment. The command chain
-restarts the managed Plex service only after the mount and the exact
-export check succeed.
+the dependency failure leaves Plex stopped. After the server named by the
+configured `plex_media_nfs_export` (currently Rocky) is serving the library
+again, run on Fedora with `plex_media_nfs_export` set to the same verified
+value used for deployment. The command chain restarts the managed Plex
+service only after the mount and the exact export check succeed.
 
 ```bash
 : "${plex_media_nfs_export:?set from the verified NFS export receipt}"

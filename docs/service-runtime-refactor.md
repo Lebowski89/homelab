@@ -41,7 +41,7 @@ The canonical target merge recursively combines mappings, appends ordinary addit
 
 ## Common role interface
 
-The required context is explicit: `service_common_name`, `service_common_runtime`, `service_common_action`, `service_common_service`, `service_common_target_hosts`, and `service_common_controller_host`. Ownership, host-specific ownership defaults, application template variables, and Traefik location/zone settings are optional adapter inputs with safe defaults. The canonical service-host contract resolves `services_controller_host` from the validated singleton `tags_service_controller` inventory group and `services_storage_host` from `device_roles_storage`. `services_plex_host` remains an explicit value because NetBox does not yet expose a unique Plex role or tag, and `services_log_root` remains an explicit path. The controller is then passed as `service_catalog_controller_host` at the orchestration boundary; common preflight and Podman routing have no Docker-prefixed manager dependency.
+The required context is explicit: `service_common_name`, `service_common_runtime`, `service_common_action`, `service_common_service`, `service_common_target_hosts`, and `service_common_controller_host`. Ownership, host-specific ownership defaults, application template variables, and Traefik location/zone settings are optional adapter inputs with safe defaults. The canonical service-host contract resolves `services_controller_host` and the compatibility `services_storage_host` input from the validated singleton `tags_service_controller` inventory group because active application data now lives on Rocky. The retained legacy worker identity is resolved separately as `services_legacy_worker_host` from the optional `services_legacy_worker_inventory_group` (default `device_roles_storage`) for supported legacy HAProxy, firewall rollback/removal and optional worker-monitoring paths; routine active-service provisioning does not require that legacy worker group. `services_plex_host` remains an explicit value because NetBox does not yet expose a unique Plex role or tag, and `services_log_root` remains an explicit path. The controller is then passed as `service_catalog_controller_host` at the orchestration boundary; common preflight and Podman routing have no Docker-prefixed manager dependency.
 
 The remaining Docker compatibility alias flows in one direction from this canonical contract: `services_controller_host` to `docker_services_primary_manager`. It remains centralized at early orchestration and the Docker dispatch boundary because the Docker adapter still uses it for manager-owned stack and drift state. Runtime-neutral roles, including PostgreSQL, consume `services_*` directly. The unused `docker_services_plex_host`, `docker_services_unraid_host`, and `docker_services_log_root` Ansible aliases have been removed. Service definitions use neutral names for host-variable references. Existing Swarm placement constraints and host label declarations deliberately retain literal `docker_services_primary_manager`, `docker_services_plex_host`, and `docker_services_unraid_host` node-label values because those strings identify current Docker node labels rather than Ansible variables.
 
@@ -91,8 +91,16 @@ Each selected service declares an optional `application_prepare.handler`. The ha
 Check mode runs declaration, handler, credential-reference, and bootstrap-contract validation. It does not perform Infisical lookups, runtime cleanup, secret generation/materialization, temporary container work, Plex API requests, application configuration mutation, or runtime lifecycle changes.
 
 qBittorrent and qui each have a single service, selected as `qbittorrent` and
-`qui`. Their appdata directories are `<storage-appdata>/qbittorrent` and
-`<storage-appdata>/qui`; qui uses the `qui` PostgreSQL database. Before
+`qui`. Their declared Rocky appdata directories come from
+`hostvars['rocky'].container_host_appdata_root` as `.../qbittorrent` and
+`.../qui`; qui uses the `qui` PostgreSQL database. Services with explicit Rocky
+placement or storage paths (for example Qui's `hostvars['rocky']` paths and
+`deploy.hosts: rocky`, `traefik.backend_host_inventory: rocky`, and
+`postgres.host_inventory: rocky`) do not follow a shared storage-host variable.
+Relocating such a service requires changing its own deployment-host and
+storage-path declarations together; changing `services_storage_host` or
+`services_legacy_worker_host` alone does not redirect those explicit Rocky
+references. Before
 redeployment, stop the previous instances and move any appdata and database
 contents that should be retained to these names. Repository changes do not
 migrate or delete existing directories or databases. qBittorrent credentials

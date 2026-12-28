@@ -193,7 +193,8 @@ class ActionModule(ActionBase):
                 host_listener_plan["dependents"] = declared_dependents(catalog, selected, selected_metadata["name"], controller)
                 host_listener_plan["service"] = selected_metadata["name"]
                 return dict(result, changed=False, ansible_facts={"service_firewall_lifecycle_plan": host_listener_plan})
-            workers = [variables["services_storage_host"], variables["services_plex_host"]]
+            legacy_worker = variables["services_legacy_worker_host"]
+            workers = [host for host in (legacy_worker, variables["services_plex_host"]) if host]
             protected = MGT.build_plan(
                 {key: catalog[key] for key in catalog_keys},
                 controller,

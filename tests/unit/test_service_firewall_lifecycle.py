@@ -1013,7 +1013,12 @@ class ActionModule(fixture.ACTION.ActionModule):
                     "connection": "local",
                     "gather_facts": False,
                     "become": False,
-                    "vars": {"fixture_root": str(tmp_path), "fixture_failure": failure, "services_storage_host": "storage"},
+                    "vars": {
+                        "fixture_root": str(tmp_path),
+                        "fixture_failure": failure,
+                        "services_storage_host": "storage",
+                        "services_legacy_worker_host": "storage",
+                    },
                     "tasks": tasks,
                 }
             ],
@@ -2019,6 +2024,7 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
         "fixture_mode": "Global" if mode == "global" else "Replicated",
         "fixture_stop_fails": stop_fails,
         "services_storage_host": "storage",
+        "services_legacy_worker_host": "storage",
         "docker_services_deploy_stack_type": "swarm",
         "docker_services_deploy_stack_host_effective": "manager",
         "docker_services_deploy_stack_name": "utility",
@@ -2448,6 +2454,7 @@ class ActionModule(f.ACTION.ActionModule):
                         "service_firewall_adapter_plan": plan,
                         "service_firewall_lifecycle_phase": "finish",
                         "services_storage_host": "storage",
+                        "services_legacy_worker_host": "storage",
                     },
                     "tasks": [
                         {

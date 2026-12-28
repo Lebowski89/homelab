@@ -429,6 +429,7 @@ def test_actual_ansible_async_collection_polling_aggregation_and_read_only_check
         "haproxy_preflight_running_rootless_accounts": [],
         "services_controller_host": "manager",
         "services_storage_host": "worker",
+        "services_legacy_worker_host": "worker",
         "services_plex_host": "plex",
         "mgt_firewall_plan": plan,
         "mgt_firewall_active_endpoints": ["homepage/backend"],
