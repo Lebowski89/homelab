@@ -2805,3 +2805,27 @@ def test_egress_rejects_nonlocal_or_container_caller_identity():
     )
     with pytest.raises(ValueError, match="provider egress callers"):
         FW.validate_policy(candidate)
+
+
+@pytest.mark.parametrize(
+    ("subnet", "broader", "address", "host_mask"),
+    [
+        ("192.0.80.0/24", "192.0.80.0/20", "192.0.2.95", "/32"),
+        ("2001:db8:80::/64", "2001:db8:80::/60", "2001:db8::95", "/128"),
+    ],
+)
+def test_owned_audit_preserves_lan_prefixes_and_accepts_serialized_egress_host_masks(subnet, broader, address, host_mask):
+    owned = FW.OWNED
+    desired = {chain: [owned.TERMINAL] for chain in owned.CHAINS["mangle"]}
+    ingress = ["-s", subnet, "-p", "tcp", "--dport", "16502", "-j", "RETURN"]
+    egress = ["-p", "tcp", "-d", address, "--dport", "5432", "-j", "DROP"]
+    desired["SKY-MGT-PRE"].insert(0, ingress)
+    desired["SKY-MGT-OUT"].insert(0, egress)
+    installed = deepcopy(desired)
+    installed["SKY-MGT-OUT"][0][3] += host_mask
+    assert owned.table_patch("mangle", installed, desired)[0] == ""
+
+    installed["SKY-MGT-PRE"][0][1] = broader
+    patch, reorder_only = owned.table_patch("mangle", installed, desired, preserve_counters=True)
+    assert "-F SKY-MGT-PRE" in patch and subnet in patch
+    assert "-F SKY-MGT-OUT" not in patch and not reorder_only
