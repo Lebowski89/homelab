@@ -942,6 +942,7 @@ def test_rootful_normalizes_devices_container_network_namespace_and_shm_size():
         {
             "devices": ["/dev/net/tun:/dev/net/tun"],
             "network_mode": "container:gluetun",
+            "pids_limit": "65536",
             "shm_size": "1GB",
         }
     )
@@ -950,6 +951,7 @@ def test_rootful_normalizes_devices_container_network_namespace_and_shm_size():
 
     assert normalized["container"]["devices"] == ["/dev/net/tun:/dev/net/tun"]
     assert normalized["container"]["network_mode"] == "gluetun.container"
+    assert normalized["container"]["pids_limit"] == 65536
     assert normalized["container"]["shm_size"] == "1gb"
 
 
@@ -997,6 +999,15 @@ def test_podman_shm_size_rejects_invalid_values(shm_size):
     cfg["shm_size"] = shm_size
 
     with pytest.raises(AnsibleFilterError, match=r"portable\.shm_size"):
+        podman_services.podman_service_normalize(cfg, "portable")
+
+
+@pytest.mark.parametrize("pids_limit", [None, True, 0, -1, "", "0", "-1", "1.5", "lots", 1.5, [], {}])
+def test_podman_pids_limit_rejects_invalid_values(pids_limit):
+    cfg = minimal_canonical_cfg()
+    cfg["pids_limit"] = pids_limit
+
+    with pytest.raises(AnsibleFilterError, match=r"portable\.pids_limit"):
         podman_services.podman_service_normalize(cfg, "portable")
 
 
@@ -1686,6 +1697,7 @@ def test_rootless_execution_requires_fully_qualified_exact_image():
     [
         ("devices", ["/dev/null:/dev/null"]),
         ("network_mode", "container:gluetun"),
+        ("pids_limit", 65536),
         ("shm_size", "1gb"),
         ("privileged", True),
     ],

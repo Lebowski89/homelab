@@ -220,6 +220,7 @@ def test_rootful_native_device_container_namespace_and_shm_size_reach_quadlet():
         "image": "ghcr.io/example/portable:1.2.3",
         "devices": ["/dev/net/tun:/dev/net/tun"],
         "network_mode": "container:gluetun",
+        "pids_limit": 65536,
         "shm_size": "1gb",
         "deploy": {"type": "container", "hosts": "podman01", "execution": {"mode": "rootful"}},
     }
@@ -230,6 +231,7 @@ def test_rootful_native_device_container_namespace_and_shm_size_reach_quadlet():
     assert "AddDevice=/dev/net/tun:/dev/net/tun" in rendered
     assert "LogDriver=journald" in rendered
     assert "Network=gluetun.container" in rendered
+    assert "PidsLimit=65536" in rendered
     assert "ShmSize=1gb" in rendered
     assert "PodmanArgs=" not in rendered
 

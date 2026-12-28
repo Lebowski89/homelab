@@ -219,6 +219,7 @@ unifi:
   # RUNTIME/LIFECYCLE
   ################################
   no_new_privileges: false
+  pids_limit: 65536
   deploy:
     type: container
     hosts: "{{ services_controller_host }}"
