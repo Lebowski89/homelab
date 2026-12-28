@@ -28,6 +28,11 @@
 | Var          | Type         | Value       |
 |--------------|--------------|-------------|
 | [opentofu_controller_host](defaults/main.yml#L4)   | str | `{{ opentofu_primary_manager ¦ default(services_controller_host) }}` |    
+| [opentofu_proxmox_venv_path](defaults/main.yml#L7)   | str | `/usr/local/libexec/skynet-proxmox-venv` |    
+| [opentofu_proxmox_venv_python](defaults/main.yml#L8)   | str | `{{ opentofu_proxmox_venv_path }}/bin/python` |    
+| [opentofu_proxmox_python_packages](defaults/main.yml#L9)   | list | `[]` |    
+| [opentofu_proxmox_python_packages.**0**](defaults/main.yml#L10)   | str | `proxmoxer==2.3.0` |    
+| [opentofu_proxmox_python_packages.**1**](defaults/main.yml#L11)   | str | `requests==2.34.2` |    
 
 
 
@@ -41,6 +46,22 @@
 | Name | Module | Has Conditions | Tags |
 | ---- | ------ | -------------- | -----|
 | Configure Proxmox API access | ansible.builtin.include_tasks | True | opentofu,opentofu_pve_user,opentofu_molecule_permissions |
+
+#### File: tasks/sub_tasks/proxmox_python.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Detect Proxmox Python dependencies in the controller interpreter | ansible.builtin.command | False |
+| Record configured controller Python dependency health | ansible.builtin.set_fact | False |
+| Inspect managed Proxmox client interpreter | ansible.builtin.stat | True |
+| Detect Proxmox Python dependencies in the managed virtualenv | ansible.builtin.command | True |
+| Determine whether managed Proxmox dependency provisioning is required | ansible.builtin.set_fact | False |
+| Reject missing Proxmox Python dependencies in check mode | ansible.builtin.fail | True |
+| Ensure managed Proxmox client tooling parent exists | ansible.builtin.file | True |
+| Create managed Proxmox client virtualenv | ansible.builtin.command | True |
+| Install pinned Proxmox client dependencies into managed virtualenv | ansible.builtin.pip | True |
+| Verify managed Proxmox client dependencies import | ansible.builtin.command | True |
+| Select the Proxmox module controller interpreter | ansible.builtin.set_fact | False |
 
 #### File: tasks/sub_tasks/pve_molecule_permissions.yml
 
@@ -76,8 +97,10 @@ exist. Keeping them would permit create/clone without specifying the pool. |
 | Name | Module | Has Conditions | Tags |
 | ---- | ------ | -------------- | -----|
 | Validate the optional Molecule permission-management switch | ansible.builtin.assert | False | opentofu_molecule_permissions |
-| Reconcile declared permissions for existing Molecule tokens | ansible.builtin.include_tasks | True | opentofu_molecule_permissions |
 | Assert required OpenTofu Proxmox user vars are defined | ansible.builtin.assert | False |  |
+| Prepare managed Proxmox Python environment for Proxmox API access | ansible.builtin.include_tasks | False | opentofu,opentofu_pve_user |
+| Prepare managed Proxmox Python environment for Molecule permissions | ansible.builtin.include_tasks | True | opentofu_molecule_permissions |
+| Reconcile declared permissions for existing Molecule tokens | ansible.builtin.include_tasks | True | opentofu_molecule_permissions |
 | Manage Proxmox OpenTofu API objects | block | False |  |
 | Ensure OpenTofu Proxmox role exists | community.proxmox.proxmox_role | False |  |
 | Ensure OpenTofu Proxmox user exists | community.proxmox.proxmox_user | False |  |

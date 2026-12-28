@@ -61,6 +61,13 @@ that a bind contains the intended recovery state. Coordinate withdrawal of
 the native primary/listeners and VIP ownership so only one primary serves
 production DNS, while retaining independent DNS and management access.
 
+Read-only Gate B verification of Rocky's actual delegated interpreter
+(`/usr/bin/python3`, Python 3.12) found `requests` present and `proxmoxer`
+missing. The OpenTofu role now provisions a root-owned managed virtualenv on the
+delegated controller from the pinned controller dependencies before running
+`community.proxmox` modules; no package was installed during repository-only
+validation.
+
 The live VM facts above were recorded in the private migration checkpoint
 (`rocky-pve-config-private.txt`) and the reconciled operations receipt. This
 document intentionally does not contact Proxmox, NetBox or provider APIs.

@@ -100,6 +100,7 @@ def bootstrap(tmp_path):
                         "path": "{{ netbox_base_path }}",
                         "timezone": "{{ netbox_timezone }}",
                         "frontend": "{{ netbox_frontend_address }}",
+                        "traefik_dynamic_dir": "{{ netbox_traefik_dynamic_dir }}",
                         "vault_loaded": "{{ netbox_redis_password == 'NONPRODUCTION-fixture-redis' }}",
                         "domain_loaded": "{{ netbox_domain == 'example.test' }}",
                         "log_root": "{{ services_log_root }}",
@@ -198,12 +199,36 @@ def test_netbox_loads_shared_configuration_and_only_its_vault(bootstrap, executo
         "path": "/srv/application data/netbox" if overrides else "/mnt/firecuda/appdata/netbox",
         "timezone": "UTC" if overrides else "Australia/Melbourne",
         "frontend": "https://netbox.override.internal:10443" if overrides else "https://netbox.example.internal:9443",
+        "traefik_dynamic_dir": "/srv/application data/traefik/dynamic" if overrides else "/mnt/firecuda/appdata/traefik/dynamic",
         "vault_loaded": True,
         "domain_loaded": True,
         "log_root": "/var/log/operator-services" if overrides else "/var/log/skynet",
     }
     assert "Failed to parse inventory" not in result.stderr
     assert "DEPRECATION WARNING" not in result.stdout + result.stderr
+
+
+def test_netbox_traefik_dynamic_directory_derives_from_effective_appdata_root():
+    defaults = yaml.safe_load((ROOT / "ansible/roles/netbox/defaults/main.yml").read_text())
+    expression = defaults["netbox_traefik_dynamic_dir"]
+    environment = Environment(undefined=StrictUndefined)
+    assert environment.from_string(expression).render() == "/opt/traefik/dynamic"
+    assert (
+        environment.from_string(expression).render(container_host_appdata_root="/mnt/firecuda/appdata")
+        == "/mnt/firecuda/appdata/traefik/dynamic"
+    )
+
+
+@pytest.mark.integration
+def test_netbox_traefik_dynamic_directory_preserves_explicit_override(bootstrap):
+    directory, run = bootstrap
+    path = directory / "host_vars/rocky.yml"
+    settings = yaml.safe_load(path.read_text())
+    settings["netbox_traefik_dynamic_dir"] = "/srv/explicit-traefik/dynamic"
+    path.write_text(yaml.safe_dump(settings))
+    result, observed = run("run", "netbox", "recreate")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert observed["traefik_dynamic_dir"] == "/srv/explicit-traefik/dynamic"
 
 
 @pytest.mark.integration

@@ -831,6 +831,17 @@ def run_lifecycle(engine, helper, data):
         policy = current.read() if current.policy_path.exists() else {}
         return qualified_probes(request, policy)
     store = Store(helper, request, data["helper"], data["units"])
+    if phase == "ownership":
+        if not store.policy_path.exists():
+            return {"changed": False, "owned_publications": False, "families": [4, 6]}
+        with store.lock():
+            current = store.read()
+        record = current.get("managed_services", {}).get(request["service"], {})
+        runtime_name = request["runtime"]["service"]
+        owned = bool(record.get("ports") or record.get("staged_ports"))
+        owned = owned or any(endpoint.get("service") == runtime_name for endpoint in current.get("endpoints", []))
+        owned = owned or any(entry.get("owner") == request["service"] for entry in current.get("egress", []))
+        return {"changed": False, "owned_publications": owned, "families": [4, 6]}
     if phase == "counters":
         return {"changed": False, "counters": audited_counters(store, {e["port"] for e in request["endpoints"]})}
     if phase == "rollback_binding":
