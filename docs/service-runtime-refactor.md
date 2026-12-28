@@ -91,8 +91,16 @@ Each selected service declares an optional `application_prepare.handler`. The ha
 Check mode runs declaration, handler, credential-reference, and bootstrap-contract validation. It does not perform Infisical lookups, runtime cleanup, secret generation/materialization, temporary container work, Plex API requests, application configuration mutation, or runtime lifecycle changes.
 
 qBittorrent and qui each have a single service, selected as `qbittorrent` and
-`qui`. Their appdata directories are `<storage-appdata>/qbittorrent` and
-`<storage-appdata>/qui`; qui uses the `qui` PostgreSQL database. Before
+`qui`. Their declared Rocky appdata directories come from
+`hostvars['rocky'].container_host_appdata_root` as `.../qbittorrent` and
+`.../qui`; qui uses the `qui` PostgreSQL database. Services with explicit Rocky
+placement or storage paths (for example Qui's `hostvars['rocky']` paths and
+`deploy.hosts: rocky`, `traefik.backend_host_inventory: rocky`, and
+`postgres.host_inventory: rocky`) do not follow a shared storage-host variable.
+Relocating such a service requires changing its own deployment-host and
+storage-path declarations together; changing `services_storage_host` or
+`services_legacy_worker_host` alone does not redirect those explicit Rocky
+references. Before
 redeployment, stop the previous instances and move any appdata and database
 contents that should be retained to these names. Repository changes do not
 migrate or delete existing directories or databases. qBittorrent credentials

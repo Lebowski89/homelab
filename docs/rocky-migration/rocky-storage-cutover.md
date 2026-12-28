@@ -770,7 +770,47 @@ rollback checkpoint.
    Resume dependent integrations and the recorded schedules after
    their dependencies pass acceptance. Keep one active owner of
    each production state, pool and IP address throughout rollback.
-5. Re-render and restart Prometheus from the restored rollback configuration
+5. Restore Fedora Plex's native NFS mount and Quadlet storage guard to the
+   verified Unraid export while keeping Plex stopped throughout the mount
+   transition:
+   - Confirm the verified Unraid export recorded in the rollback receipt is
+     reachable read-only and still contains the library. Stop Plex and confirm
+     it is inactive before changing the mount:
+     ```bash
+     sudo systemctl stop plex.service
+     systemctl is-active plex.service # must report inactive
+     ```
+   - Stop the current Rocky mount unit and unmount `/mnt/plex-media`; do not
+     start Plex against a partially switched mount:
+     ```bash
+     mount_unit=$(systemd-escape --path --suffix=mount /mnt/plex-media)
+     sudo systemctl stop "$mount_unit"
+     ```
+   - Set `plex_media_nfs_export` to the verified Unraid export from the
+     rollback receipt and apply the managed mount tasks while Plex remains
+     stopped:
+     ```bash
+     export ANSIBLE_CONFIG="$PWD/ansible/ansible.cfg"
+     ansible-playbook -i ansible/netbox.yml ansible/plex-media.yml --limit plex \
+       -e "plex_media_nfs_export=$plex_media_nfs_export" \
+       --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
+       --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass"
+     ```
+   - Before restarting Plex, prove the exact read-only mount and a real library
+     read as the Plex application UID succeed:
+     ```bash
+     sudo /usr/local/bin/skynet-require-nfs "$plex_media_nfs_export" /mnt/plex-media
+     findmnt -rn -o SOURCE,FSTYPE,OPTIONS --mountpoint /mnt/plex-media
+     sudo -u <plex-application-user> test -r /mnt/plex-media/<sample-library-file>
+     ```
+     Require the exact Unraid source, `nfs`/`nfs4`, `ro` without `rw`, and a
+     successful real library read as the Plex application UID. Deploy/render
+     Plex from the same reviewed rollback inputs so the Quadlet
+     `ExecStartPre=/usr/local/bin/skynet-require-nfs ... /mnt/plex-media`
+     guard uses that same Unraid export. Keep Plex stopped if the guard and
+     mount disagree; restart it only after the guard, read-only mount and
+     sample read pass.
+6. Re-render and restart Prometheus from the restored rollback configuration
    with `prometheus_haproxy_worker_scrape_enabled=true` so the `haproxy` job
    includes the restored worker target (`haproxy:8405` for Docker Swarm, or
    `prometheus_worker_metrics_address` with `instance: haproxy:8405` for
