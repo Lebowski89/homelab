@@ -35,7 +35,7 @@ pass.
   monitoring services that call internal HTTPS routes.
 - `metrics` (18084/tcp) is `private` with caller `prometheus`.
 - `web_secure_private.ingress` allows only `eth0` from the inventory LAN CIDR and
-  `tailscale0` from `100.64.0.0/10`. It does not add a blanket interface or
+  `tailscale0` from the configured Tailscale IPv4 CIDR. It does not add a blanket interface or
   subnet allow.
 
 Rootful Podman services in the caller set (`alloy-mgt` and `blackbox-exporter`)
@@ -145,8 +145,9 @@ installed policy (`policy.json` SHA-256
 `b69c0c2ca32bb78e4b81a196e11cbfc91960fcb5b45cfac9f4b5485a206fc23d`) contains:
 
 - Traefik `web_secure_private` on `8443/tcp` with the 24 declared local callers
-  and ingress restricted to `eth0` (`192.168.80.0/24`) and `tailscale0`
-  (`100.64.0.0/10`), plus `traefik/metrics` on `18084/tcp` for `prometheus`;
+  and ingress restricted to `eth0` from the inventory LAN CIDR and `tailscale0`
+  from the configured Tailscale IPv4 CIDR, plus `traefik/metrics` on
+  `18084/tcp` for `prometheus`;
 - Infisical `8066/tcp` for `controller`, `recovery`, `traefik` and `16381/tcp`
   for `infisical`;
 - NetBox `18000/tcp` for `controller`, `recovery`, `traefik`, `15432/tcp` for
@@ -165,12 +166,12 @@ Live equivalence probes captured on 28 December:
   unrelated denied UIDs. Every allowed probe connected and hit the managed
   allow rule; every denied probe timed out and hit the managed deny rule.
 - 48 IPv4 and IPv6 loopback probes exercised the managed rules directly (the
-  custom guards only match IPv4 `192.168.80.46`); allowed UIDs received
+  custom guards only match the controller's IPv4 address); allowed UIDs received
   connection refusal after the managed `RETURN` counter advanced and denied UIDs
   were dropped by the managed `DROP` counter. No managed IPv6 listener is
   published; the IPv6 allow/deny rules were still exercised through kernel
   loopback hooks.
-- External probes from the workstation (`192.168.80.23`/Tailscale addresses)
+- External probes from the workstation (LAN and Tailscale addresses)
   confirmed LAN and Tailscale IPv4 allowance for Traefik 8443 (the existing
   Forgejo route returned HTTP 200), denial of 18084/8066/16381/15432/16380/18000
   from LAN and Tailscale, and denial of all seven ports over Tailscale IPv6.
@@ -212,11 +213,11 @@ sudo python3 /etc/skynet-mgt-firewall/policy.py check
 
 Guard identities (use these exact values in the steps below):
 
-| Order | Unit | nft table | Policy file |
-| --- | --- | --- | --- |
-| 1 NetBox | `skynet-rocky-netbox-firewall.service` | `inet skynet_rocky_netbox` | `/etc/skynet-rocky-netbox/policy.nft` |
-| 2 Infisical | `skynet-rocky-infisical-firewall.service` | `inet skynet_rocky_infisical` | `/etc/skynet-rocky-infisical/policy.nft` |
-| 3 Traefik | `skynet-rocky-traefik-private.service` | `inet skynet_rocky_traefik_private` | `/etc/skynet-rocky-traefik/policy.nft` |
+| Order | Unit | nft family | nft table name | Policy file |
+| --- | --- | --- | --- | --- |
+| 1 NetBox | `skynet-rocky-netbox-firewall.service` | `inet` | `skynet_rocky_netbox` | `/etc/skynet-rocky-netbox/policy.nft` |
+| 2 Infisical | `skynet-rocky-infisical-firewall.service` | `inet` | `skynet_rocky_infisical` | `/etc/skynet-rocky-infisical/policy.nft` |
+| 3 Traefik | `skynet-rocky-traefik-private.service` | `inet` | `skynet_rocky_traefik_private` | `/etc/skynet-rocky-traefik/policy.nft` |
 
 1. Re-run the managed check and confirm both-family rules still match the
    captured baseline. For NetBox verify 18000/15432/16380; for Infisical verify
@@ -225,9 +226,12 @@ Guard identities (use these exact values in the steps below):
 2. Disable and stop only that unit (the unit is oneshot and has no `ExecStop`,
    so its table remains loaded after `stop`):
    `sudo systemctl disable --now "$UNIT"`.
-3. Remove only that guard's named nft table:
+3. Set `TABLE` to the bare table name from the table above (for example
+   `TABLE=skynet_rocky_netbox`; the address family is already `inet`), then
+   remove only that guard's named nft table:
    `sudo nft delete table inet "$TABLE"`.
-   Do not flush the whole ruleset or edit another table.
+   Do not include the family in `TABLE` and do not flush the whole ruleset or
+   edit another table.
 4. Verify the table is absent, `policy.py check` still reports compliant with
    `pending: []`, and the service listeners and unit states are unchanged.
 5. Re-run the scoped allow/deny probes for that guard's endpoints, including

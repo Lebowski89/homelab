@@ -47,15 +47,3 @@
       no_log: true
       diff: false
   tags: [deploy, update, recreate]
-
-- name: Application configuration | Include UniFi configuration
-  when:
-    - not ansible_check_mode
-    - service_prepare_handler == 'unifi'
-  ansible.builtin.include_tasks:
-    file: applications/unifi/configure.yml
-    apply:
-      tags: [deploy, update, recreate, bootstrap]
-      no_log: true
-      diff: false
-  tags: [deploy, update, recreate, bootstrap]

@@ -20,11 +20,6 @@ unifi:
     TZ: "{{ timezone }}"
     UOS_SYSTEM_IP: "{{ hostvars[services_controller_host].local_ip }}"
   ################################
-  # APPLICATION PREPARATION
-  ################################
-  application_prepare:
-    handler: unifi
-  ################################
   # CONNECTIVITY
   ################################
   named_networks:
