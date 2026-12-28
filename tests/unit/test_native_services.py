@@ -1217,7 +1217,8 @@ def test_runner_check_mode_validates_dedicated_vm_without_authentication_or_inst
     ("overrides", "host_groups", "accepted"),
     [
         ({"services_controller_host": "rocky"}, ["tags_opentofu_managed"], True),
-        ({"services_controller_host": "molecule-controller"}, [], False),
+        ({}, ["tags_service_controller"], False),
+        ({"services_controller_inventory_group": "fixture_controllers"}, ["fixture_controllers"], False),
         ({"services_controller_host": "rocky"}, ["tags_workstation"], False),
         ({"services_controller_host": "rocky"}, ["device_roles_hypervisor"], False),
         ({"services_controller_host": "rocky"}, ["tags_haproxy"], False),

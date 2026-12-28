@@ -522,7 +522,9 @@ on the controller with hidden credentials. Check mode validates the complete
 plan without lookup or database connection. Access-only inspection clients may
 set `client: true` with `enable: false`; this contributes only their exact
 protected provider caller identity and does not require database credentials,
-create databases or grant PostgreSQL privileges.
+create databases or grant PostgreSQL privileges. Disabling or removing that
+client declaration withdraws only its previously owned provider caller entry on
+the next managed reconciliation; provider-owned shared grants are preserved.
 
 ## Deployment and placement
 

@@ -39,6 +39,15 @@ The existing workstation role owns workstation dependency installation through
 the configured path). See [workstation setup](../cheat_sheets/workstation-setup.md).
 
 Python needed on a delegated managed host remains a separate requirement. In
-particular, PostgreSQL reconciliation still executes on mgt and retains its
-host-local interpreter and dependencies; workstation installation does not
-replace them.
+particular, PostgreSQL reconciliation still executes on the controller and
+retains its host-local interpreter and dependencies; workstation installation
+does not replace them.
+
+The OpenTofu role delegates `community.proxmox` modules to the discovered
+controller host. Before those modules run it probes the controller's configured
+Python interpreter for `proxmoxer` and `requests`; if either is missing, it
+creates the root-owned virtualenv `/usr/local/libexec/skynet-proxmox-venv` from
+the controller interpreter and installs the versions pinned in
+`ansible/requirements.txt`. Only the delegated Proxmox API modules use that
+managed interpreter. Check mode never installs packages and reports the missing
+dependency instead.

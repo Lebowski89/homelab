@@ -234,7 +234,10 @@ and port contract; its default is the controller's protected PostgreSQL
 publication. Access-only inspection clients (such as Adminer) may declare
 `postgres: {enable: false, client: true}` to contribute only their exact
 protected provider caller identity without database preparation, credentials or
-additional PostgreSQL privileges. Other integrations use the provider
+additional PostgreSQL privileges. Disabling `client` (or changing its
+declaration) keeps a managed cleanup plan on the next redeploy or removal, so
+previously owned caller entries are withdrawn even for clients without their
+own publications. Other integrations use the provider
 publication's logical `callers` list, including `service:target` for split
 targets. Only the selected client is added, even if the provider declares other
 clients. The private controller PostgreSQL publication declares

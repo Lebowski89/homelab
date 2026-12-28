@@ -287,6 +287,197 @@ def test_opentofu_primary_manager_follows_discovered_controller(controller):
     assert group_vars["opentofu_pve_host"] == "pve1"
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("run_tags", "expected_controller"),
+    [
+        ("node_exporter,opentofu_pve_user", "controller"),
+        ("node_exporter", None),
+    ],
+)
+def test_mixed_native_and_opentofu_selection_resolves_canonical_controller(tmp_path, run_tags, expected_controller):
+    source = REPO_ROOT / "ansible"
+    play = next(play for play in yaml.safe_load((source / "playbook.yml").read_text()) if play.get("name") == "Deploy homelab services")
+    defaults_task = next(
+        index
+        for index, task in enumerate(play["pre_tasks"])
+        if task.get("name") == "Include runtime-neutral container host default normalization"
+    )
+    pre_tasks = play["pre_tasks"][: defaults_task + 1]
+    group_vars = tmp_path / "group_vars/all"
+    group_vars.mkdir(parents=True)
+    for source_path in (
+        source / "group_vars/all/services",
+        source / "group_vars/all/services.yml",
+        source / "group_vars/all/timezone.yml",
+        source / "group_vars/all/opentofu.yml",
+    ):
+        (group_vars / source_path.name).symlink_to(source_path, target_is_directory=source_path.is_dir())
+    (tmp_path / "tasks").symlink_to(source / "tasks", target_is_directory=True)
+    inventory_vars = {
+        "ansible_connection": "local",
+        "ansible_python_interpreter": sys.executable,
+    }
+    if expected_controller is not None:
+        inventory_vars.update(
+            {
+                "services_public_zone": "public.example",
+                "services_internal_zone": "private.example.internal",
+                "services_lan_cidr": "192.0.2.0/24",
+                "services_private_https_port": 9443,
+            }
+        )
+    inventory = {
+        "all": {
+            "vars": inventory_vars,
+            "children": {
+                "tags_service_controller": {"hosts": {"controller": {"local_ip": "192.0.2.40"}}},
+                "device_roles_storage": {"hosts": {"storage": {"local_ip": "192.0.2.41"}}},
+            },
+            "hosts": {"plex": {"local_ip": "192.0.2.42"}},
+        }
+    }
+    inventory_path = tmp_path / "inventory.yml"
+    inventory_path.write_text(yaml.safe_dump(inventory))
+    assertion = (
+        "services_controller_host == 'controller' and opentofu_primary_manager == 'controller'"
+        if expected_controller
+        else "services_controller_host is undefined"
+    )
+    recipe = tmp_path / "recipe.yml"
+    recipe.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "name": "Exercise selection preflight",
+                    "hosts": "all",
+                    "become": False,
+                    "gather_facts": False,
+                    "pre_tasks": pre_tasks,
+                    "tasks": [
+                        {
+                            "name": "Assert controller resolution behavior",
+                            "tags": "always",
+                            "ansible.builtin.assert": {"that": [assertion]},
+                        }
+                    ],
+                }
+            ],
+            sort_keys=False,
+        )
+    )
+    environment = {
+        **os.environ,
+        "ANSIBLE_CONFIG": str(source / "ansible.cfg"),
+        "ANSIBLE_FILTER_PLUGINS": str(FILTER_PLUGINS_PATH),
+        "ANSIBLE_LOCAL_TEMP": str(tmp_path / "ansible-local"),
+    }
+    result = subprocess.run(
+        [
+            str(Path(sys.executable).with_name("ansible-playbook")),
+            "-i",
+            str(inventory_path),
+            str(recipe),
+            "--check",
+            "--tags",
+            run_tags,
+        ],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_opentofu_pve_user_assertions_accept_canonical_controller_without_legacy_alias():
+    tasks = yaml.safe_load((REPO_ROOT / "ansible/roles/opentofu/tasks/sub_tasks/pve_user.yml").read_text())
+    assertion = next(task for task in tasks if task.get("name") == "Assert required OpenTofu Proxmox user vars are defined")
+    expressions = assertion["ansible.builtin.assert"]["that"]
+    assert "opentofu_primary_manager is defined" not in expressions
+    context = {
+        "opentofu_controller_host": "rocky",
+        "opentofu_pve_host": "pve1",
+        "hostvars": {
+            "pve1": {
+                "opentofu_api_user": "terraform@pve",
+                "opentofu_api_token_name": "terraform-token",
+                "proxmox_api_bootstrap_user": "root@pam",
+                "proxmox_api_bootstrap_password": "fixture-only-password",
+            }
+        },
+    }
+    environment = NativeEnvironment(undefined=StrictUndefined)
+    assert all(environment.compile_expression(expression)(**context) is True for expression in expressions)
+
+
+def test_opentofu_role_provisions_managed_proxmox_dependencies_for_delegated_python():
+    role = REPO_ROOT / "ansible/roles/opentofu"
+    defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+    tasks = yaml.safe_load((role / "tasks/sub_tasks/pve_user.yml").read_text())
+    names = [task["name"] for task in tasks]
+    probe_name = "Detect Proxmox Python dependencies in the controller interpreter"
+    create_name = "Create managed Proxmox client virtualenv"
+    pip_name = "Install pinned Proxmox client dependencies into managed virtualenv"
+    verify_name = "Verify managed Proxmox client dependencies import"
+    select_name = "Select the Proxmox module controller interpreter"
+    molecule_name = "Reconcile declared permissions for existing Molecule tokens"
+    manage_name = "Manage Proxmox OpenTofu API objects"
+    assert names.index(probe_name) < names.index(molecule_name)
+    assert names.index(probe_name) < names.index(create_name) < names.index(pip_name) < names.index(verify_name)
+    assert names.index(verify_name) < names.index(select_name) < names.index(molecule_name)
+    probe = next(task for task in tasks if task["name"] == probe_name)
+    assert probe["delegate_to"] == "{{ opentofu_controller_host }}"
+    assert probe["check_mode"] is False and probe["changed_when"] is False and probe["failed_when"] is False
+    assert probe["ansible.builtin.command"]["argv"] == [
+        "{{ hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3') }}",
+        "-c",
+        "import proxmoxer, requests",
+    ]
+    create = next(task for task in tasks if task["name"] == create_name)
+    assert create["ansible.builtin.command"]["argv"] == [
+        "{{ hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3') }}",
+        "-m",
+        "venv",
+        "{{ opentofu_proxmox_venv_path }}",
+    ]
+    assert create["ansible.builtin.command"]["creates"] == "{{ opentofu_proxmox_venv_python }}"
+    assert "not ansible_check_mode" in create["when"] and "opentofu_proxmox_python_probe.rc != 0" in create["when"]
+    pip_task = next(task for task in tasks if task["name"] == pip_name)
+    assert pip_task["ansible.builtin.pip"] == {
+        "name": "{{ opentofu_proxmox_python_packages }}",
+        "state": "present",
+        "virtualenv": "{{ opentofu_proxmox_venv_path }}",
+    }
+    assert "not ansible_check_mode" in pip_task["when"] and "opentofu_proxmox_python_probe.rc != 0" in pip_task["when"]
+    verify = next(task for task in tasks if task["name"] == verify_name)
+    assert verify["ansible.builtin.command"]["argv"] == [
+        "{{ opentofu_proxmox_venv_python }}",
+        "-c",
+        "import proxmoxer, requests",
+    ]
+    assert verify["changed_when"] is False
+    select = next(task for task in tasks if task["name"] == select_name)
+    interpreter_expression = select["ansible.builtin.set_fact"]["opentofu_proxmox_python"]
+    environment = NativeEnvironment(undefined=StrictUndefined)
+    base = {
+        "hostvars": {"rocky": {"ansible_python_interpreter": "/usr/bin/python3"}},
+        "opentofu_controller_host": "rocky",
+        "opentofu_proxmox_venv_python": defaults["opentofu_proxmox_venv_path"] + "/bin/python",
+    }
+    assert environment.from_string(interpreter_expression).render(**base, opentofu_proxmox_python_probe={"rc": 0}) == "/usr/bin/python3"
+    assert (
+        environment.from_string(interpreter_expression).render(**base, opentofu_proxmox_python_probe={"rc": 1})
+        == defaults["opentofu_proxmox_venv_path"] + "/bin/python"
+    )
+    for name in (molecule_name, manage_name):
+        assert next(task for task in tasks if task["name"] == name)["vars"]["ansible_python_interpreter"] == "{{ opentofu_proxmox_python }}"
+    requirements = (REPO_ROOT / "ansible/requirements.txt").read_text().splitlines()
+    for package in defaults["opentofu_proxmox_python_packages"]:
+        assert package in requirements
+
+
 def test_netbox_terraform_config_context_matches_inventory_topology_contract():
     main = (REPO_ROOT / "terraform/netbox/main.tf").read_text()
     locals_source = (REPO_ROOT / "terraform/netbox/locals.tf").read_text()

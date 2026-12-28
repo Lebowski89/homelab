@@ -204,7 +204,9 @@ def test_playbook_normalizes_host_defaults_before_materializing_container_servic
     assert play["pre_tasks"].index(host_contract) < play["pre_tasks"].index(include)
     assert play["pre_tasks"].index(include) == play["pre_tasks"].index(host_contract) + 1
     assert play["pre_tasks"].index(load_services) < play["pre_tasks"].index(host_contract)
-    assert include["when"] == host_contract["when"]
+    assert include["when"] == "not (service_catalog_native_only | default(false))"
+    assert host_contract["when"].startswith(include["when"])
+    assert "opentofu_pve_user" in host_contract["when"]
     assert "service_catalog_native_only" in include["when"]
 
 

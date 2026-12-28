@@ -2,3 +2,10 @@
 # Binary installation belongs to workstation; this role configures Proxmox API access.
 # Canonical controller target; legacy opentofu_primary_manager remains accepted.
 opentofu_controller_host: "{{ opentofu_primary_manager | default(services_controller_host) }}"
+# Controller-side community.proxmox modules need these pins on the delegated
+# controller interpreter. Keep them aligned with ansible/requirements.txt.
+opentofu_proxmox_venv_path: /usr/local/libexec/skynet-proxmox-venv
+opentofu_proxmox_venv_python: "{{ opentofu_proxmox_venv_path }}/bin/python"
+opentofu_proxmox_python_packages:
+  - proxmoxer==2.3.0
+  - requests==2.34.2

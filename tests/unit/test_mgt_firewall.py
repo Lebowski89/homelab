@@ -236,6 +236,57 @@ def synthetic():
     }
 
 
+def test_postgres_provider_callers_require_matching_destination_and_strict_booleans():
+    def service(name, **extra):
+        return {
+            "name": name,
+            "runtime": "podman",
+            "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-" + name}},
+            **extra,
+        }
+
+    services = {
+        "database": service(
+            "database",
+            ports={
+                "postgres": {
+                    "exposure": "private",
+                    "callers": "postgres_clients",
+                    "published": 5432,
+                    "target": 5432,
+                }
+            },
+        ),
+        "matching-default": service("matching-default", postgres={"enable": False, "client": True}),
+        "matching-string": service("matching-string", postgres={"enable": False, "client": "true"}),
+        "matching-int": service("matching-int", postgres={"enable": False, "client": 1}),
+        "matching-enable": service("matching-enable", postgres={"enable": "yes"}),
+        "matching-explicit-host": service("matching-explicit-host", postgres={"enable": False, "client": True, "host": "192.0.2.48"}),
+        "matching-host-inventory": service(
+            "matching-host-inventory", postgres={"enable": False, "client": True, "host_inventory": "manager"}
+        ),
+        "wrong-port": service("wrong-port", postgres={"enable": False, "client": True, "port": 5433}),
+        "wrong-host-inventory": service("wrong-host-inventory", postgres={"enable": False, "client": True, "host_inventory": "rocky"}),
+        "wrong-explicit-host": service("wrong-explicit-host", postgres={"enable": False, "client": True, "host": "192.0.2.99"}),
+        "disabled-string": service("disabled-string", postgres={"enable": False, "client": "false"}),
+        "disabled-int": service("disabled-int", postgres={"enable": False, "client": 0}),
+        "disabled-bool": service("disabled-bool", postgres={"enable": False, "client": False}),
+        "unrelated": service("unrelated"),
+    }
+    plan = PLAN.build_plan(services, "manager", template, [], INVENTORY)
+    endpoint = next(entry for entry in plan["endpoints"] if "database/postgres" in entry["ids"])
+    assert endpoint["callers"] == [
+        "controller",
+        "matching-default",
+        "matching-enable",
+        "matching-explicit-host",
+        "matching-host-inventory",
+        "matching-int",
+        "matching-string",
+        "recovery",
+    ]
+
+
 def test_effective_target_overrides_and_separate_proxy_metrics_callers():
     services = synthetic()
     result = PLAN.build_plan(services, "manager", template, [], INVENTORY)
@@ -1926,7 +1977,9 @@ def test_actual_batched_preflight_delegation_collection_and_aggregation(tmp_path
     candidate = json.loads(output.read_text())
     assert candidate["mgt_firewall_inputs_verified"] is False
     assert candidate["mgt_firewall_callers"]["traefik"] == [container()]
-    assert candidate["mgt_firewall_callers"]["qui"] == []
+    # The real catalogue's qui PostgreSQL destination is rocky, so it is not
+    # an unmatched caller of the fixture controller's manager publication.
+    assert "qui" not in candidate["mgt_firewall_callers"]
     assert candidate["mgt_firewall_callers"]["controller"] == candidate["mgt_firewall_callers"]["recovery"] == []
 
 

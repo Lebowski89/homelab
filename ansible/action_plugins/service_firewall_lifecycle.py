@@ -145,6 +145,10 @@ class ActionModule(ActionBase):
             raise AnsibleActionFail("A host listener removal plan is required to check dependents")
         if (not dependency_check and not plan["managed"]) or self._task.check_mode:
             return dict(result, changed=False, skipped=True)
+        if not dependency_check and plan.get("access_only") and not phase.startswith("access_"):
+            # A disabled access-only client has no publications to stage; only
+            # provider-access reconciliation may inspect or withdraw its grant.
+            return dict(result, changed=False)
         host = self._task.args["inventory_host"]
         try:
             profile = "mgt" if phase in {"probe", "addresses", "check_dependents"} else plan["profile"][host]

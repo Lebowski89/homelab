@@ -14,6 +14,40 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def strict_bool(value, name):
+    """Normalize the shared strict boolean contract without truthy strings."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if value in {0, 1}:
+            return bool(value)
+        raise ValueError(f"{name} must be a boolean or integer 0/1, got {value!r}")
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "yes", "on", "1"}:
+            return True
+        if normalized in {"false", "no", "off", "0"}:
+            return False
+    raise ValueError(f"{name} must be a strict boolean value, got {value!r}")
+
+
+def postgres_flags(postgres, name):
+    """Validate PostgreSQL config shape and return normalized enable/client."""
+    require(isinstance(postgres, Mapping), f"{name}: PostgreSQL declaration must be a mapping")
+    enabled = strict_bool(postgres.get("enable", False), f"{name}: PostgreSQL enable")
+    client = strict_bool(postgres.get("client", False), f"{name}: PostgreSQL client")
+    return enabled, client
+
+
+def postgres_destination_matches(postgres, controller, provider_host, provider_port, provider_ip):
+    """Match a declared PostgreSQL destination to a concrete publication."""
+    if provider_port != postgres.get("port", 5432):
+        return False
+    if "host" in postgres:
+        return postgres["host"] == provider_ip
+    return postgres.get("host_inventory", controller) == provider_host
+
+
 def ingress_sources(value):
     ingress = value.get("ingress", [])
     require(isinstance(ingress, list), "publication ingress must be a list of interface/CIDR sources")
@@ -316,6 +350,14 @@ def plan(
                 previous = accounts.setdefault((host, account), record["service"])
                 require(previous == record["service"], "a rootless account is shared by different services")
     cfg = catalog[selected]
+    pg_config = cfg.get("postgres", {})
+    pg_enabled, pg_client = postgres_flags(pg_config, selected)
+    pg_declared = bool(pg_config)
+    pg_controller_local = (
+        pg_config.get("host") == hostvars[controller]["local_ip"]
+        if "host" in pg_config
+        else pg_config.get("host_inventory", controller) == controller
+    )
     ports = cfg.get("ports", {})
     ports = dict(enumerate(ports)) if isinstance(ports, list) else ports
     managed = legacy_endpoints is not None or (bool(ports) and any("exposure" in p or "callers" in p for p in ports.values()))
@@ -504,15 +546,10 @@ def plan(
                     if (not explicit or endpoint.get("purpose") == "declared PostgreSQL applications and recovery") and any(
                         value.endswith("/postgres") for value in endpoint["ids"]
                     ):
-                        pg = cfg.get("postgres", {})
-                        if selected_record["hosts"] != [controller] or not (pg.get("enable", False) or pg.get("client", False)):
+                        if selected_record["hosts"] != [controller] or not (pg_enabled or pg_client):
                             continue  # Retain verified worker-local/elsewhere contracts.
-                        destination_host = pg.get("host_inventory", controller)
-                        if endpoint["port"] != pg.get("port", 5432) or (
-                            pg.get("host") != hostvars[endpoint["host"]]["local_ip"]
-                            if "host" in pg
-                            else destination_host != endpoint["host"]
-                        ):
+                        provider_ip = hostvars[endpoint["host"]]["local_ip"] if "host" in pg_config else None
+                        if not postgres_destination_matches(pg_config, controller, endpoint["host"], endpoint["port"], provider_ip):
                             continue
                     provider_host = endpoint["host"]
                     caller_host = provider_host if provider_host in identity_hosts else controller
@@ -524,15 +561,10 @@ def plan(
                     wanted.append(deepcopy(endpoint) | {"callers": [selected_record["service"]]})
             if wanted:
                 providers.append({"runtime": record, "endpoints": wanted})
-        pg = cfg.get("postgres", {})
-        if (
-            pg.get("enable", False)
-            and selected_record["hosts"] == [controller]
-            and (pg.get("host") == hostvars[controller]["local_ip"] if "host" in pg else pg.get("host_inventory", controller) == controller)
-        ):
+        if (pg_enabled or pg_client) and selected_record["hosts"] == [controller] and pg_controller_local:
             require(
                 any(
-                    e["port"] == pg.get("port", 5432) and any(i.endswith("/postgres") for i in e["ids"])
+                    e["port"] == pg_config.get("port", 5432) and any(i.endswith("/postgres") for i in e["ids"])
                     for p in providers
                     for e in p["endpoints"]
                 ),
@@ -540,6 +572,20 @@ def plan(
             )
         managed = managed or bool(providers)
     managed = managed or bool(egress)
+    # A disabled or removed access-only declaration must still reach provider
+    # reconciliation so a previously contributed grant can be withdrawn.
+    access_only = False
+    if (
+        not ports
+        and not endpoints
+        and not egress
+        and not providers
+        and pg_declared
+        and pg_controller_local
+        and selected_record["hosts"] == [controller]
+    ):
+        managed = True
+        access_only = True
     access_hosts = {e["host"] for provider in providers for e in provider["endpoints"]}
     local_identity = len(selected_record["hosts"]) == 1 and selected_record["hosts"][0] in identity_hosts
     probe_host = selected_record["hosts"][0] if local_identity else controller
@@ -562,7 +608,7 @@ def plan(
             return {"binding": deepcopy(local_entries[name]), "legacy": False, "name": name}
         return {"binding": None, "legacy": True, "name": name}
 
-    return {
+    result = {
         "providers": providers,
         "access_hosts": sorted(access_hosts),
         "managed": managed,
@@ -578,3 +624,6 @@ def plan(
         "profile": {h: "mgt" if h in identity_hosts else "workers" for h in set(selected_record["hosts"]) | access_hosts},
         "metadata": deepcopy(cfg),
     }
+    if access_only:
+        result["access_only"] = True
+    return result

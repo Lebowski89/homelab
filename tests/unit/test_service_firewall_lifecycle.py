@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
@@ -28,6 +29,7 @@ REMOTE.policy_engine = ENGINE
 MGT = load("tests/unit/test_mgt_firewall.py", "lifecycle_mgt_test")
 REAL = load("tests/unit/test_mgt_podman_migration.py", "lifecycle_real_test")
 ACTION = load("ansible/action_plugins/service_firewall_lifecycle.py", "lifecycle_action_test")
+MGT_PLAN = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_mgt_plan_test")
 CONTAIN = load("ansible/roles/docker_services/files/contain.py", "docker_containment_test")
 CONTAIN_ACTION = load("ansible/action_plugins/docker_services_contain.py", "docker_containment_action_test")
 
@@ -2813,6 +2815,293 @@ def test_real_rocky_traefik_and_custom_guard_declarations_match_supported_policy
     assert haproxy_plan["egress"] == provider_plan["egress"]
     assert haproxy_plan["callers"]["haproxy"]["binding"]["runtime"] == "podman"
     assert haproxy_plan["callers"]["haproxy"]["binding"]["mode"] == "rootless"
+
+
+def test_access_only_firewall_plan_skips_main_transaction_but_runs_access_reconciliation(monkeypatch):
+    from ansible.plugins.action import ActionBase
+
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    action = object.__new__(ACTION.ActionModule)
+    plan = {
+        "managed": True,
+        "access_only": True,
+        "profile": {"manager": "mgt"},
+        "service": "newapp",
+        "runtime": identity("newapp"),
+        "action": "deploy",
+        "endpoints": [],
+        "callers": {},
+        "inventory": {"manager": "192.0.2.48"},
+        "token": "access-only",
+    }
+    calls = []
+
+    def execute(**kwargs):
+        calls.append(kwargs)
+        return {"rc": 0, "stdout": json.dumps({"changed": False})}
+
+    action._execute_module = execute
+    task_vars = {"hostvars": {"manager": {"ansible_python_interpreter": sys.executable}}}
+    for phase in ("inspect", "stage", "activate", "finish", "remove", "abort", "cancel"):
+        action._task = SimpleNamespace(args={"phase": phase, "plan": plan, "inventory_host": "manager"}, check_mode=False)
+        result = action.run(task_vars=task_vars)
+        assert result == {"changed": False}
+    assert calls == []
+    action._task = SimpleNamespace(args={"phase": "access_remove", "plan": plan, "inventory_host": "manager"}, check_mode=False)
+    result = action.run(task_vars=task_vars)
+    assert result["changed"] is False and len(calls) == 1
+
+
+def _synthetic_postgres_firewall_catalog(client_flag):
+    provider = {
+        "name": "database",
+        "runtime": "podman",
+        "image": "registry.invalid/nonproduction:1",
+        "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-database"}},
+        "ports": {"postgres": {"exposure": "private", "callers": "postgres_clients", "published": 5432, "target": 5432}},
+    }
+    client = {
+        "name": "newapp",
+        "runtime": "podman",
+        "image": "registry.invalid/nonproduction:1",
+        "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-newapp"}},
+        "postgres": {"enable": False, "client": client_flag},
+    }
+    return {"database": provider, "newapp": client}
+
+
+def _firewall_action_plan(monkeypatch, catalog, selected, action_name="deploy"):
+    import yaml
+    from ansible.plugins.action import ActionBase
+
+    planner = load("ansible/action_plugins/service_firewall_plan.py", "synthetic_firewall_plan")
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    context = REAL.context()
+    context["services_controller_host"] = "manager"
+    context["services_storage_host"] = "manager"
+    context["services_legacy_worker_host"] = "unraid"
+    context["services_plex_host"] = "plex"
+    context["local_ip"] = "192.0.2.48"
+    context["hostvars"] = {**context["hostvars"], "manager": {"local_ip": "192.0.2.48"}}
+    context["groups"] = {**context["groups"], "all": sorted(set(context["groups"].get("all", [])) | {"manager"})}
+    concrete = REAL.resolve(catalog[selected], context)
+    entry = {"name": selected, "runtime": concrete["runtime"], "config": concrete}
+    action = object.__new__(planner.ActionModule)
+    action._task = SimpleNamespace(args={"entry": entry, "action": action_name})
+
+    class Templar:
+        def __init__(self, scope):
+            self.scope = scope
+
+        def template(self, value, **kwargs):
+            for _ in range(8):
+                resolved = REAL.resolve(value, self.scope)
+                if resolved == value:
+                    return resolved
+                value = resolved
+            return value
+
+        def copy_with_new_env(self, available_variables):
+            return Templar(available_variables)
+
+    action._templar = Templar({**context, "svcfiles": catalog})
+    action._loader = SimpleNamespace(load_from_file=lambda path, **kwargs: yaml.safe_load(Path(path).read_text()))
+    result = action.run(task_vars={**context, "svcfiles": catalog, "inventory_hostname": "manager"})
+    return result["ansible_facts"]["service_firewall_lifecycle_plan"]
+
+
+def _plan_access_request(plan, action_name="deploy"):
+    return {
+        "profile": "mgt",
+        "host": "manager",
+        "address": "192.0.2.48",
+        "service": plan["service"],
+        "runtime": plan["runtime"],
+        "action": action_name,
+        "endpoints": [],
+        "callers": {},
+        "providers": [
+            {**provider, "endpoints": [{k: v for k, v in endpoint.items() if k != "host"} for endpoint in provider["endpoints"]]}
+            for provider in plan.get("providers", [])
+        ],
+    }
+
+
+@pytest.mark.parametrize("client_flag,enabled", [(True, True), ("true", True), (1, True), (False, False), ("false", False), (0, False)])
+def test_postgres_client_boolean_normalization_and_disabled_no_publication_cleanup_plan(tmp_path, monkeypatch, client_flag, enabled):
+    catalog = _synthetic_postgres_firewall_catalog(client_flag)
+    plan = _firewall_action_plan(monkeypatch, catalog, "newapp")
+    assert plan["service"] == "newapp"
+    if enabled:
+        assert plan["managed"] is True and not plan.get("access_only")
+        assert len(plan["providers"]) == 1
+        endpoint = plan["providers"][0]["endpoints"][0]
+        assert endpoint["port"] == 5432 and endpoint["callers"] == ["newapp"]
+    else:
+        # A disabled client without publications must still be planned so the
+        # previously contributed provider grant can be withdrawn.
+        assert plan["managed"] is True and plan.get("access_only") is True
+        assert plan["providers"] == [] and plan["endpoints"] == []
+        assert plan["access_hosts"] == ["manager"]
+
+
+def test_disabled_postgres_client_redeployment_and_removal_withdraw_only_owned_permissions(tmp_path, monkeypatch):
+    catalog = _synthetic_postgres_firewall_catalog(True)
+    enabled_plan = _firewall_action_plan(monkeypatch, catalog, "newapp")
+    disabled_plan = _firewall_action_plan(monkeypatch, _synthetic_postgres_firewall_catalog(False), "newapp")
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    provider_request(store, "newapp")
+    unrelated = request("unrelated", 18040)
+    ENGINE.transact(store, unrelated, "stage", "unrelated", lambda _: None)
+    ENGINE.transact(store, unrelated, "finish", "unrelated", lambda _: None)
+    enabled_request = _plan_access_request(enabled_plan)
+    ENGINE.access_transact(store, enabled_request, "access_stage", "deploy", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "deploy", lambda _: None)
+    provider_endpoint = next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)
+    assert "newapp" in provider_endpoint["callers"] and "oldapp" in provider_endpoint["callers"]
+
+    disabled_request = _plan_access_request(disabled_plan)
+    assert disabled_request["providers"] == []
+    ENGINE.access_transact(store, disabled_request, "access_stage", "disable", lambda _: None)
+    ENGINE.access_transact(store, disabled_request, "access_finish", "disable", lambda _: None)
+    assert next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"] == ["oldapp"]
+    assert "newapp" not in store.current["callers"]
+    assert any(entry["port"] == 18040 for entry in store.current["endpoints"])
+
+    # Recreate the contribution and remove the disabled client without
+    # changing the declaration; only its owned grant is withdrawn.
+    ENGINE.access_transact(store, enabled_request, "access_stage", "again", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "again", lambda _: None)
+    assert "newapp" in next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"]
+    removal_request = _plan_access_request(disabled_plan, "remove")
+    ENGINE.access_transact(store, removal_request, "access_remove", "remove", lambda _: None)
+    assert next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"] == ["oldapp"]
+    assert "newapp" not in store.current.get("managed_services", {})
+    assert any(entry["port"] == 18040 for entry in store.current["endpoints"])
+
+
+def test_disabled_postgres_client_preserves_shared_provider_owned_grant(tmp_path, monkeypatch):
+    catalog = _synthetic_postgres_firewall_catalog(True)
+    enabled_plan = _firewall_action_plan(monkeypatch, catalog, "newapp")
+    disabled_plan = _firewall_action_plan(monkeypatch, _synthetic_postgres_firewall_catalog(False), "newapp")
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    provider = request("database", 5432)
+    provider["endpoints"][0].update(ids=["database/postgres"], destination=5432, callers=["oldapp", "newapp"])
+    provider["callers"] = {"oldapp": identity("oldapp"), "newapp": identity("newapp")}
+    ENGINE.transact(store, provider, "stage", "provider", lambda _: None)
+    ENGINE.transact(store, provider, "finish", "provider", lambda _: None)
+    enabled_request = _plan_access_request(enabled_plan)
+    ENGINE.access_transact(store, enabled_request, "access_stage", "deploy", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "deploy", lambda _: None)
+    disabled_request = _plan_access_request(disabled_plan)
+    ENGINE.access_transact(store, disabled_request, "access_stage", "disable", lambda _: None)
+    ENGINE.access_transact(store, disabled_request, "access_finish", "disable", lambda _: None)
+    endpoint = next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)
+    assert endpoint["callers"] == ["newapp", "oldapp"]
+    assert "newapp" in store.current["callers"]
+
+
+def test_postgres_access_only_client_requires_matching_controller_local_provider():
+    def service(name, **extra):
+        return {
+            "name": name,
+            "runtime": "podman",
+            "image": "registry.invalid/nonproduction:1",
+            "deploy": {"hosts": ["manager"], "execution": {"mode": "rootless", "host_user": "podman-" + name}},
+            **extra,
+        }
+
+    hosts = {"manager": {"local_ip": "192.0.2.48"}}
+    groups = {"all": ["manager"]}
+
+    def plan_client(client_postgres, provider_enabled=True):
+        catalog = {
+            "database": service(
+                "database",
+                enabled=provider_enabled,
+                ports={
+                    "postgres": {
+                        "exposure": "private",
+                        "callers": "postgres_clients",
+                        "published": 5432,
+                        "target": 5432,
+                    }
+                },
+            ),
+            "newapp": service("newapp", postgres=client_postgres),
+        }
+        provider_plan = MGT_PLAN.build_plan(catalog, "manager", lambda value, _: value, [], groups, hostvars=hosts)
+        provider_endpoints = [endpoint | {"host": "manager"} for endpoint in provider_plan["endpoints"]]
+        return provider_plan, DECL.plan(
+            "newapp",
+            catalog,
+            "manager",
+            [],
+            hosts,
+            provider_endpoints=provider_endpoints,
+            groups=groups,
+        )
+
+    for postgres in (
+        {"enable": False, "client": True},
+        {"enable": False, "client": "true"},
+        {"enable": True},
+        {"enable": False, "client": True, "host": "192.0.2.48"},
+        {"enable": False, "client": True, "host_inventory": "manager"},
+    ):
+        provider_plan, client_plan = plan_client(postgres)
+        provider_endpoint = next(entry for entry in provider_plan["endpoints"] if "database/postgres" in entry["ids"])
+        assert "newapp" in provider_endpoint["callers"]
+        assert client_plan["managed"] is True and not client_plan.get("access_only")
+        assert len(client_plan["providers"]) == 1
+        assert client_plan["providers"][0]["endpoints"][0]["port"] == 5432
+        assert client_plan["providers"][0]["endpoints"][0]["callers"] == ["newapp"]
+
+    for postgres in (
+        {"enable": False, "client": True, "port": 5433},
+        {"enable": False, "client": True, "host_inventory": "rocky"},
+        {"enable": False, "client": True, "host": "192.0.2.99"},
+    ):
+        catalog = {
+            "database": service(
+                "database",
+                ports={
+                    "postgres": {
+                        "exposure": "private",
+                        "callers": "postgres_clients",
+                        "published": 5432,
+                        "target": 5432,
+                    }
+                },
+            ),
+            "newapp": service("newapp", postgres=postgres),
+        }
+        provider_plan = MGT_PLAN.build_plan(catalog, "manager", lambda value, _: value, [], groups, hostvars=hosts)
+        provider_endpoint = next(entry for entry in provider_plan["endpoints"] if "database/postgres" in entry["ids"])
+        assert "newapp" not in provider_endpoint["callers"]
+        if postgres.get("port") == 5433:
+            with pytest.raises(ValueError, match="no declared protected PostgreSQL provider matches"):
+                plan_client(postgres)
+        else:
+            # External destinations retain their database-preparation contract.
+            _, client_plan = plan_client(postgres)
+            assert client_plan["providers"] == [] and not client_plan.get("access_only")
+
+    with pytest.raises(ValueError, match="no declared protected PostgreSQL provider matches"):
+        plan_client({"enable": False, "client": True}, provider_enabled=False)
+
+
+def test_firewall_planners_reject_malformed_postgres_boolean_values(tmp_path, monkeypatch):
+    from ansible.errors import AnsibleActionFail
+
+    for invalid in (None, 2, -1, "", "sometimes", [], {}):
+        catalog = _synthetic_postgres_firewall_catalog(invalid)
+        with pytest.raises((ValueError, AnsibleActionFail), match="PostgreSQL client"):
+            MGT_PLAN.build_plan(
+                catalog, "manager", lambda value, _: value, [], {"all": ["manager"]}, hostvars={"manager": {"local_ip": "192.0.2.48"}}
+            )
+        with pytest.raises((ValueError, AnsibleActionFail), match="PostgreSQL client"):
+            _firewall_action_plan(monkeypatch, catalog, "newapp")
 
 
 def test_local_firewall_caller_declarations_require_verified_exact_slice_identities():

@@ -64,15 +64,13 @@ class ActionModule(ActionBase):
             )
             host_listener_plan = None
             removal = self._task.args["action"] == "remove"
+            postgres_cfg = entry["config"].get("postgres", {})
+            postgres_enabled, postgres_client = DECL.postgres_flags(postgres_cfg, selected)
+            postgres_declared = bool(postgres_cfg)
             if "host_listeners" in entry["config"]:
                 cfg = entry["config"]
                 listeners = HOST_LISTENERS.normalize(cfg)
-                postgres_cfg = cfg.get("postgres", {})
-                if (
-                    declared_caller
-                    or (postgres_cfg.get("enable", False) or postgres_cfg.get("client", False))
-                    or cfg.get("traefik", {}).get("enable", False)
-                ):
+                if declared_caller or postgres_enabled or postgres_client or cfg.get("traefik", {}).get("enable", False):
                     raise ValueError("host listeners cannot use container publication or caller identity contracts")
                 host_listener_plan = {
                     "managed": False,
@@ -85,13 +83,7 @@ class ActionModule(ActionBase):
             if entry["runtime"] == "native" and (ports or declared_caller):
                 raise ValueError("Protected native endpoints and callers require a verified host-listener/identity firewall adapter")
             if self._task.args["action"] == "drift" or (
-                legacy
-                and not ports
-                and not declared_caller
-                and not (
-                    entry["config"].get("postgres", {}).get("enable", False) or entry["config"].get("postgres", {}).get("client", False)
-                )
-                and entry["config"].get("network_mode") != "host"
+                legacy and not ports and not declared_caller and not postgres_declared and entry["config"].get("network_mode") != "host"
             ):
                 # Existing managed declarations keep their installed-policy
                 # validation contract. Fresh publications must classify exposure.

@@ -117,6 +117,31 @@ def test_client_is_a_strict_boolean(client):
         normalize({"client": client})
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, True),
+        (False, False),
+        (1, True),
+        (0, False),
+        ("true", True),
+        ("TRUE", True),
+        (" yes ", True),
+        ("on", True),
+        ("1", True),
+        ("false", False),
+        ("FALSE", False),
+        (" no ", False),
+        ("off", False),
+        ("0", False),
+    ],
+)
+def test_enable_and_client_accept_documented_boolean_like_values(value, expected):
+    result = normalize({"enable": value, "client": value, "databases": ["one"]})
+    assert result["enable"] is expected
+    assert result["client"] is expected
+
+
 def test_access_only_client_requires_no_database_preparation_or_credentials():
     result = normalize({"enable": False, "client": True}, hostvars={}, values={})
 
