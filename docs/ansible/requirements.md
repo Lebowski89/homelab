@@ -49,5 +49,9 @@ Python interpreter for `proxmoxer` and `requests`; if either is missing, it
 creates the root-owned virtualenv `/usr/local/libexec/skynet-proxmox-venv` from
 the controller interpreter and installs the versions pinned in
 `ansible/requirements.txt`. Only the delegated Proxmox API modules use that
-managed interpreter. Check mode never installs packages and reports the missing
-dependency instead.
+managed interpreter. Check mode uses an existing healthy managed interpreter
+when the configured controller interpreter lacks the dependencies, never
+installs packages, and fails clearly only when neither interpreter is usable.
+Provisioning is skipped on repeat runs once the managed environment imports both
+packages, and disabled Molecule permission operations do not probe or provision
+this environment.

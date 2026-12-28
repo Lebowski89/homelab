@@ -415,18 +415,45 @@ def test_opentofu_pve_user_assertions_accept_canonical_controller_without_legacy
 def test_opentofu_role_provisions_managed_proxmox_dependencies_for_delegated_python():
     role = REPO_ROOT / "ansible/roles/opentofu"
     defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
-    tasks = yaml.safe_load((role / "tasks/sub_tasks/pve_user.yml").read_text())
+    pve_tasks = yaml.safe_load((role / "tasks/sub_tasks/pve_user.yml").read_text())
+    tasks = yaml.safe_load((role / "tasks/sub_tasks/proxmox_python.yml").read_text())
+    pve_names = [task["name"] for task in pve_tasks]
+    general_include = next(
+        task for task in pve_tasks if task["name"] == "Prepare managed Proxmox Python environment for Proxmox API access"
+    )
+    molecule_dependency_include = next(
+        task for task in pve_tasks if task["name"] == "Prepare managed Proxmox Python environment for Molecule permissions"
+    )
+    molecule_include = next(task for task in pve_tasks if task["name"] == "Reconcile declared permissions for existing Molecule tokens")
+    manage = next(task for task in pve_tasks if task["name"] == "Manage Proxmox OpenTofu API objects")
+    assert general_include["ansible.builtin.include_tasks"]["file"] == "proxmox_python.yml"
+    assert general_include["tags"] == ["opentofu", "opentofu_pve_user"]
+    assert general_include["ansible.builtin.include_tasks"]["apply"]["tags"] == ["opentofu", "opentofu_pve_user"]
+    assert molecule_dependency_include["ansible.builtin.include_tasks"]["file"] == "proxmox_python.yml"
+    assert molecule_dependency_include["tags"] == ["opentofu_molecule_permissions"]
+    assert molecule_dependency_include["ansible.builtin.include_tasks"]["apply"]["tags"] == ["opentofu_molecule_permissions"]
+    assert molecule_dependency_include["when"] == [
+        "opentofu_pve_molecule_permissions_enabled | default(false)",
+        "opentofu_proxmox_python is not defined",
+    ]
+    assert (
+        pve_names.index(general_include["name"])
+        < pve_names.index(molecule_dependency_include["name"])
+        < pve_names.index(molecule_include["name"])
+    )
+    assert not any("proxmox_python" in str(task.get("ansible.builtin.command", "")) for task in pve_tasks)
+    assert molecule_include["vars"]["ansible_python_interpreter"] == "{{ opentofu_proxmox_python }}"
+    assert manage["vars"]["ansible_python_interpreter"] == "{{ opentofu_proxmox_python }}"
+
     names = [task["name"] for task in tasks]
     probe_name = "Detect Proxmox Python dependencies in the controller interpreter"
+    managed_probe_name = "Detect Proxmox Python dependencies in the managed virtualenv"
     create_name = "Create managed Proxmox client virtualenv"
     pip_name = "Install pinned Proxmox client dependencies into managed virtualenv"
     verify_name = "Verify managed Proxmox client dependencies import"
     select_name = "Select the Proxmox module controller interpreter"
-    molecule_name = "Reconcile declared permissions for existing Molecule tokens"
-    manage_name = "Manage Proxmox OpenTofu API objects"
-    assert names.index(probe_name) < names.index(molecule_name)
-    assert names.index(probe_name) < names.index(create_name) < names.index(pip_name) < names.index(verify_name)
-    assert names.index(verify_name) < names.index(select_name) < names.index(molecule_name)
+    assert names.index(probe_name) < names.index(managed_probe_name) < names.index(create_name) < names.index(pip_name)
+    assert names.index(pip_name) < names.index(verify_name) < names.index(select_name)
     probe = next(task for task in tasks if task["name"] == probe_name)
     assert probe["delegate_to"] == "{{ opentofu_controller_host }}"
     assert probe["check_mode"] is False and probe["changed_when"] is False and probe["failed_when"] is False
@@ -435,6 +462,24 @@ def test_opentofu_role_provisions_managed_proxmox_dependencies_for_delegated_pyt
         "-c",
         "import proxmoxer, requests",
     ]
+    managed_probe = next(task for task in tasks if task["name"] == managed_probe_name)
+    assert managed_probe["when"] == [
+        "not (opentofu_proxmox_system_healthy | bool)",
+        "opentofu_proxmox_managed_stat.stat.exists | default(false)",
+    ]
+    assert managed_probe["check_mode"] is False and managed_probe["failed_when"] is False and managed_probe["changed_when"] is False
+    assert managed_probe["ansible.builtin.command"]["argv"] == [
+        "{{ opentofu_proxmox_venv_python }}",
+        "-c",
+        "import proxmoxer, requests",
+    ]
+    check_guard = next(task for task in tasks if task["name"] == "Reject missing Proxmox Python dependencies in check mode")
+    assert check_guard["when"] == [
+        "opentofu_proxmox_needs_provisioning | bool",
+        "ansible_check_mode | bool",
+    ]
+    assert "ansible.builtin.fail" in check_guard
+    assert "managed virtualenv interpreter" in check_guard["ansible.builtin.fail"]["msg"]
     create = next(task for task in tasks if task["name"] == create_name)
     assert create["ansible.builtin.command"]["argv"] == [
         "{{ hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3') }}",
@@ -443,14 +488,14 @@ def test_opentofu_role_provisions_managed_proxmox_dependencies_for_delegated_pyt
         "{{ opentofu_proxmox_venv_path }}",
     ]
     assert create["ansible.builtin.command"]["creates"] == "{{ opentofu_proxmox_venv_python }}"
-    assert "not ansible_check_mode" in create["when"] and "opentofu_proxmox_python_probe.rc != 0" in create["when"]
+    assert create["when"] == ["opentofu_proxmox_needs_provisioning | bool", "not (ansible_check_mode | bool)"]
     pip_task = next(task for task in tasks if task["name"] == pip_name)
     assert pip_task["ansible.builtin.pip"] == {
         "name": "{{ opentofu_proxmox_python_packages }}",
         "state": "present",
         "virtualenv": "{{ opentofu_proxmox_venv_path }}",
     }
-    assert "not ansible_check_mode" in pip_task["when"] and "opentofu_proxmox_python_probe.rc != 0" in pip_task["when"]
+    assert pip_task["when"] == ["opentofu_proxmox_needs_provisioning | bool", "not (ansible_check_mode | bool)"]
     verify = next(task for task in tasks if task["name"] == verify_name)
     assert verify["ansible.builtin.command"]["argv"] == [
         "{{ opentofu_proxmox_venv_python }}",
@@ -458,21 +503,40 @@ def test_opentofu_role_provisions_managed_proxmox_dependencies_for_delegated_pyt
         "import proxmoxer, requests",
     ]
     assert verify["changed_when"] is False
+    assert verify["when"] == ["opentofu_proxmox_needs_provisioning | bool", "not (ansible_check_mode | bool)"]
     select = next(task for task in tasks if task["name"] == select_name)
     interpreter_expression = select["ansible.builtin.set_fact"]["opentofu_proxmox_python"]
     environment = NativeEnvironment(undefined=StrictUndefined)
+    environment.filters["bool"] = lambda value: (
+        value if isinstance(value, bool) else str(value).strip().lower() in {"true", "yes", "on", "1"}
+    )
     base = {
         "hostvars": {"rocky": {"ansible_python_interpreter": "/usr/bin/python3"}},
         "opentofu_controller_host": "rocky",
         "opentofu_proxmox_venv_python": defaults["opentofu_proxmox_venv_path"] + "/bin/python",
     }
-    assert environment.from_string(interpreter_expression).render(**base, opentofu_proxmox_python_probe={"rc": 0}) == "/usr/bin/python3"
+    assert environment.from_string(interpreter_expression).render(**base, opentofu_proxmox_system_healthy=True) == "/usr/bin/python3"
     assert (
-        environment.from_string(interpreter_expression).render(**base, opentofu_proxmox_python_probe={"rc": 1})
+        environment.from_string(interpreter_expression).render(**base, opentofu_proxmox_system_healthy=False)
         == defaults["opentofu_proxmox_venv_path"] + "/bin/python"
     )
-    for name in (molecule_name, manage_name):
-        assert next(task for task in tasks if task["name"] == name)["vars"]["ansible_python_interpreter"] == "{{ opentofu_proxmox_python }}"
+    health = next(task for task in tasks if task["name"] == "Determine whether managed Proxmox dependency provisioning is required")
+    managed_healthy_expression = health["ansible.builtin.set_fact"]["opentofu_proxmox_managed_healthy"]
+    needs_expression = health["ansible.builtin.set_fact"]["opentofu_proxmox_needs_provisioning"]
+    for system_healthy, managed_probe, expected_healthy, expected_needs in [
+        (True, None, False, False),
+        (False, {"rc": 0}, True, False),
+        (False, {"rc": 1}, False, True),
+        (False, None, False, True),
+    ]:
+        context = {
+            "opentofu_proxmox_system_healthy": system_healthy,
+            "opentofu_proxmox_managed_probe": managed_probe,
+        }
+        rendered_healthy = environment.from_string(managed_healthy_expression).render(**context)
+        rendered_needs = environment.from_string(needs_expression).render(**context)
+        assert (rendered_healthy | bool if isinstance(rendered_healthy, str) else rendered_healthy) is expected_healthy
+        assert (rendered_needs | bool if isinstance(rendered_needs, str) else rendered_needs) is expected_needs
     requirements = (REPO_ROOT / "ansible/requirements.txt").read_text().splitlines()
     for package in defaults["opentofu_proxmox_python_packages"]:
         assert package in requirements

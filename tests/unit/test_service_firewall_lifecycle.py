@@ -2980,6 +2980,39 @@ def test_disabled_postgres_client_redeployment_and_removal_withdraw_only_owned_p
     assert any(entry["port"] == 18040 for entry in store.current["endpoints"])
 
 
+def test_removed_postgres_declaration_without_publications_still_withdraws_owned_grant(tmp_path, monkeypatch):
+    enabled_catalog = _synthetic_postgres_firewall_catalog(True)
+    removed_catalog = _synthetic_postgres_firewall_catalog(True)
+    del removed_catalog["newapp"]["postgres"]
+    enabled_plan = _firewall_action_plan(monkeypatch, enabled_catalog, "newapp")
+    removed_plan = _firewall_action_plan(monkeypatch, removed_catalog, "newapp")
+    removal_plan = _firewall_action_plan(monkeypatch, removed_catalog, "newapp", action_name="remove")
+    for plan in (removed_plan, removal_plan):
+        assert plan["managed"] is True and plan.get("access_only") is True
+        assert plan["providers"] == [] and plan["endpoints"] == []
+        assert plan["access_hosts"] == ["manager"]
+
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    provider_request(store, "newapp")
+    enabled_request = _plan_access_request(enabled_plan)
+    ENGINE.access_transact(store, enabled_request, "access_stage", "deploy", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "deploy", lambda _: None)
+    assert "newapp" in next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"]
+
+    withdrawn_request = _plan_access_request(removed_plan)
+    ENGINE.access_transact(store, withdrawn_request, "access_stage", "declaration-removed", lambda _: None)
+    ENGINE.access_transact(store, withdrawn_request, "access_finish", "declaration-removed", lambda _: None)
+    assert next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"] == ["oldapp"]
+    assert "newapp" not in store.current["callers"]
+
+    ENGINE.access_transact(store, enabled_request, "access_stage", "again", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "again", lambda _: None)
+    removal_request = _plan_access_request(removal_plan, "remove")
+    ENGINE.access_transact(store, removal_request, "access_remove", "remove", lambda _: None)
+    assert next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"] == ["oldapp"]
+    assert "newapp" not in store.current.get("managed_services", {})
+
+
 def test_disabled_postgres_client_preserves_shared_provider_owned_grant(tmp_path, monkeypatch):
     catalog = _synthetic_postgres_firewall_catalog(True)
     enabled_plan = _firewall_action_plan(monkeypatch, catalog, "newapp")
@@ -3083,9 +3116,11 @@ def test_postgres_access_only_client_requires_matching_controller_local_provider
             with pytest.raises(ValueError, match="no declared protected PostgreSQL provider matches"):
                 plan_client(postgres)
         else:
-            # External destinations retain their database-preparation contract.
+            # External destinations retain their database-preparation contract,
+            # but the controller-local service still reconciles any previously
+            # owned provider grant.
             _, client_plan = plan_client(postgres)
-            assert client_plan["providers"] == [] and not client_plan.get("access_only")
+            assert client_plan["providers"] == [] and client_plan.get("access_only") is True
 
     with pytest.raises(ValueError, match="no declared protected PostgreSQL provider matches"):
         plan_client({"enable": False, "client": True}, provider_enabled=False)

@@ -352,7 +352,6 @@ def plan(
     cfg = catalog[selected]
     pg_config = cfg.get("postgres", {})
     pg_enabled, pg_client = postgres_flags(pg_config, selected)
-    pg_declared = bool(pg_config)
     pg_controller_local = (
         pg_config.get("host") == hostvars[controller]["local_ip"]
         if "host" in pg_config
@@ -572,16 +571,15 @@ def plan(
             )
         managed = managed or bool(providers)
     managed = managed or bool(egress)
-    # A disabled or removed access-only declaration must still reach provider
-    # reconciliation so a previously contributed grant can be withdrawn.
+    # A controller-local service has no publications or other firewall work to
+    # stage here, but its previous provider grant may still need withdrawal.
     access_only = False
     if (
         not ports
         and not endpoints
         and not egress
         and not providers
-        and pg_declared
-        and pg_controller_local
+        and cfg.get("network_mode") != "host"
         and selected_record["hosts"] == [controller]
     ):
         managed = True

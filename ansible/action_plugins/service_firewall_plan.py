@@ -67,6 +67,10 @@ class ActionModule(ActionBase):
             postgres_cfg = entry["config"].get("postgres", {})
             postgres_enabled, postgres_client = DECL.postgres_flags(postgres_cfg, selected)
             postgres_declared = bool(postgres_cfg)
+            controller = variables.get("services_controller_host")
+            selected_hosts = entry["config"].get("deploy", {}).get("hosts")
+            selected_hosts = selected_hosts if isinstance(selected_hosts, list) else [selected_hosts]
+            controller_local = isinstance(controller, str) and selected_hosts == [controller]
             if "host_listeners" in entry["config"]:
                 cfg = entry["config"]
                 listeners = HOST_LISTENERS.normalize(cfg)
@@ -83,7 +87,12 @@ class ActionModule(ActionBase):
             if entry["runtime"] == "native" and (ports or declared_caller):
                 raise ValueError("Protected native endpoints and callers require a verified host-listener/identity firewall adapter")
             if self._task.args["action"] == "drift" or (
-                legacy and not ports and not declared_caller and not postgres_declared and entry["config"].get("network_mode") != "host"
+                legacy
+                and not ports
+                and not declared_caller
+                and not postgres_declared
+                and entry["config"].get("network_mode") != "host"
+                and (entry["runtime"] == "native" or not controller_local)
             ):
                 # Existing managed declarations keep their installed-policy
                 # validation contract. Fresh publications must classify exposure.
@@ -149,7 +158,6 @@ class ActionModule(ActionBase):
                         # identity. Referencing it still fails declaration checks.
                         continue
             catalog_keys = set(catalog)
-            controller = variables["services_controller_host"]
             bootstrap = []
             for role in ["netbox", "infisical"]:
                 defaults = self._loader.load_from_file(str(ROOT / f"roles/{role}/defaults/main.yml"), trusted_as_template=True)

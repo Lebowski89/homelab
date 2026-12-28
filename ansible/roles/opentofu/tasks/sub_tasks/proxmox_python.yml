@@ -1,0 +1,116 @@
+---
+
+- name: Detect Proxmox Python dependencies in the controller interpreter
+  delegate_to: "{{ opentofu_controller_host }}"
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  ansible.builtin.command:
+    argv:
+      - "{{ hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3') }}"
+      - -c
+      - "import proxmoxer, requests"
+  register: opentofu_proxmox_system_probe
+
+- name: Record configured controller Python dependency health
+  ansible.builtin.set_fact:
+    opentofu_proxmox_system_healthy: "{{ (opentofu_proxmox_system_probe | default({}, true)).get('rc', 1) == 0 }}"
+
+- name: Inspect managed Proxmox client interpreter
+  when: not (opentofu_proxmox_system_healthy | bool)
+  delegate_to: "{{ opentofu_controller_host }}"
+  check_mode: false
+  changed_when: false
+  ansible.builtin.stat:
+    path: "{{ opentofu_proxmox_venv_python }}"
+    follow: true
+  register: opentofu_proxmox_managed_stat
+
+- name: Detect Proxmox Python dependencies in the managed virtualenv
+  when:
+    - not (opentofu_proxmox_system_healthy | bool)
+    - opentofu_proxmox_managed_stat.stat.exists | default(false)
+  delegate_to: "{{ opentofu_controller_host }}"
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  ansible.builtin.command:
+    argv:
+      - "{{ opentofu_proxmox_venv_python }}"
+      - -c
+      - "import proxmoxer, requests"
+  register: opentofu_proxmox_managed_probe
+
+- name: Determine whether managed Proxmox dependency provisioning is required
+  ansible.builtin.set_fact:
+    opentofu_proxmox_managed_healthy: "{{ (opentofu_proxmox_managed_probe | default({}, true)).get('rc', 1) == 0 }}"
+    opentofu_proxmox_needs_provisioning: >-
+      {{ not (opentofu_proxmox_system_healthy | bool)
+         and not ((opentofu_proxmox_managed_probe | default({}, true)).get('rc', 1) == 0) }}
+
+- name: Reject missing Proxmox Python dependencies in check mode
+  when:
+    - opentofu_proxmox_needs_provisioning | bool
+    - ansible_check_mode | bool
+  ansible.builtin.fail:
+    msg: >-
+      The delegated OpenTofu controller interpreter
+      {{ hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3') }}
+      lacks proxmoxer or requests, and the managed virtualenv interpreter
+      {{ opentofu_proxmox_venv_python }} is missing or lacks them. Run the
+      OpenTofu role without check mode once to provision
+      {{ opentofu_proxmox_venv_path }} from the pinned controller dependencies.
+
+- name: Ensure managed Proxmox client tooling parent exists
+  when:
+    - opentofu_proxmox_needs_provisioning | bool
+    - not (ansible_check_mode | bool)
+  delegate_to: "{{ opentofu_controller_host }}"
+  become: true
+  ansible.builtin.file:
+    path: "{{ opentofu_proxmox_venv_path | dirname }}"
+    state: directory
+    mode: '0755'
+
+- name: Create managed Proxmox client virtualenv
+  when:
+    - opentofu_proxmox_needs_provisioning | bool
+    - not (ansible_check_mode | bool)
+  delegate_to: "{{ opentofu_controller_host }}"
+  become: true
+  ansible.builtin.command:
+    argv:
+      - "{{ hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3') }}"
+      - -m
+      - venv
+      - "{{ opentofu_proxmox_venv_path }}"
+    creates: "{{ opentofu_proxmox_venv_python }}"
+
+- name: Install pinned Proxmox client dependencies into managed virtualenv
+  when:
+    - opentofu_proxmox_needs_provisioning | bool
+    - not (ansible_check_mode | bool)
+  delegate_to: "{{ opentofu_controller_host }}"
+  become: true
+  ansible.builtin.pip:
+    name: "{{ opentofu_proxmox_python_packages }}"
+    state: present
+    virtualenv: "{{ opentofu_proxmox_venv_path }}"
+
+- name: Verify managed Proxmox client dependencies import
+  when:
+    - opentofu_proxmox_needs_provisioning | bool
+    - not (ansible_check_mode | bool)
+  delegate_to: "{{ opentofu_controller_host }}"
+  changed_when: false
+  ansible.builtin.command:
+    argv:
+      - "{{ opentofu_proxmox_venv_python }}"
+      - -c
+      - "import proxmoxer, requests"
+
+- name: Select the Proxmox module controller interpreter
+  ansible.builtin.set_fact:
+    opentofu_proxmox_python: >-
+      {{ (hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3'))
+         if (opentofu_proxmox_system_healthy | bool) else opentofu_proxmox_venv_python }}

@@ -20,91 +20,22 @@
       - hostvars[opentofu_pve_host].proxmox_api_bootstrap_password is defined
     fail_msg: "Required OpenTofu Proxmox user vars are missing."
 
-- name: Detect Proxmox Python dependencies in the controller interpreter
-  tags: [opentofu, opentofu_pve_user, opentofu_molecule_permissions]
-  delegate_to: "{{ opentofu_controller_host }}"
-  check_mode: false
-  changed_when: false
-  failed_when: false
-  ansible.builtin.command:
-    argv:
-      - "{{ hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3') }}"
-      - -c
-      - "import proxmoxer, requests"
-  register: opentofu_proxmox_python_probe
+- name: Prepare managed Proxmox Python environment for Proxmox API access
+  ansible.builtin.include_tasks:
+    file: proxmox_python.yml
+    apply:
+      tags: [opentofu, opentofu_pve_user]
+  tags: [opentofu, opentofu_pve_user]
 
-- name: Reject an unprovisioned Proxmox dependency environment in check mode
-  tags: [opentofu, opentofu_pve_user, opentofu_molecule_permissions]
+- name: Prepare managed Proxmox Python environment for Molecule permissions
   when:
-    - opentofu_proxmox_python_probe.rc != 0
-    - ansible_check_mode
-  ansible.builtin.assert:
-    that: opentofu_proxmox_python_probe.rc == 0
-    fail_msg: >-
-      The delegated OpenTofu controller Python interpreter lacks proxmoxer or
-      requests. Run the OpenTofu role without check mode once to provision
-      {{ opentofu_proxmox_venv_path }} from pinned controller dependencies.
-
-- name: Ensure managed Proxmox client tooling parent exists
-  tags: [opentofu, opentofu_pve_user, opentofu_molecule_permissions]
-  when:
-    - opentofu_proxmox_python_probe.rc != 0
-    - not ansible_check_mode
-  delegate_to: "{{ opentofu_controller_host }}"
-  become: true
-  ansible.builtin.file:
-    path: "{{ opentofu_proxmox_venv_path | dirname }}"
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-
-- name: Create managed Proxmox client virtualenv
-  tags: [opentofu, opentofu_pve_user, opentofu_molecule_permissions]
-  when:
-    - opentofu_proxmox_python_probe.rc != 0
-    - not ansible_check_mode
-  delegate_to: "{{ opentofu_controller_host }}"
-  become: true
-  ansible.builtin.command:
-    argv:
-      - "{{ hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3') }}"
-      - -m
-      - venv
-      - "{{ opentofu_proxmox_venv_path }}"
-    creates: "{{ opentofu_proxmox_venv_python }}"
-
-- name: Install pinned Proxmox client dependencies into managed virtualenv
-  tags: [opentofu, opentofu_pve_user, opentofu_molecule_permissions]
-  when:
-    - opentofu_proxmox_python_probe.rc != 0
-    - not ansible_check_mode
-  delegate_to: "{{ opentofu_controller_host }}"
-  become: true
-  ansible.builtin.pip:
-    name: "{{ opentofu_proxmox_python_packages }}"
-    state: present
-    virtualenv: "{{ opentofu_proxmox_venv_path }}"
-
-- name: Verify managed Proxmox client dependencies import
-  tags: [opentofu, opentofu_pve_user, opentofu_molecule_permissions]
-  when:
-    - opentofu_proxmox_python_probe.rc != 0
-    - not ansible_check_mode
-  delegate_to: "{{ opentofu_controller_host }}"
-  changed_when: false
-  ansible.builtin.command:
-    argv:
-      - "{{ opentofu_proxmox_venv_python }}"
-      - -c
-      - "import proxmoxer, requests"
-
-- name: Select the Proxmox module controller interpreter
-  tags: [opentofu, opentofu_pve_user, opentofu_molecule_permissions]
-  ansible.builtin.set_fact:
-    opentofu_proxmox_python: >-
-      {{ (hostvars[opentofu_controller_host].ansible_python_interpreter | default('/usr/bin/python3'))
-         if opentofu_proxmox_python_probe.rc == 0 else opentofu_proxmox_venv_python }}
+    - opentofu_pve_molecule_permissions_enabled | default(false)
+    - opentofu_proxmox_python is not defined
+  ansible.builtin.include_tasks:
+    file: proxmox_python.yml
+    apply:
+      tags: [opentofu_molecule_permissions]
+  tags: [opentofu_molecule_permissions]
 
 - name: Reconcile declared permissions for existing Molecule tokens
   when: opentofu_pve_molecule_permissions_enabled | default(false)

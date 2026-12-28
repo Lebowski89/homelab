@@ -234,10 +234,21 @@ and port contract; its default is the controller's protected PostgreSQL
 publication. Access-only inspection clients (such as Adminer) may declare
 `postgres: {enable: false, client: true}` to contribute only their exact
 protected provider caller identity without database preparation, credentials or
-additional PostgreSQL privileges. Disabling `client` (or changing its
-declaration) keeps a managed cleanup plan on the next redeploy or removal, so
-previously owned caller entries are withdrawn even for clients without their
-own publications. Other integrations use the provider
+additional PostgreSQL privileges. Disabling `client`, removing the entire
+`postgres` declaration, or changing its destination keeps a managed cleanup
+plan on the next redeploy or removal, so previously owned caller entries are
+withdrawn even for clients without their own publications. This applies to
+ordinary container services placed on the controller; the controller-local
+access-only reconciliation also runs when no firewall publication remains, and
+changing a controller-local service's PostgreSQL destination still cleans up a
+previously owned controller-local grant. Services outside the controller
+boundary or using external PostgreSQL destinations do not acquire automatic
+protected controller provider access under this contract; they retain their
+explicit database lifecycle. Automatic withdrawal requires the service identity
+to remain discoverable in the catalogue and on the controller through
+deploy/update/recreate/remove; deleting the entire service entry or moving it
+off the controller is an explicit lifecycle change, not an automatic withdrawal
+path. Other integrations use the provider
 publication's logical `callers` list, including `service:target` for split
 targets. Only the selected client is added, even if the provider declares other
 clients. The private controller PostgreSQL publication declares
