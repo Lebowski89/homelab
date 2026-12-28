@@ -52,6 +52,7 @@ _PODMAN_SERVICE_FIELDS = frozenset(
         "named_networks",
         "network_mode",
         "no_new_privileges",
+        "pids_limit",
         "ports",
         "read_only",
         "runtime_options",
@@ -547,6 +548,13 @@ def _shm_size(value: Any, *, name: str) -> str:
     if not _SHM_SIZE_RE.fullmatch(text):
         raise AnsibleFilterError(f"{name} must be a positive number with an optional byte-size unit")
     return text.lower()
+
+
+def _pids_limit(value: Any, *, name: str) -> int:
+    result = _integer(value, name=name)
+    if result <= 0:
+        raise AnsibleFilterError(f"{name} must be a positive integer")
+    return result
 
 
 def _health_command(test: Any, *, name: str) -> str:
@@ -1274,6 +1282,8 @@ def _validate_rootless_subset(
         raise AnsibleFilterError(f"{name}.devices is not supported for rootless Podman in this phase")
     if container.get("shm_size"):
         raise AnsibleFilterError(f"{name}.shm_size is not supported for rootless Podman in this phase")
+    if container.get("pids_limit"):
+        raise AnsibleFilterError(f"{name}.pids_limit is not supported for rootless Podman in this phase")
     handler = _as_mapping(cfg.get("application_prepare", {}), name=f"{name}.application_prepare").get("handler", "")
     if handler not in {"", "haproxy", "authelia", "vaultwarden", "bazarr", "nzbhydra2", "romm"}:
         raise AnsibleFilterError(f"{name}.application_prepare has no supported rootless handler")
@@ -1509,6 +1519,9 @@ def podman_service_normalize(
         ):
             raise AnsibleFilterError(f"{name}.host_listeners requires a nonempty mapping on rootful host networking")
         container["host_listeners"] = True
+
+    if "pids_limit" in cfg:
+        container["pids_limit"] = _pids_limit(cfg["pids_limit"], name=f"{name}.pids_limit")
 
     if "shm_size" in cfg:
         container["shm_size"] = _shm_size(cfg["shm_size"], name=f"{name}.shm_size")

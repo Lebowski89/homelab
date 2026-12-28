@@ -96,6 +96,9 @@ NoNewPrivileges=true
 {% if podman_service.container.read_only | default(false) %}
 ReadOnly=true
 {% endif %}
+{% if podman_service.container.pids_limit is defined %}
+PidsLimit={{ podman_service.container.pids_limit }}
+{% endif %}
 {% if podman_service.container.shm_size is defined %}
 ShmSize={{ podman_service.container.shm_size }}
 {% endif %}

@@ -449,6 +449,7 @@ application data. Bind source existence should be declared through `paths`.
 | `no_new_privileges` | Strict Boolean-like | No | Docker omitted/false; Podman `true` | Both | `docker_services` / `podman_services` | Docker accepts true only for standalone; Podman defaults to `NoNewPrivileges=true`. |
 | `read_only` | Strict Boolean-like | No | `false` | Podman | `podman_services` | Read-only container root filesystem. |
 | `sysctls` | Mapping | No | `{}` | Docker | `docker_services` | Compose sysctl mapping. |
+| `pids_limit` | Positive integer | No | Runtime default | Podman | `podman_services` | Rootful Podman renders `PidsLimit=` to bound the container task/thread count; rootless Podman rejects it. |
 | `shm_size` | Positive size | No | Runtime-native | Both | `docker_services` / `podman_services` | Docker Compose `/dev/shm` size. Rootful Podman renders `ShmSize=`; rootless Podman rejects it. |
 | `shm_tmpfs_size` | Positive integer bytes | No | Omitted | Docker | `docker_services` | Adds a sized `/dev/shm` tmpfs volume. |
 
