@@ -82,9 +82,10 @@ def context():
         "inventory_hostname": "mgt",
         "services_controller_host": "mgt",
         "services_storage_host": "unraid",
+        "services_legacy_worker_host": "unraid",
         "prometheus_worker_metrics_address": NativeEnvironment(undefined=StrictUndefined)
         .from_string(yaml.safe_load((ROOT / "ansible/group_vars/all/prometheus.yml").read_text())["prometheus_worker_metrics_address"])
-        .render(hostvars=hosts, services_storage_host="unraid", haproxy=catalog()["haproxy"]),
+        .render(hostvars=hosts, services_legacy_worker_host="unraid", haproxy=catalog()["haproxy"]),
         "services_plex_host": "plex",
         "services_log_root": "/var/log/skynet",
         "services_internal_zone": "int.example.test",

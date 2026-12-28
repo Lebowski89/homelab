@@ -18,9 +18,13 @@ Consolidated host firewall design and application migration remain separate work
 
 The controller action uses the canonical base-plus-target merger and templates
 only value-free endpoint metadata. Physical placement comes from `deploy.hosts`,
-not the Swarm manager that dispatches a stack. The controller/storage groups and
-`services_plex_host` use the existing NetBox inventory contract; `local_ip` is
-NetBox's primary address, which may differ from the Tailscale `ansible_host`.
+not the Swarm manager that dispatches a stack. Active controller/storage
+placement follows `services_controller_inventory_group`; the retained legacy
+storage worker is resolved separately from
+`services_legacy_worker_inventory_group` (default `device_roles_storage`) and
+`services_plex_host` remains its explicit peer. All use the existing NetBox
+inventory contract; `local_ip` is NetBox's primary address, which may differ
+from the Tailscale `ansible_host`.
 
 Services requiring `operational_requirements.acl: [worker_backends]` contribute
 host-mode TCP `web_backend`/`probe`/`metrics` ports and any other publication in the

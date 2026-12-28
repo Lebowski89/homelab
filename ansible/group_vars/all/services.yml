@@ -2,10 +2,11 @@
 
 # Application placement is explicit and independent of workstation eligibility.
 services_controller_inventory_group: tags_service_controller
-# Migrated application data now lives on the accepted Rocky controller. Keep
-# the compatibility storage-host input pointed at that controller so retiring
-# the Unraid storage role does not remove an active host contract requirement.
+# Active application storage follows the accepted Rocky controller. Keep the
+# retained legacy worker identity in a separate group for supported HAProxy and
+# worker-firewall rollback/removal operations until source retirement.
 services_storage_inventory_group: tags_service_controller
+services_legacy_worker_inventory_group: device_roles_storage
 services_plex_host: plex
 services_log_root: /var/log/skynet
 podman_shared_network_name: mgt-services

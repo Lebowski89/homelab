@@ -475,12 +475,13 @@ class ActionModule(ActionBase):
             "observed endpoint host does not carry its verified inventory address",
         )
         if "worker_backends" in scopes:
-            workers = [self.variables["services_storage_host"], self.variables["services_plex_host"]]
+            legacy_worker = self.variables["services_legacy_worker_host"]
+            workers = [entry for entry in (legacy_worker, self.variables["services_plex_host"]) if entry]
             plan = WORKER.build_plan(
                 {metadata["name"]: metadata}, workers, hosts[controller]["local_ip"], lambda value: value, self.variables["groups"]
             )
             unraid = self.module("ansible.builtin.stat", {"path": "/etc/unraid-version", "follow": False})["stat"].get("exists", False)
-            require(not unraid or host == self.variables["services_storage_host"], "Unraid persistence requires the storage inventory host")
+            require(not unraid or host == legacy_worker, "Unraid persistence requires the legacy worker inventory host")
             root = "/boot/config/skynet-worker-backend-firewall" if unraid else "/etc/skynet-worker-backend-firewall"
             flash_device = self.unraid_flash_device() if unraid else None
             policy = json.loads(self.read(root + "/policy.json", flash_device=flash_device))

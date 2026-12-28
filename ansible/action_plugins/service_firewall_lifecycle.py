@@ -158,8 +158,9 @@ class ActionModule(ActionBase):
                 if marker.get("failed") or marker.get("unreachable") or "stat" not in marker:
                     raise ValueError("cannot inspect the worker platform marker before selecting policy storage")
                 unraid = marker["stat"].get("exists", False)
-                if unraid and host != variables["services_storage_host"]:
-                    raise ValueError("Unraid firewall persistence is restricted to the canonical storage host")
+                legacy_worker = variables["services_legacy_worker_host"]
+                if unraid and host != legacy_worker:
+                    raise ValueError("Unraid firewall persistence is restricted to the canonical legacy worker host")
             if dependency_check:
                 request = {"host": host, "dependents": plan["dependents"]}
             else:

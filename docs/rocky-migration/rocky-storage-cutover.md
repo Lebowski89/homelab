@@ -162,9 +162,11 @@ for entry in service_catalog_effective(candidate, "rocky", {"all": ["rocky"]}):
 PYTHON
 ```
 
-Keep NetBox as the source for target identity and addresses. Do not change
-the shared `services_storage_host` while Unraid still owns the catalogue
-deployments.
+Keep NetBox as the source for target identity and addresses. Active
+application storage placement follows the Rocky controller through
+`services_storage_host`; keep the retained legacy worker identity
+(`services_legacy_worker_host`) separate for supported legacy HAProxy and
+firewall rollback/removal operations until source retirement.
 
 Use the following target allocations for declaration review. These are
 proposed reservations. Check for UID, GID and subordinate-ID collisions on

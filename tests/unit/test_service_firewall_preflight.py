@@ -399,6 +399,7 @@ class LookupModule(LookupBase):
         "service_catalog_controller_host": "manager",
         "services_controller_host": "manager",
         "services_storage_host": "storage",
+        "services_legacy_worker_host": "storage",
         "service_catalog_action": "deploy",
         "service_catalog_dispatch_entry": {"name": "utility", "runtime": "podman", "dispatch_host": "manager"},
     }

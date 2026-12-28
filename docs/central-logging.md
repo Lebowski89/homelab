@@ -21,7 +21,8 @@ mount. Its positions and other state use a local Docker volume on each node.
 
 Every global task receives the same declared file-target list, but Alloy filters
 it before `local.file_match` by comparing each target’s inventory-derived owner
-with `sys.env("ALLOY_HOST")`. Storage application paths are owned by
+with `sys.env("ALLOY_HOST")`. Legacy Docker worker application paths are owned
+by `services_legacy_worker_host`, Rocky active storage application paths by
 `services_storage_host`, Plex-side paths by `services_plex_host`, and controller
 application and Traefik paths by `services_controller_host`. Primary and
 secondary Technitium paths retain their respective controller and Plex owners.

@@ -45,7 +45,12 @@ def load_services():
 
 def catalog_items(filters, services, manager, groups=None):
     source = deepcopy(services)
-    variables = {"services_controller_host": manager, "services_storage_host": "unraid", "services_plex_host": "plex"}
+    variables = {
+        "services_controller_host": manager,
+        "services_storage_host": "rocky",
+        "services_legacy_worker_host": "unraid",
+        "services_plex_host": "plex",
+    }
     for service in source.values():
         for cfg in [service, *service.get("targets", {}).values()]:
             if "hosts" in cfg.get("deploy", {}):
@@ -146,7 +151,8 @@ def test_real_repository_resolved_hosts_match_repository_host_definitions():
     services = deepcopy(load_services())
     host_context = {
         "services_controller_host": "mgt",
-        "services_storage_host": "unraid",
+        "services_storage_host": "mgt",
+        "services_legacy_worker_host": "unraid",
         "services_plex_host": "plex",
     }
     for service in services.values():
@@ -379,7 +385,12 @@ def test_swarm_single_host_constraints_use_managed_inventory_labels():
         if "constraints" in cfg["deploy"]:
             cfg["deploy"]["constraints"] = render_structure(
                 cfg["deploy"]["constraints"],
-                {"services_controller_host": "mgt", "services_plex_host": "plex", "services_storage_host": "unraid"},
+                {
+                    "services_controller_host": "mgt",
+                    "services_plex_host": "plex",
+                    "services_storage_host": "mgt",
+                    "services_legacy_worker_host": "unraid",
+                },
             )
         result = deploy_filters.docker_services_resolve_constraints(cfg, hostvars)
         if "constraints" in cfg["deploy"]:

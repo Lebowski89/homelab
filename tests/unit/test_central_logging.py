@@ -77,6 +77,7 @@ def render_docker_alloy(*, shared_appdata_root: bool = False, native_on_plex: bo
         .render(
             services_controller_host="mgt",
             services_storage_host="unraid",
+            services_legacy_worker_host="unraid",
             services_plex_host="plex",
             services_log_root="/var/log/skynet",
             services_internal_zone="private.example.internal",

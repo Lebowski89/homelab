@@ -53,6 +53,7 @@ def availability_model(services=None):
         "hostvars": hostvars,
         "services_controller_host": "mgt",
         "services_storage_host": "unraid",
+        "services_legacy_worker_host": "unraid",
         "services_plex_host": "plex",
         "services_private_https_port": 8443,
         "services_internal_zone": "internal.example",

@@ -28,7 +28,12 @@ def services():
     result = {}
     for path in (ROOT / "ansible/group_vars/all/services").glob("*.yml"):
         result.update(yaml.safe_load(path.read_text()))
-    variables = {"services_controller_host": "controller", "services_storage_host": "storage", "services_plex_host": "plex"}
+    variables = {
+        "services_controller_host": "controller",
+        "services_storage_host": "controller",
+        "services_legacy_worker_host": "storage",
+        "services_plex_host": "plex",
+    }
     for service in result.values():
         for cfg in [service, *service.get("targets", {}).values()]:
             hosts = cfg.get("deploy", {}).get("hosts")

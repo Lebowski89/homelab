@@ -80,7 +80,8 @@ def resolve(value):
             .from_string(value)
             .render(
                 services_controller_host="manager",
-                services_storage_host="storage",
+                services_storage_host="manager",
+                services_legacy_worker_host="storage",
                 services_plex_host="media",
             )
         )
@@ -687,7 +688,8 @@ def test_actual_ansible_guards_planning_and_recovery_are_local_and_do_not_deploy
     (tmp_path / "inventory.yml").write_text(yaml.safe_dump(inventory))
     variables = {
         "services_controller_host": "manager",
-        "services_storage_host": "storage",
+        "services_storage_host": "manager",
+        "services_legacy_worker_host": "storage",
         "services_plex_host": "media",
         "worker_backend_firewall_operation": operation,
         "worker_backend_firewall_sources_verified": confirmation,
