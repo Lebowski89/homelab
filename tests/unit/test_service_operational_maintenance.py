@@ -312,7 +312,9 @@ class ActionModule(m.ActionModule):
                 }}
         raise AssertionError("Unexpected remote operation: " + module_name)
 """)
-    variables = {k: variables[k] for k in ["services_controller_host", "services_storage_host", "services_plex_host"]}
+    variables = {
+        k: variables[k] for k in ["services_controller_host", "services_storage_host", "services_legacy_worker_host", "services_plex_host"]
+    }
     variables.update(
         service_common_service=cfg,
         service_common_name="worker-ui",

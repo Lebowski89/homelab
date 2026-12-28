@@ -45,7 +45,12 @@ def load_services():
 
 def catalog_items(filters, services, manager, groups=None):
     source = deepcopy(services)
-    variables = {"services_controller_host": manager, "services_storage_host": "unraid", "services_plex_host": "plex"}
+    variables = {
+        "services_controller_host": manager,
+        "services_storage_host": "rocky",
+        "services_legacy_worker_host": "unraid",
+        "services_plex_host": "plex",
+    }
     for service in source.values():
         for cfg in [service, *service.get("targets", {}).values()]:
             if "hosts" in cfg.get("deploy", {}):
@@ -146,7 +151,8 @@ def test_real_repository_resolved_hosts_match_repository_host_definitions():
     services = deepcopy(load_services())
     host_context = {
         "services_controller_host": "mgt",
-        "services_storage_host": "unraid",
+        "services_storage_host": "mgt",
+        "services_legacy_worker_host": "unraid",
         "services_plex_host": "plex",
     }
     for service in services.values():
@@ -379,7 +385,12 @@ def test_swarm_single_host_constraints_use_managed_inventory_labels():
         if "constraints" in cfg["deploy"]:
             cfg["deploy"]["constraints"] = render_structure(
                 cfg["deploy"]["constraints"],
-                {"services_controller_host": "mgt", "services_plex_host": "plex", "services_storage_host": "unraid"},
+                {
+                    "services_controller_host": "mgt",
+                    "services_plex_host": "plex",
+                    "services_storage_host": "mgt",
+                    "services_legacy_worker_host": "unraid",
+                },
             )
         result = deploy_filters.docker_services_resolve_constraints(cfg, hostvars)
         if "constraints" in cfg["deploy"]:
@@ -670,3 +681,73 @@ def test_podman_target_role_prefix_and_explicit_name_produce_collision_free_name
 
     assert blue_normalized["name"] == blue_normalized["unit_name"] == "app-blue"
     assert green_normalized["name"] == green_normalized["unit_name"] == "custom-green"
+
+
+PORT_RENDER_VARIABLES = {"services_private_https_port": 8443}
+
+
+def _render_port_value(value, variables):
+    if isinstance(value, str) and ("{{" in value or "{%" in value):
+        value = NativeEnvironment(undefined=StrictUndefined).from_string(value).render(**variables)
+    return value
+
+
+def _duplicate_publications(services, variables):
+    """Return duplicate normalized (protocol, published port) entries without deduplicating first."""
+    duplicates = {}
+    for service_name, service in services.items():
+        for target in [None, *(service.get("targets") or {})]:
+            effective = SERVICE_CATALOG.service_catalog_merge_target(service, target)
+            ports = effective.get("ports", {})
+            entries = ports.items() if isinstance(ports, dict) else enumerate(ports)
+            seen = {}
+            for label, port in entries:
+                if not isinstance(port, dict) or "published" not in port:
+                    continue
+                published = _render_port_value(port["published"], variables)
+                if isinstance(published, bool) or not isinstance(published, (int, str)):
+                    raise AssertionError(f"{service_name}.{label}: unsupported published port {published!r}")
+                normalized_published = str(published).strip()
+                if not normalized_published.isdigit():
+                    raise AssertionError(f"{service_name}.{label}: unsupported published port {published!r}")
+                normalized_protocol = _render_port_value(port.get("protocol", "tcp"), variables)
+                if not isinstance(normalized_protocol, str):
+                    raise AssertionError(f"{service_name}.{label}: unsupported protocol {normalized_protocol!r}")
+                key = (normalized_protocol.strip().lower(), int(normalized_published))
+                identity = f"{service_name}:{target or 'base'}:{label}"
+                if key in seen:
+                    duplicates[identity] = {"duplicate_of": seen[key], "publication": key}
+                else:
+                    seen[key] = identity
+    return duplicates
+
+
+SERVICE_CATALOG = load_module(
+    REPO_ROOT / "ansible/filter_plugins/service_catalog.py",
+    "service_catalog_duplicate_publication_repository",
+)
+
+
+def test_repository_service_publications_do_not_repeat_published_protocol_aliases():
+    duplicates = _duplicate_publications(load_services(), PORT_RENDER_VARIABLES)
+    assert duplicates == {}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "duplicate"),
+    [
+        ({"published": 19090}, {"published": "19090", "protocol": " TCP "}, True),
+        ({"published": "{{ services_private_https_port }}"}, {"published": 8443, "protocol": "tcp"}, True),
+        ({"published": 19090, "protocol": "tcp"}, {"published": "19090", "protocol": "udp"}, False),
+    ],
+)
+def test_duplicate_publication_detection_normalizes_strings_protocols_and_templates(first, second, duplicate):
+    service = {
+        "runtime": "podman",
+        "ports": {
+            "first": {"target": 8080, **first},
+            "second": {"target": 8081, **second},
+        },
+    }
+    duplicates = _duplicate_publications({"example": service}, PORT_RENDER_VARIABLES)
+    assert bool(duplicates) is duplicate

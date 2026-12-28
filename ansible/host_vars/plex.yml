@@ -1,8 +1,8 @@
 ---
 
-# Host-specific hardware and the accepted Unraid NFS export.
+# Host-specific hardware and the accepted Rocky NFS export.
 plex_render_device: /dev/dri/renderD128
-plex_media_nfs_export: 192.168.80.20:/mnt/user/data/media
+plex_media_nfs_export: 192.168.80.46:/mnt/matrix/data/media
 
 system_extra_packages:
   - tailscale

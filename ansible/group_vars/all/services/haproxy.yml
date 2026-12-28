@@ -68,11 +68,11 @@ haproxy:
         type: swarm
         mode: global
         profile: careful
-        hosts: "{{ services_storage_host }}"
+        hosts: "{{ services_legacy_worker_host }}"
         constraints:
           - node.labels.haproxy == true
           - "node.labels.ansible_host != {{ services_controller_host }}"
-          - "node.labels.ansible_host == {{ services_storage_host }}"
+          - "node.labels.ansible_host == {{ services_legacy_worker_host }}"
     mgt:
       runtime: podman
       tags:

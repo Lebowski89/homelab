@@ -117,6 +117,7 @@ def run_host_contract(
     inventory = tmp_path / "inventory.yml"
     playbook = tmp_path / "host-contract.yml"
     write_inventory(inventory, controllers=controllers, storage_hosts=storage_hosts, topology=topology)
+    expected_legacy = storage_hosts[0] if len(storage_hosts) == 1 else ""
     playbook.write_text(
         f"""---
 - name: Exercise runtime-neutral service host contract
@@ -125,7 +126,8 @@ def run_host_contract(
   gather_facts: false
   vars:
     services_controller_inventory_group: tags_service_controller
-    services_storage_inventory_group: device_roles_storage
+    services_storage_inventory_group: tags_service_controller
+    services_legacy_worker_inventory_group: device_roles_storage
     services_plex_host: {plex_host}
     services_log_root: /var/log/skynet
   tasks:
@@ -137,7 +139,8 @@ def run_host_contract(
       ansible.builtin.assert:
         that:
           - services_controller_host == 'controller'
-          - services_storage_host == 'storage'
+          - services_storage_host == 'controller'
+          - services_legacy_worker_host == {expected_legacy!r}
           - docker_services_primary_manager == services_controller_host
 """
     )
@@ -172,7 +175,8 @@ def test_repository_service_host_contract_uses_real_netbox_groups_and_explicit_p
     ):
         assert NativeEnvironment().from_string(group_expression).render(groups=groups) == expected
     host_contract = {
-        "services_storage_inventory_group": "device_roles_storage",
+        "services_storage_inventory_group": "tags_service_controller",
+        "services_legacy_worker_inventory_group": "device_roles_storage",
         "services_plex_host": "plex",
         "services_log_root": "/var/log/skynet",
         "podman_shared_network_name": "mgt-services",
@@ -365,7 +369,8 @@ def test_real_service_hosts_paths_and_base_target_inheritance_are_preserved():
     variables = {
         "services_controller_host": "mgt",
         "services_plex_host": "plex",
-        "services_storage_host": "unraid",
+        "services_storage_host": "mgt",
+        "services_legacy_worker_host": "unraid",
         "services_log_root": "/var/log/skynet",
         "hostvars": hostvars,
     }
@@ -529,7 +534,6 @@ def test_canonical_inventory_hosts_need_not_be_active_play_hosts(tmp_path: Path)
     [
         ([], ["storage"]),
         (["controller", "controller-two"], ["storage"]),
-        (["controller"], []),
         (["controller"], ["storage", "storage-two"]),
     ],
 )
@@ -544,6 +548,23 @@ def test_singleton_group_validation_rejects_zero_or_multiple_matches(
     assert result.returncode != 0
     assert "require exactly one host" in output
     assert "Publish Docker adapter compatibility alias" not in output
+
+
+@pytest.mark.integration
+def test_active_service_storage_contract_does_not_require_retained_legacy_worker(tmp_path: Path):
+    result = run_host_contract(tmp_path, controllers=["controller"], storage_hosts=[])
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Confirm canonical and compatibility values" in result.stdout
+
+
+@pytest.mark.integration
+def test_legacy_worker_identity_must_be_distinct_from_controller_and_plex(tmp_path: Path):
+    for storage_hosts in (["controller"], ["plex"]):
+        result = run_host_contract(tmp_path, controllers=["controller"], storage_hosts=storage_hosts)
+        output = result.stdout + result.stderr
+        assert result.returncode != 0
+        assert "optional retained legacy worker host must be distinct" in output
 
 
 @pytest.mark.integration
@@ -666,3 +687,65 @@ def test_drift_notification_collection_tasks_are_loaded_only_on_demand():
     )
     assert "drift" in task["tags"]
     assert set(task["tags"]) <= set(task["ansible.builtin.include_tasks"]["apply"]["tags"])
+
+
+def test_plex_media_export_flows_to_volume_mount_and_start_guard():
+    from jinja2 import FileSystemLoader
+
+    host_vars = yaml.safe_load((REPO_ROOT / "ansible/host_vars/plex.yml").read_text())
+    export = host_vars["plex_media_nfs_export"]
+    plex = SERVICE_CATALOG.service_catalog_merge_target(load_services()["plex"])
+    context = {
+        "plex_media_nfs_export": export,
+        "plex_render_device": host_vars["plex_render_device"],
+        "services_plex_host": "plex",
+        "services_internal_zone": "private.example.internal",
+        "timezone": "Etc/UTC",
+        "hostvars": {
+            "plex": {
+                "container_host_puid": "1000",
+                "container_host_pgid": "1000",
+                "container_host_appdata_root": "/opt/plex-appdata",
+                "local_ip": "192.0.2.59",
+            }
+        },
+    }
+
+    def render_value(value):
+        if isinstance(value, dict):
+            return {key: render_value(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [render_value(item) for item in value]
+        if isinstance(value, str) and ("{{" in value or "{%" in value):
+            return NativeEnvironment(undefined=StrictUndefined).from_string(value).render(**context)
+        return value
+
+    rendered = render_value(plex)
+    podman_filters = load_module(
+        REPO_ROOT / "ansible/roles/podman_services/filter_plugins/podman_services.py",
+        "services_host_contract_podman",
+    )
+    normalized = podman_filters.podman_service_normalize(rendered, "plex")
+    assert normalized["execution"]["storage_mount"] == {
+        "nfs_export": export,
+        "mountpoint": "/mnt/plex-media",
+    }
+    media_mount = next(mount for mount in normalized["container"]["mounts"] if mount["target"] == "/data/media")
+    assert media_mount["source"] == "/mnt/plex-media"
+    assert media_mount["read_only"] is True
+
+    environment = Environment(
+        loader=FileSystemLoader(REPO_ROOT / "ansible/roles/podman_services/templates"),
+        trim_blocks=True,
+        lstrip_blocks=True,
+        undefined=StrictUndefined,
+    )
+    environment.filters["podman_env_file_key"] = podman_filters.podman_env_file_key
+    environment.filters["podman_env_file_value"] = podman_filters.podman_env_file_value
+    quadlet = environment.get_template("container.container.j2").render(
+        podman_service=normalized,
+        podman_services_quadlet_dir="/etc/containers/systemd",
+    )
+    assert "RequiresMountsFor=/mnt/plex-media\n" in quadlet
+    assert f"ExecStartPre=/usr/local/bin/skynet-require-nfs {export} /mnt/plex-media\n" in quadlet
+    assert "Volume=/mnt/plex-media:/data/media:ro\n" in quadlet

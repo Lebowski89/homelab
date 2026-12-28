@@ -53,6 +53,7 @@ def availability_model(services=None):
         "hostvars": hostvars,
         "services_controller_host": "mgt",
         "services_storage_host": "unraid",
+        "services_legacy_worker_host": "unraid",
         "services_plex_host": "plex",
         "services_private_https_port": 8443,
         "services_internal_zone": "internal.example",
@@ -163,6 +164,8 @@ def test_host_and_tcp_targets_come_from_inventory_and_prometheus_configuration()
     model = availability_model()
     assert "unraid" not in model["vars"]["prometheus_availability_icmp_hosts"]
     assert "ping.unraid" not in by_monitor_id(model["icmp"])
+    assert "mgt" not in model["vars"]["prometheus_availability_icmp_hosts"]
+    assert "ping.mgt" not in by_monitor_id(model["icmp"])
     expected_icmp = {f"ping.{name}" for name in model["vars"]["prometheus_availability_icmp_hosts"]}
     expected_tcp = {f"tcp.{name}" for name in model["vars"]["prometheus_availability_tcp_targets"]}
     expected_postgres_hosts = {"pg95", "pg96", "pg97"}

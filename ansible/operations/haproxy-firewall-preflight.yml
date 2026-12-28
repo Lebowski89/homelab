@@ -4,6 +4,7 @@
   ansible.builtin.assert:
     that:
       - groups[services_controller_inventory_group] | length == 1
+      - groups.get(services_legacy_worker_inventory_group, []) | length == 1
       - haproxy_preflight_output is defined
       - haproxy_preflight_output is string
       - haproxy_preflight_output.startswith('/')
@@ -24,7 +25,7 @@
 - name: HAProxy preflight | Resolve the existing inventory contracts
   ansible.builtin.set_fact:
     services_controller_host: "{{ groups[services_controller_inventory_group][0] }}"
-    services_storage_host: "{{ groups[services_storage_inventory_group] | first }}"
+    services_legacy_worker_host: "{{ groups[services_legacy_worker_inventory_group] | first }}"
 
 - name: HAProxy preflight | Load only namespaced service declarations
   ansible.builtin.include_vars:
@@ -53,7 +54,7 @@
 - name: HAProxy preflight | Select only the PostgreSQL publication
   ansible.builtin.set_fact:
     haproxy_preflight_endpoint: "{{ mgt_firewall_plan.endpoints | selectattr('ids', 'contains', 'haproxy/postgres') | first }}"
-    haproxy_preflight_hosts: "{{ [services_controller_host] + [services_storage_host, services_plex_host] + haproxy_preflight_recovery_hosts }}"
+    haproxy_preflight_hosts: "{{ [services_controller_host] + [services_legacy_worker_host, services_plex_host] + haproxy_preflight_recovery_hosts }}"
     haproxy_preflight_source: |
       from __future__ import annotations
       FIREWALL_SOURCE = {{ mgt_firewall_helper_source | to_json }}
@@ -261,7 +262,7 @@
     stdin: >-
       {{ {'plan': mgt_firewall_plan, 'controller': services_controller_host,
           'names': haproxy_preflight_names,
-          'workers': [services_storage_host, services_plex_host],
+          'workers': [services_legacy_worker_host, services_plex_host],
           'expected_hosts': haproxy_preflight_expected_hosts,
           'collection': haproxy_preflight_collection.results,
           'capture_reports': (haproxy_preflight_capture_content | from_json)
@@ -403,7 +404,7 @@
     content: >-
       {{ {'plan': mgt_firewall_plan, 'policy': mgt_firewall_policy,
           'controller': services_controller_host,
-          'workers': [services_storage_host, services_plex_host],
+          'workers': [services_legacy_worker_host, services_plex_host],
           'postgres_declarations': haproxy_preflight_pg_declarations,
           'definition': haproxy_preflight_haproxy_definition,
           'render': {'groups': {'tags_postgres': groups.tags_postgres},

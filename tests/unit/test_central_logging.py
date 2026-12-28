@@ -30,15 +30,16 @@ SERVICE_COMMON_FILTERS = load_module(
 )
 TEST_HOST_CONTEXT = {
     "services_controller_host": "mgt",
-    "services_storage_host": "unraid",
+    "services_storage_host": "rocky",
+    "services_legacy_worker_host": "unraid",
     "services_plex_host": "plex",
     "services_log_root": "/var/log/skynet",
     "hostvars": {
         "mgt": {"container_host_appdata_root": "/srv/apps"},
         "unraid": {"container_host_appdata_root": "/mnt/user/appdata"},
         "rocky": {
-            "container_host_appdata_root": "/mnt/user/appdata",
-            "container_host_data_root": "/mnt/user/data",
+            "container_host_appdata_root": "/mnt/firecuda/appdata",
+            "container_host_data_root": "/mnt/matrix/data",
         },
         "plex": {"container_host_appdata_root": "/mnt/plex-apps"},
     },
@@ -53,12 +54,23 @@ def load_service(name: str):
     return next(iter(document.values()))
 
 
-def persisted_container_path(catalog_name: str, target_name: str | None, volume_name: str, container_path: str) -> str:
+def persisted_container_path(
+    catalog_name: str,
+    target_name: str | None,
+    volume_name: str,
+    container_path: str,
+    *,
+    storage_root: str | None = None,
+) -> str:
     service = CATALOG_FILTERS.service_catalog_merge_target(load_service(catalog_name), target_name)
     volume = service["volumes"][volume_name]
     mount_target = PurePosixPath(volume["target"])
     relative_path = PurePosixPath(container_path).relative_to(mount_target)
     host_root = NativeEnvironment(undefined=StrictUndefined).from_string(volume["source"]).render(**TEST_HOST_CONTEXT)
+    if storage_root is not None:
+        active_storage_root = TEST_HOST_CONTEXT["hostvars"][TEST_HOST_CONTEXT["services_storage_host"]]["container_host_appdata_root"]
+        if host_root == active_storage_root or host_root.startswith(active_storage_root + "/"):
+            host_root = storage_root + host_root[len(active_storage_root) :]
     return f"/host/rootfs{str(host_root).rstrip('/')}/{relative_path}"
 
 
@@ -76,14 +88,16 @@ def render_docker_alloy(*, shared_appdata_root: bool = False, native_on_plex: bo
         .from_string(DOCKER_ALLOY_PATH.read_text())
         .render(
             services_controller_host="mgt",
-            services_storage_host="unraid",
+            services_storage_host="rocky",
+            services_legacy_worker_host="unraid",
             services_plex_host="plex",
             services_log_root="/var/log/skynet",
             services_internal_zone="private.example.internal",
             services_private_https_port=9443,
             hostvars={
                 "mgt": {"container_host_appdata_root": controller_root, "local_ip": "192.0.2.10"},
-                "unraid": {"container_host_appdata_root": "/mnt/user/appdata"},
+                "rocky": {"container_host_appdata_root": "/opt" if shared_appdata_root else "/mnt/firecuda/appdata"},
+                "unraid": {"container_host_appdata_root": "/opt" if shared_appdata_root else "/mnt/user/appdata"},
                 "plex": {"container_host_appdata_root": plex_root, "local_ip": "192.0.2.11"},
             },
             groups=groups,
@@ -215,10 +229,18 @@ def test_docker_file_collection_is_an_explicit_active_file_allowlist():
         ("technitium", "technitium_secondary", "config", "/etc/dns/logs/*.log"),
     ]
     expected_paths = {
-        persisted_container_path(catalog, target, volume, container_path) for catalog, target, volume, container_path in contracts
+        persisted_container_path(
+            catalog,
+            target,
+            volume,
+            container_path,
+            storage_root=TEST_HOST_CONTEXT["hostvars"][TEST_HOST_CONTEXT["services_legacy_worker_host"]]["container_host_appdata_root"],
+        )
+        for catalog, target, volume, container_path in contracts
     }
 
     assert paths == expected_paths
+    assert all("/mnt/firecuda/appdata" not in path for path in paths)
     assert all("**" not in path for path in paths)
     assert all("*" not in path or path.endswith(("/technitium/logs/*.log", "/technitium-recovery/logs/*.log")) for path in paths)
     assert all(not path.endswith((".gz", ".zip", ".bak")) for path in paths)
@@ -392,6 +414,7 @@ def test_rootful_alloy_mgt_collects_native_technitium_logs_from_its_owner():
     )
     targets = owned_file_targets(config)
     assert ("/host/rootfs/etc/dns/logs/*.log", "mgt", "technitium") in targets
+    assert ("/host/rootfs/mnt/firecuda/appdata/qbittorrent/log/qbittorrent.log", "rocky", "qbittorrent") in targets
 
 
 def test_runtime_only_apps_do_not_gain_duplicate_file_logging():
@@ -460,10 +483,16 @@ def test_docker_file_targets_are_filtered_to_their_inventory_owner_before_discov
     plex_services = {"plex", "tautulli", "kometa", "imagemaid", "technitium"}
     controller_services = {"seerr", "unifi", "technitium", "traefik"}
 
+    assert TEST_HOST_CONTEXT["services_storage_host"] == "rocky"
+    assert TEST_HOST_CONTEXT["services_legacy_worker_host"] == "unraid"
+    assert TEST_HOST_CONTEXT["hostvars"]["rocky"]["container_host_appdata_root"] == "/mnt/firecuda/appdata"
+    assert TEST_HOST_CONTEXT["hostvars"]["unraid"]["container_host_appdata_root"] == "/mnt/user/appdata"
     assert len(targets) == 22
     assert {service for _, owner, service in targets if owner == "unraid"} == storage_services
     assert {service for _, owner, service in targets if owner == "plex"} == plex_services
     assert {service for _, owner, service in targets if owner == "mgt"} == controller_services
+    assert all(path.startswith("/host/rootfs/mnt/user/appdata/") for path, owner, _ in targets if owner == "unraid")
+    assert all("/mnt/firecuda/appdata" not in path for path, _, _ in targets)
     application_gate = config.split('discovery.relabel "application_paths_owned" {', 1)[1].split('local.file_match "applications" {', 1)[0]
     traefik_gate = config.split('discovery.relabel "traefik_access_path_owned" {', 1)[1].split('local.file_match "traefik_access" {', 1)[0]
     for gate in (application_gate, traefik_gate):

@@ -371,7 +371,11 @@ def test_transport_selects_actual_worker_storage_and_keeps_interpreter_in_persis
 
     action._execute_module = execute
     result = action.run(
-        task_vars={"services_storage_host": "storage", "hostvars": {host: {"ansible_python_interpreter": "/usr/bin/python3.11"}}}
+        task_vars={
+            "services_storage_host": "storage",
+            "services_legacy_worker_host": "storage",
+            "hostvars": {host: {"ansible_python_interpreter": "/usr/bin/python3.11"}},
+        }
     )
     assert not result.get("failed")
     root = observed[0]["request"]["root"]

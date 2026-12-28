@@ -162,9 +162,11 @@ for entry in service_catalog_effective(candidate, "rocky", {"all": ["rocky"]}):
 PYTHON
 ```
 
-Keep NetBox as the source for target identity and addresses. Do not change
-the shared `services_storage_host` while Unraid still owns the catalogue
-deployments.
+Keep NetBox as the source for target identity and addresses. Active
+application storage placement follows the Rocky controller through
+`services_storage_host`; keep the retained legacy worker identity
+(`services_legacy_worker_host`) separate for supported legacy HAProxy and
+firewall rollback/removal operations until source retirement.
 
 Use the following target allocations for declaration review. These are
 proposed reservations. Check for UID, GID and subordinate-ID collisions on
@@ -768,7 +770,57 @@ rollback checkpoint.
    Resume dependent integrations and the recorded schedules after
    their dependencies pass acceptance. Keep one active owner of
    each production state, pool and IP address throughout rollback.
-5. Re-render and restart Prometheus from the restored rollback configuration
+5. Restore Fedora Plex's native NFS mount and Quadlet storage guard to the
+   verified Unraid export from the rollback receipt while keeping Plex stopped
+   throughout the mount transition:
+   - Persist the verified Unraid export as `plex_media_nfs_export` in the
+     reviewed rollback inputs and retain that override for every subsequent
+     Plex mount, deployment and recovery operation until the Rocky cutover is
+     reapplied. Do not rely on a one-shot command-line value.
+   - On Fedora, stop Plex and confirm it is inactive, then stop the current
+     Rocky mount unit and unmount `/mnt/plex-media`; do not start Plex against
+     a partially switched mount:
+     ```bash
+     sudo systemctl stop plex.service
+     systemctl is-active plex.service # must report inactive
+     mount_unit=$(systemd-escape --path --suffix=mount /mnt/plex-media)
+     sudo systemctl stop "$mount_unit"
+     ```
+   - On the workstation, set `plex_media_nfs_export` in that shell to the
+     verified Unraid export from the rollback receipt and apply the managed
+     mount tasks with the reviewed rollback override while Plex remains stopped:
+     ```bash
+     export plex_media_nfs_export='<verified-unraid-export-from-rollback-receipt>'
+     export ANSIBLE_CONFIG="$PWD/ansible/ansible.cfg"
+     ansible-playbook -i ansible/netbox.yml ansible/plex-media.yml --limit plex \
+       -e "plex_media_nfs_export=$plex_media_nfs_export" \
+       --become-password-file "$HOME/.config/homelab/.ansible_become_pass" \
+       --vault-password-file "$HOME/.config/homelab/.ansible_vault_pass"
+     ```
+   - On Fedora, set `plex_media_nfs_export` in that shell to the same verified
+     value and prove the switched mount is the exact read-only source with a
+     bounded real library read as the Plex application UID:
+     ```bash
+     export plex_media_nfs_export='<verified-unraid-export-from-rollback-receipt>'
+     sudo /usr/local/bin/skynet-require-nfs "$plex_media_nfs_export" /mnt/plex-media
+     findmnt -rn -o SOURCE,FSTYPE,OPTIONS --mountpoint /mnt/plex-media
+     sudo -u <plex-application-user> head -c 1 -- \
+       /mnt/plex-media/<sample-library-file> >/dev/null
+     ```
+     Require the exact Unraid source, `nfs`/`nfs4`, `ro` without `rw`, and exit
+     status 0 from the one-byte read of a non-empty sample library file. These
+     checks prove the live mount before deployment; they do not inspect the
+     rendered Quadlet.
+   - On the workstation, deploy Plex with the same reviewed rollback inputs
+     and persisted `plex_media_nfs_export` override. The managed deployment
+     writes the Quadlet with
+     `ExecStartPre=/usr/local/bin/skynet-require-nfs <unraid-export> /mnt/plex-media`
+     and starts Plex; it does not pause for manual inspection of the rendered
+     guard. At every start, that `ExecStartPre` command rechecks the exact
+     export and mount type and refuses to start Plex on a mismatched or absent
+     mount. If the deployment fails, keep Plex stopped and reconcile the mount
+     or rolled-back override before retrying.
+6. Re-render and restart Prometheus from the restored rollback configuration
    with `prometheus_haproxy_worker_scrape_enabled=true` so the `haproxy` job
    includes the restored worker target (`haproxy:8405` for Docker Swarm, or
    `prometheus_worker_metrics_address` with `instance: haproxy:8405` for
