@@ -153,8 +153,11 @@ def test_selected_placement_errors_are_distinct_from_disabled_and_unselected_ser
         CATALOG.service_catalog_select(CATALOG.service_catalog_effective(source, "controller", INVENTORY), ["node_exporter"])
 
 
-def test_container_only_actions_preserve_mixed_targets_and_reject_explicit_native_selectors():
+@pytest.mark.parametrize("worker_enabled", [False, True])
+def test_container_only_actions_preserve_mixed_targets_and_reject_explicit_native_selectors(worker_enabled):
     source = services()
+    # Cover the retired production target and deliberate rollback enablement.
+    source["alloy"]["targets"]["workers"]["enabled"] = worker_enabled
     # No native groups exist. Action filtering must happen before placement
     # validation, both on the identity index and on resolved metadata.
     for effective in (
@@ -163,7 +166,10 @@ def test_container_only_actions_preserve_mixed_targets_and_reject_explicit_nativ
     ):
         for action in ("drift", "bootstrap"):
             selected = CATALOG.service_catalog_select(effective, [action, "alloy"], action=action)["selected"]
-            assert {(item["target"], item["runtime"]) for item in selected} == {("workers", "docker"), ("mgt", "podman")}
+            expected = {("mgt", "podman")}
+            if worker_enabled:
+                expected.add(("workers", "docker"))
+            assert {(item["target"], item["runtime"]) for item in selected} == expected
             with pytest.raises(AnsibleFilterError, match=f"alloy:native.*does not support {action}"):
                 CATALOG.service_catalog_select(effective, [action, "alloy_native", "grafana"], action=action)
 

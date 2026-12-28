@@ -2491,6 +2491,23 @@ def test_real_rocky_postgres_provider_protects_all_declared_database_clients():
 
     provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
     values = REAL.effective_firewall_catalog(context, "rocky")
+    provider = DECL.plan(
+        "haproxy:mgt",
+        values,
+        "rocky",
+        ["unraid", "plex"],
+        context["hostvars"],
+        provider_endpoints=provider_endpoints,
+        groups=context["groups"],
+    )
+    explicit_endpoints = {endpoint["port"]: endpoint for endpoint in provider["endpoints"]}
+    assert explicit_endpoints[5432]["callers"] == endpoint["callers"]
+    assert explicit_endpoints[18405]["callers"] == ["prometheus"]
+    assert provider["callers"]["controller"]["binding"]["kind"] == "local"
+    assert provider["callers"]["recovery"]["binding"] is None
+    with pytest.raises(ValueError, match="exact planned PostgreSQL provider"):
+        DECL.plan("haproxy:mgt", values, "rocky", ["unraid", "plex"], context["hostvars"], groups=context["groups"])
+
     checked = []
     for item in client_keys:
         selected_key = item["name"] + (":" + item["target"] if item.get("target") else "")
@@ -2631,14 +2648,14 @@ def test_real_rocky_traefik_and_custom_guard_declarations_match_supported_policy
         }
     ]
 
-    legacy_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"] if endpoint["service"] == "haproxy"]
+    provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
     haproxy_plan = DECL.plan(
         "haproxy:mgt",
         catalog,
         "rocky",
         ["unraid", "plex"],
         context["hostvars"],
-        legacy_endpoints=legacy_endpoints,
+        provider_endpoints=provider_endpoints,
         groups=context["groups"],
     )
     assert haproxy_plan["egress"] == provider_plan["egress"]

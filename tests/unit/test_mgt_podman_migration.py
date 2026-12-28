@@ -1077,6 +1077,7 @@ def test_planning_removal_drift_and_account_only_preparation_need_no_deployment_
 
 def test_real_service_and_batch_selection_keep_requirements_after_all_configuration_tags_are_removed():
     services = catalog()
+    services["alloy"]["targets"]["workers"]["enabled"] = True
     # This migration exercises container protection, independently of optional
     # native inventory groups (which no longer implicitly disable entries).
     effective = catalog_items(services, "mgt", runtimes=["docker", "podman"])
@@ -1141,15 +1142,29 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
             if selected == "traefik":
                 # Traefik's managed local identity profile is Rocky-specific.
                 continue
-            effective = effective_firewall_catalog(context())
+            variables = context()
+            effective = effective_firewall_catalog(variables)
+            planned_provider_endpoints = None
+            if any(port.get("callers") == "postgres_clients" for port in ports):
+                planner = plugin("ansible/action_plugins/mgt_firewall_plan.py", "migration_postgres_provider_endpoints")
+                projection = planner.build_plan(
+                    services,
+                    "mgt",
+                    lambda value, defaults, variables=variables: resolve(value, variables),
+                    [],
+                    variables["groups"],
+                    hostvars=variables["hostvars"],
+                )
+                planned_provider_endpoints = [endpoint | {"host": "mgt"} for endpoint in projection["endpoints"]]
             planned = DECLARATIONS.plan(
                 selected,
                 effective,
                 "mgt",
                 ["unraid", "plex"],
-                context()["hostvars"],
+                variables["hostvars"],
+                provider_endpoints=planned_provider_endpoints,
                 include_providers=False,
-                groups=context()["groups"],
+                groups=variables["groups"],
             )
             assert planned["managed"]
             assert {(endpoint["port"], endpoint["destination"]) for endpoint in planned["endpoints"]} == {
