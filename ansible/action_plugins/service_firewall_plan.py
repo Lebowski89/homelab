@@ -67,7 +67,12 @@ class ActionModule(ActionBase):
             if "host_listeners" in entry["config"]:
                 cfg = entry["config"]
                 listeners = HOST_LISTENERS.normalize(cfg)
-                if declared_caller or cfg.get("postgres", {}).get("enable", False) or cfg.get("traefik", {}).get("enable", False):
+                postgres_cfg = cfg.get("postgres", {})
+                if (
+                    declared_caller
+                    or (postgres_cfg.get("enable", False) or postgres_cfg.get("client", False))
+                    or cfg.get("traefik", {}).get("enable", False)
+                ):
                     raise ValueError("host listeners cannot use container publication or caller identity contracts")
                 host_listener_plan = {
                     "managed": False,
@@ -83,7 +88,9 @@ class ActionModule(ActionBase):
                 legacy
                 and not ports
                 and not declared_caller
-                and not entry["config"].get("postgres", {}).get("enable", False)
+                and not (
+                    entry["config"].get("postgres", {}).get("enable", False) or entry["config"].get("postgres", {}).get("client", False)
+                )
                 and entry["config"].get("network_mode") != "host"
             ):
                 # Existing managed declarations keep their installed-policy
@@ -123,7 +130,7 @@ class ActionModule(ActionBase):
                     if "systemd" in cfg:
                         value["systemd"] = {key: cfg["systemd"][key] for key in ["requires", "wants"] if key in cfg["systemd"]}
                     value["postgres"] = {
-                        k: v for k, v in cfg.get("postgres", {}).items() if k in {"enable", "host", "host_inventory", "port"}
+                        k: v for k, v in cfg.get("postgres", {}).items() if k in {"enable", "client", "host", "host_inventory", "port"}
                     }
                     if "firewall" in cfg:
                         value["firewall"] = COMMON.service_common_firewall_normalize(cfg["firewall"])
@@ -183,7 +190,9 @@ class ActionModule(ActionBase):
                     **{k: entry["config"].get("deploy", {})[k] for k in ["replicas"] if k in entry["config"].get("deploy", {})},
                 },
                 "postgres": {
-                    k: v for k, v in entry["config"].get("postgres", {}).items() if k in {"enable", "host", "host_inventory", "port"}
+                    k: v
+                    for k, v in entry["config"].get("postgres", {}).items()
+                    if k in {"enable", "client", "host", "host_inventory", "port"}
                 },
                 "enabled": True,
                 "_health_required": bool(entry["config"].get("healthcheck"))

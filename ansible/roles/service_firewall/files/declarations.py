@@ -505,7 +505,7 @@ def plan(
                         value.endswith("/postgres") for value in endpoint["ids"]
                     ):
                         pg = cfg.get("postgres", {})
-                        if selected_record["hosts"] != [controller] or not pg.get("enable", False):
+                        if selected_record["hosts"] != [controller] or not (pg.get("enable", False) or pg.get("client", False)):
                             continue  # Retain verified worker-local/elsewhere contracts.
                         destination_host = pg.get("host_inventory", controller)
                         if endpoint["port"] != pg.get("port", 5432) or (

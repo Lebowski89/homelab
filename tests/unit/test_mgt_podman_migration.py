@@ -116,7 +116,7 @@ def effective_firewall_catalog(context, controller="mgt"):
             value["postgres"] = {
                 field: field_value
                 for field, field_value in cfg.get("postgres", {}).items()
-                if field in {"enable", "host", "host_inventory", "port"}
+                if field in {"enable", "client", "host", "host_inventory", "port"}
             }
             value["traefik"] = {
                 field: field_value

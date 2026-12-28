@@ -231,11 +231,15 @@ do not delete its policy record or manually clear containment flags.
 The same operation also reconciles the selected client's access to existing
 providers. PostgreSQL clients use the existing `postgres.enable`, host/inventory
 and port contract; its default is the controller's protected PostgreSQL
-publication. Other integrations use the provider publication's logical `callers`
-list, including `service:target` for split targets. Only the selected client is
-added, even if the provider declares other clients. The private controller
-PostgreSQL publication declares `callers: postgres_clients` to use the same
-catalogue-derived database clients and established controller and recovery
+publication. Access-only inspection clients (such as Adminer) may declare
+`postgres: {enable: false, client: true}` to contribute only their exact
+protected provider caller identity without database preparation, credentials or
+additional PostgreSQL privileges. Other integrations use the provider
+publication's logical `callers` list, including `service:target` for split
+targets. Only the selected client is added, even if the provider declares other
+clients. The private controller PostgreSQL publication declares
+`callers: postgres_clients` to use the same catalogue-derived database clients
+(including access-only clients) and established controller and recovery
 identities. No permission is inferred from a successful connection or from
 application environment values.
 

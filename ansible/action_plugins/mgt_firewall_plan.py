@@ -72,9 +72,15 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 raise ValueError(f"{key}: effective enabled must be boolean")
             if not base.get("enabled", True) or not cfg.get("enabled", True):
                 continue
-            pg = cfg.get("postgres", {}).get("enable", False)
-            if type(pg) is not bool:
+            pg_config = cfg.get("postgres", {})
+            if not isinstance(pg_config, Mapping):
+                raise ValueError(f"{key}: PostgreSQL declaration must be a mapping")
+            pg_enabled = pg_config.get("enable", False)
+            pg_client = pg_config.get("client", False)
+            if type(pg_enabled) is not bool:
                 raise ValueError(f"{key}: PostgreSQL enable must be boolean")
+            if type(pg_client) is not bool:
+                raise ValueError(f"{key}: PostgreSQL client must be boolean")
             projection = {
                 "name": cfg.get("name", key),
                 "hosts": cfg.get("deploy", {}).get("hosts"),
@@ -103,7 +109,7 @@ def build_plan(services, controller, template, bootstrap, inventory_groups, host
                 "future_account": metadata["account"],
                 "future_runtime": metadata["runtime"],
             }
-            if pg:
+            if pg_enabled or pg_client:
                 database_callers.add(name)
             if metadata["host"] == controller:
                 records.append(metadata)

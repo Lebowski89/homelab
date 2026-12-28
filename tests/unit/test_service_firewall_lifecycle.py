@@ -1136,6 +1136,7 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
         "deploy": {"type": "container", "hosts": "rocky", "execution": {"mode": "rootless", "host_user": "podman-newapp"}},
     }
     planned = []
+    adminer_plan = None
     entries = REAL.mgt_entries(catalog) + [
         entry
         for entry in REAL.catalog_items(catalog)
@@ -1182,7 +1183,14 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
             if "metadata" in caller:
                 REAL.PODMAN.podman_service_normalize(caller["metadata"], caller["service"])
         planned.append(plan)
+        if entry["name"] == "adminer":
+            adminer_plan = plan
     assert len(planned) == len(entries)
+    assert adminer_plan is not None
+    assert [
+        (p["runtime"]["service"], [(e["ids"], e["port"], e["callers"]) for e in p["endpoints"]]) for p in adminer_plan["providers"]
+    ] == [("haproxy", [(["haproxy/postgres"], 5432, ["adminer"])])]
+    assert adminer_plan["callers"]["adminer"]["binding"]["account"] == "podman-adminer"
     pg = next(plan for plan in planned if plan.get("service") == "haproxy:mgt")
     assert "infisical" in next(e for e in pg["endpoints"] if e["port"] == 5432)["callers"]
     assert any(plan.get("legacy_publications") and plan["managed"] for plan in planned)
@@ -2597,6 +2605,81 @@ def test_real_rocky_postgres_provider_protects_all_declared_database_clients():
         ), selected_key
         checked.append(selected_key)
     assert {"bazarr", "qui", "seerr", "authelia:main", "vaultwarden"}.issubset(checked)
+
+
+def test_real_rocky_adminer_access_only_client_contributes_exact_provider_access():
+    catalog, context = REAL.catalog(), REAL.context()
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    context["services_controller_host"] = "rocky"
+    context["local_ip"] = context["hostvars"]["rocky"]["local_ip"]
+    mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_real_rocky_adminer")
+    provider_plan = mgt_planner.build_plan(
+        catalog,
+        "rocky",
+        lambda value, defaults: REAL.resolve(value, context),
+        [],
+        context["groups"],
+        hostvars=context["hostvars"],
+    )
+    endpoint = next(entry for entry in provider_plan["endpoints"] if "haproxy/postgres" in entry["ids"])
+    assert "adminer" in endpoint["callers"]
+    provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
+    values = REAL.effective_firewall_catalog(context, "rocky")
+    client_plan = DECL.plan(
+        "adminer",
+        values,
+        "rocky",
+        ["unraid", "plex"],
+        context["hostvars"],
+        provider_endpoints=provider_endpoints,
+        groups=context["groups"],
+    )
+
+    assert client_plan["managed"] is True
+    assert len(client_plan["providers"]) == 1
+    assert client_plan["providers"][0]["runtime"]["service"] == "haproxy"
+    assert [(e["ids"], e["port"], e["callers"]) for e in client_plan["providers"][0]["endpoints"]] == [
+        (["haproxy/postgres"], 5432, ["adminer"])
+    ]
+    assert client_plan["runtime"]["binding"] == {
+        "kind": "service",
+        "runtime": "podman",
+        "phase": "podman",
+        "mode": "rootless",
+        "account": "podman-adminer",
+        "selector": "adminer",
+    }
+    assert client_plan["metadata"]["postgres"] == {"enable": False, "client": True}
+
+
+def test_real_rocky_postgres_provider_keeps_non_client_services_out():
+    catalog, context = REAL.catalog(), REAL.context()
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    context["services_controller_host"] = "rocky"
+    context["local_ip"] = context["hostvars"]["rocky"]["local_ip"]
+    mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_real_rocky_unrelated")
+    provider_plan = mgt_planner.build_plan(
+        catalog,
+        "rocky",
+        lambda value, defaults: REAL.resolve(value, context),
+        [],
+        context["groups"],
+        hostvars=context["hostvars"],
+    )
+    endpoint = next(entry for entry in provider_plan["endpoints"] if "haproxy/postgres" in entry["ids"])
+    assert "homepage" not in endpoint["callers"]
+    provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
+    values = REAL.effective_firewall_catalog(context, "rocky")
+    unrelated = DECL.plan(
+        "homepage",
+        values,
+        "rocky",
+        ["unraid", "plex"],
+        context["hostvars"],
+        provider_endpoints=provider_endpoints,
+        groups=context["groups"],
+    )
+    assert unrelated["providers"] == []
 
     provider_cfg = REAL.resolve(REAL.CATALOG.service_catalog_merge_target(catalog["haproxy"], "mgt"), context)
     normalized = REAL.PODMAN.podman_service_normalize(provider_cfg, provider_cfg["name"])

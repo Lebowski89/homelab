@@ -37,6 +37,7 @@ def test_default_inventory_host_resolves_local_ip_and_defaults():
 
     assert result == {
         "enable": True,
+        "client": False,
         "databases": ["app"],
         "port": 5432,
         "user_var": "postgres_user",
@@ -108,6 +109,36 @@ def test_postgres_must_be_a_mapping(postgres):
 def test_enable_is_a_strict_boolean(enable):
     with pytest.raises(AnsibleFilterError, match=r"postgres\.enable"):
         normalize({"enable": enable})
+
+
+@pytest.mark.parametrize("client", [None, 2, -1, "", "sometimes", [], {}])
+def test_client_is_a_strict_boolean(client):
+    with pytest.raises(AnsibleFilterError, match=r"postgres\.client"):
+        normalize({"client": client})
+
+
+def test_access_only_client_requires_no_database_preparation_or_credentials():
+    result = normalize({"enable": False, "client": True}, hostvars={}, values={})
+
+    assert result["enable"] is False
+    assert result["client"] is True
+    assert result["databases"] == []
+    assert result["port"] == 5432
+    assert result["host_inventory"] == "manager"
+    assert "host" not in result
+
+
+def test_real_adminer_declaration_is_access_only_without_database_reconciliation():
+    services = {}
+    for path in sorted(SERVICES_DIR.glob("*.yml")):
+        services.update(yaml.safe_load(path.read_text()) or {})
+    adminer = service_catalog.service_catalog_merge_target(services["adminer"], None)
+    result = normalize(adminer["postgres"], hostvars={}, values={})
+
+    assert adminer["postgres"] == {"enable": False, "client": True}
+    assert result["enable"] is False
+    assert result["client"] is True
+    assert result["databases"] == []
 
 
 @pytest.mark.parametrize(
