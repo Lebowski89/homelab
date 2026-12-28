@@ -143,8 +143,10 @@ base-target role prefix. If `deploy.type` is present it must be exactly
 Rootful execution additionally supports three constrained native Quadlet
 features. Canonical `devices` entries use
 `HOST_DEVICE[:CONTAINER_DEVICE[:PERMISSIONS]]` syntax with normalized paths
-below `/dev` and render as `AddDevice=`. Canonical `shm_size` accepts a
-positive byte-size value such as `1gb` and renders as `ShmSize=`.
+below `/dev` and render as `AddDevice=`. Canonical `pids_limit` accepts a
+positive integer and renders as `PidsLimit=`; rootless Podman rejects it.
+Canonical `shm_size` accepts a positive byte-size value such as `1gb` and
+renders as `ShmSize=`.
 `network_mode` accepts `host` or `container:<managed-container-name>`, cannot be
 combined with `named_networks`, and renders the corresponding native `Network=`
 field. Host networking cannot declare published ports. No arbitrary `PodmanArgs` or
