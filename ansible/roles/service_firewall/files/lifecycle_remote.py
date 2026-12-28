@@ -153,8 +153,11 @@ def runtime_check(record, expected, run=command):
         '"image":{{json .Config.Image}},"state":{{json .State}},"ports":{{json .HostConfig.PortBindings}}}'
     )
     pinned_podman = expected != "baseline" and record["binding"]["runtime"] == "podman" and "@" in record["image"]
+    bridge = record.get("publication_bridge") if expected != "baseline" else None
     if pinned_podman:
         template = template[:-1] + ',"image_id":{{json .Image}}}'
+    if bridge:
+        template = template[:-1] + ',"networks":{{json .NetworkSettings.Networks}}}'
     # Docker's inspect template uses Id; Podman's documented template uses ID.
     if record["binding"]["runtime"] == "docker":
         template = template.replace(".ID", ".Id")
@@ -187,8 +190,12 @@ def runtime_check(record, expected, run=command):
         }
     )
     require(actual_ports == required_ports, "running publications differ from the declared endpoint")
+    if bridge:
+        require(set(observed["networks"]) == {bridge["name"]}, "running container is not attached exclusively to its protected bridge")
     again = json.loads(run(base + ["container", "inspect", "--format", template, ids[0]]))
     stable_fields = ["id", "pid", "running", "image", "ports"] + (["image_id"] if pinned_podman else [])
+    if bridge:
+        stable_fields.append("networks")
     require(
         all(again[k] == observed[k] for k in stable_fields),
         "runtime changed during health/publication inspection",
@@ -217,11 +224,11 @@ def atomic(path, content, mode):
         os.close(descriptor)
 
 
-def nat_publications(native, read=None, legacy=False):
+def nat_publications(native, read=None, legacy=False, *, include_udp=False):
     """Read only existing NAT tables; never initialize an absent nft table.
 
     Standard iptables rules use their compatibility view. Native Netavark DNAT
-    uses literal TCP destination-port matches. Opaque maps/ranges fail closed;
+    uses literal destination-port matches. Opaque maps/ranges fail closed;
     this is collision detection, not a second NAT implementation.
     """
     read = read or command
@@ -233,7 +240,7 @@ def nat_publications(native, read=None, legacy=False):
                 tokens = shlex.split(line)
                 if "-j" not in tokens or tokens[tokens.index("-j") + 1] != "DNAT":
                     continue
-                if "-p" in tokens and tokens[tokens.index("-p") + 1] == "udp":
+                if not include_udp and "-p" in tokens and tokens[tokens.index("-p") + 1] == "udp":
                     continue
                 require(
                     "--dport" in tokens and tokens[tokens.index("--dport") + 1].isdecimal(),
@@ -253,13 +260,15 @@ def nat_publications(native, read=None, legacy=False):
             match = expression.get("match", {})
             payload = match.get("left", {}).get("payload", {})
             udp = udp or payload.get("protocol") == "udp"
+            if udp and not include_udp:
+                break
             if payload.get("field") == "dport":
                 require(
                     type(match.get("right")) is int and match.get("op") == "==",
                     "cannot classify a native DNAT map/range; inspect it before assigning private ports",
                 )
                 ports.append(match["right"])
-        if udp:
+        if udp and not include_udp:
             continue
         require(bool(ports), "cannot classify an unscoped native DNAT rule; inspect it before assigning private ports")
         publications.update(ports)
@@ -447,19 +456,34 @@ class Store:
 
     def test(self, policy, request, phase):
         if phase == "stage":
+            bridge = request["runtime"].get("publication_bridge")
+            if bridge:
+                base = ["podman", "--remote=false"]
+                network = command(
+                    base + ["network", "inspect", "--format", "{{.Driver}} {{.NetworkInterface}}", bridge["name"]], missing=True
+                )
+                if network is None:
+                    require(not Path("/sys/class/net", bridge["interface"]).exists(), "the dedicated bridge interface is already claimed")
+                else:
+                    require(
+                        network.split() == ["bridge", bridge["interface"]], "existing network differs from the dedicated ingress bridge"
+                    )
+                    members = command(base + ["ps", "--all", "--filter", "network=" + bridge["name"], "--format", "{{.Names}}"])
+                    require(set(members.split()) <= {request["runtime"]["service"]}, "another container uses the dedicated ingress bridge")
             owned = set(policy.get("managed_services", {}).get(request["service"], {}).get("ports", []))
             new_ports = {e["port"] for e in request["endpoints"]} - owned
             if new_ports:
+                include_udp = any(e.get("protocol") == "udp" and e["port"] in new_ports for e in request["endpoints"])
                 for port in sorted(new_ports):
                     for family in ["-4", "-6"]:
                         require(
-                            not command(["ss", family, "-H", "-lnt", "sport", "=", ":" + str(port)]).strip(),
+                            not command(["ss", family, "-H", "-lntu" if include_udp else "-lnt", "sport", "=", ":" + str(port)]).strip(),
                             f"private port {port} already has an unowned listener; stop/resolve that writer through the first-cutover workflow",
                         )
                 legacy = policy["backend"] == "legacy"
                 native = {} if legacy else json.loads(command(["nft", "--json", "list", "ruleset"]))
                 require(
-                    not (new_ports & nat_publications(native, legacy=legacy)),
+                    not (new_ports & nat_publications(native, legacy=legacy, include_udp=include_udp)),
                     "a new private port overlaps an existing NAT publication; resolve its owner before deploying",
                 )
         self.persistence_preflight(policy)
@@ -697,6 +721,15 @@ print(json.dumps(result),flush=True)
             results.append({"caller": name, "not_probed": "retained native/remote contract audited in the installed policy"})
             continue
         binding = record["binding"]
+        if binding.get("kind") == "local" and binding.get("phase") == "native":
+            require(
+                binding.get("verified") is True
+                and binding.get("restart_verified") is True
+                and binding in (policy or {}).get("callers", {}).get(name, []),
+                "native caller is missing its verified installed binding: " + name,
+            )
+            results.append({"caller": name, "not_probed": "native local contract audited in the installed policy"})
+            continue
         rootless = binding.get("runtime") == "podman" and binding.get("mode") == "rootless"
         if rootless and policy_engine.future_caller(policy or {}, name):
             user = pwd.getpwnam(binding["account"])
@@ -886,16 +919,18 @@ def run_lifecycle(engine, helper, data):
 
     def runtime(expected):
         if isinstance(expected, tuple) and expected[0] == "obsolete_absent":
+            current = store.read()
+            include_udp = any(e.get("protocol") == "udp" and e["port"] in expected[1] for e in current.get("endpoints", []))
             for port in expected[1]:
                 for family in ["-4", "-6"]:
                     require(
-                        not command(["ss", family, "-H", "-lnt", "sport", "=", ":" + str(port)]).strip(),
+                        not command(["ss", family, "-H", "-lntu" if include_udp else "-lnt", "sport", "=", ":" + str(port)]).strip(),
                         "obsolete publication still has a listener; protection retained",
                     )
-            legacy = request["profile"] == "workers" and store.read()["backend"] == "legacy"
+            legacy = request["profile"] == "workers" and current["backend"] == "legacy"
             native = {} if legacy else json.loads(command(["nft", "--json", "list", "ruleset"]))
             require(
-                not (set(expected[1]) & nat_publications(native, legacy=legacy)),
+                not (set(expected[1]) & nat_publications(native, legacy=legacy, include_udp=include_udp)),
                 "removed publication still has NAT rules; protection retained",
             )
             return

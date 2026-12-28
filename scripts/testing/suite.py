@@ -12,11 +12,19 @@ import vm
 
 def select(paths=(), broad=False):
     families = set()
+    shared_dependency_paths = {
+        "ansible/collection-sources.yml",
+        "ansible/requirements.lock.yml",
+        "ansible/requirements.yml",
+        "scripts/ansible_collections.py",
+    }
     for path in paths:
         if path.endswith(".md"):
             continue
         scenario = next((suite for suite in vm.SUITES if path.startswith(f"molecule/{suite}/")), None)
-        if scenario:
+        if path in shared_dependency_paths or path.startswith(".github/actions/install-ansible-collections/"):
+            families.update(vm.SUITES)
+        elif scenario:
             families.add(scenario)
         elif path.startswith(("molecule/", ".config/molecule/", "scripts/testing/", ".github/workflows/vm-tests.yml")):
             families.update(vm.SUITES)

@@ -70,7 +70,8 @@
       {{ (podman_services_service_cfg | service_common_requirements_metadata(service_common_name))
          | combine({'operational_requirements': {
            'acl': [],
-           'ownership_transition': (podman_services_service_cfg.operational_requirements | default({})).ownership_transition | default(false)
+           'ownership_transition': (podman_services_service_cfg.operational_requirements | default({})).ownership_transition | default(false),
+           'restored_data': (podman_services_service_cfg.operational_requirements | default({})).restored_data | default(false)
          }}) if ((podman_services_common_context | default({})).firewall_plan | default({})).managed | default(false)
          else podman_services_service_cfg | service_common_requirements_metadata(service_common_name) }}
     service_common_name: "{{ podman_services_service.name }}"

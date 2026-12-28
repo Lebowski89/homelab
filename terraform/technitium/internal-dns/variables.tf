@@ -19,7 +19,7 @@ variable "technitium_server" {
 variable "technitium_server_host" {
   description = "NetBox host key used to derive the Technitium API server IP."
   type        = string
-  default     = "mgt"
+  default     = "rocky"
 }
 
 variable "technitium_server_port" {
@@ -54,7 +54,7 @@ variable "internal_zone_catalog" {
 variable "traefik_host" {
   description = "NetBox host key used to derive the Traefik backend IPv4 address for internal service A records."
   type        = string
-  default     = "mgt"
+  default     = "rocky"
 }
 
 variable "traefik_ipv4" {

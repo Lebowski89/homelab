@@ -314,6 +314,7 @@ Check mode creates nothing.
 | `named_networks.<key>.external` | Strict Boolean-like | No | Docker `true`; Podman `false` | Both | `docker_services` / `podman_services` | External resources are attached but not owned. Live Podman deploy/update/recreate/bootstrap first requires the exact network in the Podman network store. |
 | `named_networks.<key>.driver` | String | No | Runtime-native | Both | `docker_services` / `podman_services` | Docker passes it to Compose. Podman accepts `bridge`, `ipvlan`, or `macvlan` and rejects it on an external network. |
 | `named_networks.<key>.enable_ipv6` | Strict Boolean | No | Runtime default | Podman | `podman_services` | Renders Quadlet `IPv6=true/false` only for a managed bridge. External networks/non-bridge drivers are rejected. Docker rejects this currently Podman-only option instead of silently dropping it. |
+| `named_networks.<key>.bridge_interface` | Interface-name string | No | Podman default | Podman | `podman_services` / `service_firewall` | Fixes a managed rootful bridge's Linux interface name (up to 15 non-loopback name characters) through Quadlet `Options=com.docker.network.bridge.name=...`. External and non-bridge networks are rejected. Required for dedicated ingress-only private TCP/UDP publications, with collision/ownership checks before lifecycle changes. Docker rejects this Podman-only option. |
 | `networks` | List | No | Keys of `named_networks`, else `[docker_network]` | Docker | `docker_services` | Legacy direct Compose attachment list. Prefer `named_networks`. |
 | `network_mode` | String | No | Omitted | Both | `docker_services` / `podman_services` | Docker Compose network mode. Rootful Podman accepts `host` (without published ports) or `container:<managed-container-name>` and renders `Network=<name>.container`; it cannot be combined with `named_networks`. A same-host managed Podman match creates a catalog lifecycle dependency. Rootless Podman also accepts explicit direct `pasta`; it rejects `host` and `container:<name>`. Explicit `network_mode` cannot be combined with `named_networks`. |
 | `depends_on` | String or list | No | `[]` | Docker | `docker_services` | Compose start ordering, not a health guarantee. |
@@ -959,10 +960,12 @@ NetBox/Infisical roles check every definition before stopping the first consumer
 operational_requirements:
   acl: [mgt_backends]
   ownership_transition: true
+  restored_data: true
 ```
 
-Only `acl` (a list of supported scope names) and `ownership_transition` (a strict
-boolean, default false) are accepted. Requirements inherit through the ordinary
+Only `acl` (a list of supported scope names), `ownership_transition` (a strict
+boolean, default false) and `restored_data` (a strict boolean, default false) are
+accepted. `restored_data` requires `ownership_transition: true`. Requirements inherit through the ordinary
 recursive base-plus-target merge: ACL lists append without exact duplicates;
 an empty target list does not clear inherited scopes. Put requirements on the
 effective mgt/worker target when their callers differ. Acknowledgements are
@@ -981,6 +984,12 @@ first cutover or an unproved/changed ownership mapping or bind contract, after
 consistent backups, old-writer shutdown and verified per-path UID/GID/ACL
 translation. Managed, unchanged stores reuse the adapter's owned execution and
 account metadata plus the matching generated Quadlet contract.
+
+`restored_data: true` declares that a migrated service carries restored data or
+identity. It prevents an absent or empty writable bind root from satisfying
+ownership evidence as a genuinely fresh store; the per-service acknowledgement
+remains required until managed, unchanged execution is recorded. It does not
+claim that the restored files or application identity have been validated.
 
 Routine operations on managed services audit the selected endpoint against the
 current installed policy, declared placement/ports/callers, both kernel families
@@ -1004,11 +1013,17 @@ configure policy or prove its existence. See [maintenance lifecycle details](../
 
 - Ordinary service selectors (`traefik`, `loki`, `prometheus`, `haproxy`, `alloy`,
   etc.) and established category selectors remain. A base name selects its
-  targets; use a target selector when splitting workers from mgt.
+  enabled targets; use an exact target selector for scoped maintenance.
 - `haproxy-workers`, `alloy-workers`, `docker-workers`, `mgt-haproxy` and
-  `mgt-collector` distinguish the permanent worker/mgt targets. The first two
-  worker stacks retain their identities and placement exclusions. These
-  selectors remain useful after migration.
+  `mgt-collector` distinguish worker/mgt targets. The Alloy and HAProxy worker
+  targets are disabled in production, so their worker selectors are not
+  routine deploy/update instructions. Retained declarations and placement
+  exclusions support deliberate rollback enablement only. Explicit `remove`
+  with `alloy:workers` or `haproxy:workers` remains supported without enabling
+  them, using the retained source Swarm manager's reviewed inventory/controller
+  context. Before a rollback starts HAProxy workers, restore and verify their
+  metrics firewall coverage as described in
+  [worker backend policy](../../../../docs/worker-backend-firewall.md#scope-and-ownership).
 - The completed mgt migration retired `mgt-migration`, `mgt-apps`,
   `mgt-monitoring`, `mgt-auth`, `mgt-ingress`, `mgt-dns`, `mgt-unifi`,
   `mgt-receivers`, `mgt-web-utilities` and `worker-backends`. They no longer

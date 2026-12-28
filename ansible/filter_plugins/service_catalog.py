@@ -143,7 +143,9 @@ def _native_merge(base, target):
     if not isinstance(deploy, Mapping) or set(deploy) != {"hosts"}:
         raise AnsibleFilterError("Native placement requires deploy.hosts only")
     requirements = merged.get("operational_requirements", {})
-    if not isinstance(requirements, Mapping) or requirements.get("acl") or requirements.get("ownership_transition"):
+    if not isinstance(requirements, Mapping) or (
+        requirements.get("acl") or requirements.get("ownership_transition") or requirements.get("restored_data")
+    ):
         raise AnsibleFilterError("Protected native endpoints/identity transitions require a verified host-listener firewall adapter")
     return merged
 

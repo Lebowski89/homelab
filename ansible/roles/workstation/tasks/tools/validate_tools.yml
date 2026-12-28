@@ -54,6 +54,7 @@
     - "{{ workstation_ansible_tools_path }}"
     - "{{ workstation_ansible_venv_path }}"
     - "{{ workstation_ansible_collections_path }}"
+    - "{{ workstation_ansible_collection_bundles_path }}"
     - "{{ workstation_secrets_path }}"
     - "{{ workstation_become_pass_file }}"
     - "{{ workstation_vault_pass_file }}"

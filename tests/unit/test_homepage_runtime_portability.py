@@ -92,6 +92,6 @@ def test_homepage_allowed_host_and_traefik_backend_use_canonical_runtime_neutral
     env_file = render_quadlet("env.env.j2", normalized)
     assert "UserNS=keep-id:uid=1000,gid=1000" in container
     assert "PublishPort=192.0.2.10:13000:3000/tcp" in container
-    assert "Volume=/opt/homepage:/app/config" in container
-    assert "Volume=/opt/homepage/images:/app/public/images:ro" in container
+    assert "Volume=/opt/homepage:/app/config:Z" in container.splitlines()
+    assert "Volume=/opt/homepage/images:/app/public/images:ro,Z" in container.splitlines()
     assert "HOMEPAGE_ALLOWED_HOSTS=homepage.private.example.internal:9443" in env_file

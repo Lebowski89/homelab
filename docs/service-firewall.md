@@ -5,6 +5,15 @@ Normal service operations use `skynet deploy <service>`, `skynet update <service
 `exposure: public` or `exposure: private` beside their port numbers. Private
 publications also list logical `callers`; targets use `service:target`.
 
+A LAN-only rootful Podman service can instead declare `ingress` sources on a
+single dedicated managed bridge with a named `bridge_interface`. Every port on
+that bridge must have private exposure and an interface/CIDR allowlist. This
+supports TCP and UDP such as UniFi inform, management, STUN and adoption. The
+mgt profile checks original destination tuples after DNAT and drops direct
+routing and host-local connections to the bridge. It checks that the running
+container uses only that network. Device communication and UDP discovery still
+require positive checks from the trusted LAN and a denial check from outside it.
+
 For declaration-backed services, the dispatcher checks inventory, collisions,
 current protection and storage before secret preflight. The runtime adapter
 prepares its account, asks this role to stage the current policy union, then
@@ -224,8 +233,11 @@ providers. PostgreSQL clients use the existing `postgres.enable`, host/inventory
 and port contract; its default is the controller's protected PostgreSQL
 publication. Other integrations use the provider publication's logical `callers`
 list, including `service:target` for split targets. Only the selected client is
-added, even if the provider declares other clients. No permission is inferred
-from a successful connection or from application environment values.
+added, even if the provider declares other clients. The private controller
+PostgreSQL publication declares `callers: postgres_clients` to use the same
+catalogue-derived database clients and established controller and recovery
+identities. No permission is inferred from a successful connection or from
+application environment values.
 
 Before application preparation can connect, the role prepares the client's
 stable dedicated account, audits the existing provider policy and verifies the
@@ -408,6 +420,11 @@ must permit the exact intended path; `StrictForwardPorts`, SELinux enforcing and
 firewalld permissions remain unchanged. Qualified caller handshakes and counters
 must still succeed before application lifecycle completion. Native listener ACLs,
 host-network principals remain unsupported as callers.
+
+On Rocky, `ansible/znc-lan-firewall.yml` reconciles the base firewalld
+allowance for the ZNC IRC listener. It uses the same trusted LAN source as
+the ZNC catalogue. The service lifecycle manages the Traefik and Autobrr
+caller identities and protects the listener on other network paths.
 
 ### Rootful Podman host listeners
 
