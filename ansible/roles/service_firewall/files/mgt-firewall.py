@@ -822,7 +822,12 @@ def desired_rules(policy, family, addresses, callers):
                     if not bridge:
                         rules[chain].append(["-i", "lo"] + match + ["-j", "RETURN"])
                     for source in ingress:
-                        rules[chain].append(source + match + ["-j", "RETURN"])
+                        # Dedicated bridge publications have no native
+                        # container firewall accept for NEW inbound DNAT.
+                        # The exact original-tuple match is the complete
+                        # allow decision on the forward path.
+                        verdict = "ACCEPT" if chain == "SKY-MGT-FWD" and bridge else "RETURN"
+                        rules[chain].append(source + match + ["-j", verdict])
                 for binding in identities:
                     identity = caller_match(binding, family, local)
                     if identity is not None:
