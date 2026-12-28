@@ -8,21 +8,26 @@ rollback material.
 
 ## Observed drift
 
+28 December read-only refresh: the accepted Rocky runtime roots, Fedora Plex
+assignment, controller tag, boot allocation and legacy source identities remain
+unchanged. This plan records provider state for review only; it does not contact
+Proxmox, NetBox or provider APIs.
+
 | Area | Repository input/state | Accepted live Rocky state | Required treatment |
 | --- | --- | --- | --- |
-| Proxmox VM9100 CPU | `terraform/proxmox/vms/rocky/terraform.tfvars`: `vm_cpu_cores = 4` | 8 cores | Change only in a reviewed Proxmox reconciliation with a plan proving no replacement/disk/PCI side effects. |
-| Proxmox VM9100 memory | `vm_memory_mb = 4096` | 28672 MiB | Same; memory change is not a storage migration and must be applied with explicit authorization. |
-| VM9100 boot/power | `vm_started = true`, `vm_on_boot = false`, `vm_protection = false` | Running, `onboot=0`, protection 0 | `onboot` remains false until controlled Rocky reboot acceptance passes. |
-| PCI passthrough | No PCI mapping variables/resources in the Rocky root/module | Three live mappings: `UnRaid-Cache`, `UnRaid-HBA`, `UnRaid-NIC` | Do not synthesize mappings or apply; model/import would be a separate reviewed hardware transition preserving exclusive ownership and console access. |
-| Scratch disk | No `scsi1` declaration in the module | 8 GiB `local-lvm:vm-9100-disk-2`, serial `PHASE1ZFS9100` | Decide explicit retention/detach disposition before any plan/apply; never remove it as cleanup without backup/approval. |
-| Rocky NetBox `container_host_appdata_root` | Repository private input sample sets `/opt`; recorded runtime/private NetBox drift is `/opt` | Accepted runtime `/mnt/firecuda/appdata` | Set through the approved NetBox provider workflow; verify generated inventory renders `/mnt/firecuda/appdata`. |
-| Rocky NetBox `container_host_data_root` | Repository private input sample sets `/mnt/matrix/data`; recorded runtime/private NetBox drift is `/opt` | Accepted runtime `/mnt/matrix/data` | Set through the approved NetBox provider workflow together with the appdata root. |
-| Rocky native tags | `terraform/netbox/locals.tf` now declares `technitium_native` in addition to `keepalived`, DNS and container tags | Live host belongs to native Technitium/Keepalived roles; NetBox provider snapshot lacks the tag until applied | Apply repository tag change under provider authorization, then verify `tags_technitium_native` includes Rocky and generated `skynet limit rocky check technitium-native` selects it. |
-| Controller/Swarm tag ownership | Rocky has `service_controller` and `technitium_native`; the controller tag is removed from mgt | NetBox returned Rocky as the sole `service_controller` on 26 December 2026 | Review Swarm worker and manager placement separately before source retirement. |
-| Legacy Technitium primary | The `technitium:technitium_primary` Podman target is disabled. Native DNS and the containerised secondary retain their existing placement. | Rocky provides native DNS. The legacy declaration and source state are retained for rollback. | Follow the explicit rollback configuration below; selecting or limiting to a source host alone does not change placement or runtime configuration. |
-| Fedora platform | NetBox declares `fedora-server-45` and assigns it to `plex` | NetBox already has the platform and its `plex` assignment. The existing local state has the device assignment but no managed platform resource. | Follow the [Fedora platform adoption procedure](../fedora-media-server.md) before applying a NetBox plan that would otherwise create the existing platform. |
-| DNS records | Terraform/NetBox DNS records still reference the pre-cutover primary | Rocky holds DNS native service/listeners and accepted VIPs; DNS sync/records remain under source-retirement decision | Reconcile `.48 -> .46` only through a reviewed provider workflow after fresh DNS backup/restore proof and explicit approval. |
-| NetBox remote state | `enable_netbox_remote_state = false` in the recorded private Proxmox context | No live provider contact during reconciliation | Re-enable only for an authorized read-only plan with approved snapshot path and no state writes. |
+| Proxmox VM9100 CPU | `terraform/proxmox/vms/rocky/terraform.tfvars`: `vm_cpu_cores = 8` | 8 cores | No active drift. Preserve; any later plan must prove in-place-only behavior with no replacement/disk/PCI side effects. |
+| Proxmox VM9100 memory | `vm_memory_mb = 28672` | 28672 MiB | No active drift. Preserve; any later plan must prove no replacement or unrelated changes. |
+| VM9100 boot/power | `vm_started = true`, `vm_on_boot = true`, `vm_protection = false` | Running, `onboot=1`, protection 0 | The 26 December controlled reboot acceptance passed and a separately approved saved plan changed only `onboot`. Preserve; do not rerun or change protection without new approval. |
+| PCI passthrough | No PCI mapping variables/resources in the Rocky root/module | Three live mappings: `UnRaid-Cache`, `UnRaid-HBA`, `UnRaid-NIC` | Preserve as Rocky-used mappings. Do not synthesize/import/remove mappings or apply without a separate reviewed hardware transition preserving exclusive ownership and console access. |
+| Scratch disk | No `scsi1` declaration in the module | 8 GiB `local-lvm:vm-9100-disk-2`, serial `PHASE1ZFS9100` | Retain as an explicit disposition decision; never remove it as cleanup or detach it without backup/approval. |
+| Rocky NetBox `container_host_appdata_root` | Repository private input sample and accepted NetBox/private state use `/mnt/firecuda/appdata` | Accepted runtime and 28 December generated inventory return `/mnt/firecuda/appdata` | Preserve the accepted value and revalidate generated inventory before any future provider plan. |
+| Rocky NetBox `container_host_data_root` | Repository private input sample and accepted state use `/mnt/matrix/data` | Accepted runtime and 28 December generated inventory return `/mnt/matrix/data` | Preserve the accepted value together with the appdata root. |
+| Rocky native tags | `terraform/netbox/locals.tf` declares `technitium_native` in addition to keepalived, DNS and container tags | 28 December inventory has `tags_technitium_native` on dns03 and Rocky | Preserve Rocky's native tag assignment; reconcile any provider drift only through a reviewed plan and verify `skynet limit rocky check technitium-native` selects it. |
+| Controller/Swarm tag ownership | Rocky has `service_controller`; the controller tag is removed from mgt. Legacy source tags remain pending cleanup | 28 December inventory has `tags_service_controller` only on Rocky; `tags_swarm` on mgt and Unraid, manager on mgt and worker on Unraid; legacy haproxy/dns/keepalived tags remain on source/peer hosts | Preserve legacy identities until their managed cleanup is complete; review Swarm worker/manager and other legacy tag removal only in the later approved cleanup. |
+| Legacy Technitium primary | The `technitium:technitium_primary` Podman target is disabled. Native DNS and the containerised secondary retain their existing placement. | Rocky provides native DNS; Fedora Plex runs the active containerised secondary. The legacy primary declaration/source state are retained for rollback. | Follow the explicit rollback configuration below; selecting or limiting a source host alone does not change placement or runtime configuration. |
+| Fedora platform | NetBox declares `fedora-server-45` and assigns it to `plex`; the existing platform was adopted into state | Fedora Plex is active with the accepted read-only Rocky NFS mount and DNS/VRRP/monitoring/backup functions | Preserve the Fedora platform and Plex assignment; do not apply a plan that would create or replace it. |
+| DNS records | `terraform/technitium/internal-dns` defaults target Rocky (`technitium_server_host = "rocky"`, `traefik_host = "rocky"`) | Rocky holds native DNS/listeners and accepted VIPs; 28 December sampled application A records resolve to `.46`; local Technitium state still contains stale `.48` records | Reconcile stale `.48` records to Rocky only through a reviewed provider workflow after fresh DNS backup/restore proof and explicit approval. |
+| NetBox remote state | `enable_netbox_remote_state = false` in the recorded private Proxmox context | No live provider contact during reconciliation | Re-enable only for an authorised read-only plan with an approved snapshot path and no state writes. |
 
 ### Legacy DNS rollback configuration
 
@@ -67,18 +72,20 @@ document intentionally does not contact Proxmox, NetBox or provider APIs.
    `technitium_native` and retained source-host tags. No `tofu apply` belongs in
    this phase.
 3. For the Proxmox root, inspect the current module/state and private inputs and
-   prepare an explicit dry-run plan only under separate authorization. The plan
-   must show exact in-place CPU/memory changes and explicitly call out any
+   prepare an explicit dry-run plan only under separate authorization. The
+   accepted `terraform.tfvars` already matches the live Rocky allocation; the plan
+   should be empty except for explicitly reviewed drift. Call out any
    replacement, PCI mapping change, scratch-disk change or cloud-init media
-   change; stop and review if replacement is proposed.
-4. Confirm VM9100 `onboot` remains disabled until a controlled reboot passes
-   the [Rocky VM9100 reboot acceptance test](rocky-reboot-acceptance.md) after
-   the [Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md)
-    prerequisites. The 25 December attempt failed; rerun the full acceptance
-    after remediation. Any change to `vm_on_boot`, `onboot`, protection or
-    scratch disk needs its own approval.
-5. Preserve both source VMs, VM100/VM104 snapshots, original Unraid USB,
-   recovery repositories and 52 held legacy inode classes throughout. No source
+   change and stop if a replacement is proposed.
+4. Preserve the completed 26 December [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md)
+   result and the separately approved `onboot=1` state. Do not rerun the accepted
+   reboot or alter `vm_on_boot`, protection, PCI mappings or scratch disk without
+   new evidence and explicit approval. Keep VM100 and VM104 configuration and
+   power state unchanged until the ordered retirement gates approve each step.
+5. Preserve both source VMs, VM100/VM104 disks and snapshots, all five
+   pre-cutover snapshots, original Unraid USB, recovery repositories and 52 held
+   legacy inode classes throughout. Keep `device_roles_storage`, legacy tags and
+   source management records until their managed cleanup completes. No source
    retirement is authorized here.
 
 ## Rollback and safety boundary

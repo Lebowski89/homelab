@@ -1,10 +1,10 @@
 # Rocky firewall reconciliation
 
 This runbook reconciles Rocky VM9100's transitional custom nftables guards into
-the supported `service_firewall` mgt/local-identity architecture. The changes are
-repository declarations and lifecycle rules only; the live custom units and
-policy files remain active until the staged equivalence checks below are
-performed in an approved maintenance window.
+the supported `service_firewall` mgt/local-identity architecture. The managed
+policy equivalence and idempotency preflight is complete, and the live custom
+units remain active until the operator separately approves the scoped retirement
+below. No custom guard has been removed.
 
 ## Observed transitional guards
 
@@ -72,11 +72,12 @@ destination tuples. The managed endpoint for `haproxy/postgres` already derives
 the database client caller set from enabled `postgres` declarations, bootstrap
 Infisical and controller/recovery paths. Root and unrelated UIDs remain denied.
 
-The live custom provider uses `Network=host`, while the canonical rootless
-Podman provider uses its managed bridge and published ports. Staged acceptance
-must prove that the canonical provider's actual backend traffic matches the
-provider identity egress rule (or record an explicitly reviewed adapter
-transition) before the custom backend guard is retired.
+The historical live custom provider used `Network=host`, while the canonical
+rootless Podman provider uses its managed bridge and published ports. That
+provider transition and its allowed/denied probes are complete; the custom
+PostgreSQL unit is disabled/inactive with its captured policy artifacts and
+accepted deferred marker retained. It is not part of the NetBox/Infisical/Traefik
+retirement procedure below.
 
 ### Infisical and NetBox
 
@@ -188,8 +189,11 @@ Traefik (`skynet-rocky-netbox-firewall.service`,
 `skynet-rocky-infisical-firewall.service`,
 `skynet-rocky-traefik-private.service`). The PostgreSQL custom unit remains
 disabled/inactive with its captured policy artifacts under
-`/etc/skynet-rocky-postgres/` and its accepted deferred marker retained. These
-guards must not be removed without the separate approval below.
+`/etc/skynet-rocky-postgres/` and its accepted deferred marker retained. A
+read-only refresh on 2026-12-28 at 21:46 AEDT confirmed `policy.py check` still
+reports compliant for both families with `pending: []`, the three custom tables
+are still loaded, and no guard removal was performed. These guards must not be
+removed without the separate operator approval below.
 
 ## Exact scoped guard-retirement procedure for operator approval
 

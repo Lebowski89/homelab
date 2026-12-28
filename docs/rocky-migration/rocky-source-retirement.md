@@ -4,22 +4,24 @@ This checklist starts from the 26 December 2026 production acceptance. VM100
 was stopped and VM104 was running. Rocky was the sole NetBox service controller.
 The operator retained all eight legacy applications for managed Podman migration.
 Preserve source data and keep every live dependency in service until its Rocky
-replacement is accepted. VM9100's approved on-boot change was applied and
-verified against the existing state. VM100 and VM104 retained their original
-configuration and power state throughout the 28 December closeout; no source VM,
-disk, snapshot, NetBox or OpenTofu state, DNS/VRRP record, or custom-firewall
-guard was removed. Live changes in this closeout were limited to the documented
-managed firewall transitions, accepted UniFi/controller evidence and removal of
-the abandoned reservation; live approvals still pending are listed below.
+replacement is accepted. VM9100's controlled reboot acceptance passed on
+26 December and the separately approved saved plan enabled automatic startup
+(`onboot=1`). VM100 and VM104 retained their original configuration and power
+state throughout the closeout; no source VM, disk, snapshot, NetBox or OpenTofu
+state, DNS/VRRP record, recovery repository or active custom firewall guard was
+removed. Live changes were limited to the documented managed firewall
+transitions, accepted UniFi/controller evidence and clearing the abandoned
+reservation.
 
-**28 December closeout status: NO-GO for retiring VM104/VM100 yet.** The
-reproducibility/firewall/Molecule evidence is complete, the stale managed
-reservation is cleared and Traefik 8443/18084 is reconciled into the supported
-policy. Prepared repository changes are in PR #848 (accepted pins, UniFi policy,
-firewall proofs) and PR #849 (legacy source decoupling) for review, but live
-custom guard removal, NetBox role/tag updates, OpenTofu state/plan reconciliation,
-DNS/VRRP/firewalld withdrawal and source VM retirement still require separate
-operator approval and the ordered checks below.
+**28 December closeout status: NO-GO for retiring VM104/VM100 yet.** PR #848
+(accepted pins, deferred UniFi update-policy handling and managed firewall
+proofs) merged as `a8dc8066`; PR #849 (legacy worker decoupling and source
+preparation) merged as `89c7f0f5`. Draft PR #827 carries this retirement
+runbook. A read-only refresh at **2026-12-28 21:46 AEDT** confirmed the accepted
+boot, backup, firewall, Molecule and application states below remain in place.
+The remaining live mutations still require the separate explicit approvals
+listed below: redundant custom guard withdrawal, NetBox/OpenTofu reconciliation,
+DNS/VRRP and legacy Swarm/service withdrawal, and final VM104 shutdown.
 
 ## Application moves
 
@@ -27,267 +29,418 @@ The mgt Podman application definitions already follow the controller. That
 selects Rocky even when its runtime store and appdata are empty. The remaining
 legacy Unraid Swarm worker declarations preserve placement against the storage
 role for recovery and managed removal. The source dependencies and Rocky
-deployments are recorded below.
+acceptance are recorded below.
 
 | Instance | Source and observed state | Rocky cutover and acceptance |
 | --- | --- | --- |
-| Adminer | The Rocky rootless unit runs the verified 5.5.1 source digest. Traefik serves the same database sign-in form as mgt and direct access to the backend was rejected. | Confirm the database servers operators use before retiring mgt. Point-in-time tests from both Adminer identities failed to reach their local PostgreSQL proxy. The existing proxy caller policy stays in place. |
-| Homepage | Rocky runs the preserved source image with the original image asset and restored appdata. The managed templates retain the consolidated Qui and qBittorrent links. Obsidian and MariaDB were retired before the migration. | The private route returned HTTP 200 and direct backend access was blocked. Matching Rocky primary and protected recovery receipts captured on 28 December include `appdata/homepage`. Keep the original source capture. |
-| Wallos | Rocky runs the verified source digest with the restored source SQLite database and logos. The private route responded. The old mgt writer remains stopped and its Swarm stack has zero desired replicas. | Matching Rocky primary and protected recovery receipts include `appdata/wallos`. The source backup and configuration remain available for rollback. |
-| Autobrr | Rocky runs the restored config and database on the preserved source digest under its dedicated rootless account. The exact source-role/database HBA routes are live with reload-only Patroni convergence; authentication through the managed proxy, ZNC TCP reachability and denial of unlisted database/wrong-role paths were verified. | The managed private HTTPS route returned HTTP/2 200 and direct backend access was denied. The live scheduled capture config includes `appdata/autobrr`; the verified 28 December primary and protected receipts include it. Preserve source appdata and configuration for rollback. |
-| The Lounge | Rocky serves the restored config on the preserved image. The private route returned HTTP 200 and direct backend access was blocked. The old mgt backend was inactive. | Matching Rocky primary and protected recovery receipts include `appdata/thelounge`. Maintain the dedicated private SELinux label and validate user-facing IRC connectivity with an existing client. |
-| ZNC | Rocky runs the preserved source image and config. The private web route returned HTTP 200. An IRC TCP handshake from the trusted LAN passed and an unrelated local identity was denied. The old Swarm stack has zero desired replicas. | Matching Rocky primary and protected recovery receipts include `appdata/znc`. Keep the scoped firewalld allowance and service policy and verify an authenticated IRC client. |
-| UniFi | The old mgt controller is inactive. All seven source binds were restored from the verified archive to the canonical FireCuda appdata path with matching manifests and private SELinux labels. The accepted legacy image is `ghcr.io/lemker/unifi-os-server:v1.7.0@sha256:a5922924d7408413ebb3312adbbd650a6eef646e22b626899c092970b72322bb`. | The managed rootful `unifi` service runs on dedicated `unifi`/`unifi-br0` (10.89.3.0/24) with only the four LAN-private publications 11443/tcp, 8080/tcp, 3478/udp and 10003/udp, private bind labels and exact accepted image. The helper correction accepting verified ingress-only forwarding (#846) and the rootful `pids_limit: 65536` fix for the inner systemd 307-task limit (#847) are merged and verified on live Rocky. Live acceptance passed: UniFi OS 200 over trusted-LAN HTTPS, inform HTTP listener, valid STUN binding response, both existing adopted U6+ APs reconnected after updating their inform URL to `192.168.80.46` without reset/re-adoption, and denial from outside-LAN/unrelated interfaces, local root and direct bridge. Package state is clean at accepted Network version `10.6.109-36013-1`; automatic application updates were disabled in `firmware.yaml` (`includeApplications: false`) and the downloaded 10.6.111 package was quarantined outside backup paths to preserve the accepted version. The pre-existing cloud association remains enabled/connected and remote access is reported separately rather than treated as removed. Matching primary/protected receipts include `appdata/unifi-os`. Retain the staged copy and source archive. |
-| Syncthing | Rocky runs the recovered source identity and pinned image. The UI redirects to Authelia and direct backend access was blocked. The old Unraid stack has zero desired replicas. | The operator approved sharing to stay inactive. Keep the separate FireCuda appdata path and the absence of configured folders, remote peers, share mounts and peer publications. Matching primary/protected recovery receipts include `appdata/syncthing-production`. |
+| Adminer | Rocky rootless unit runs the verified 5.5.1 source digest. Traefik serves the same database sign-in form as mgt and direct backend access was rejected. | **Unresolved database acceptance gate:** Adminer is not a declared PostgreSQL client, and point-in-time tests from both the mgt and Rocky Adminer identities failed to reach their local PostgreSQL proxy. Confirm the intended database servers and ports and decide any minimal scoped allowlist; do not grant generic database access or infer the endpoint. Keep the existing proxy caller policy in place. |
+| Homepage | Rocky runs the preserved source image with the original image asset and restored appdata. Managed templates retain the consolidated Qui and qBittorrent links. Obsidian and MariaDB were retired before the migration. | Private route returned HTTP 200 and direct backend access was blocked. Matching Rocky primary and protected recovery receipts include `appdata/homepage`. Keep the original source capture. |
+| Wallos | Rocky runs the verified source digest with restored SQLite database and logos. Private route responded; old mgt writer is stopped with zero desired Swarm replicas. | Matching Rocky primary and protected recovery receipts include `appdata/wallos`. Source backup and configuration remain available for rollback. |
+| Autobrr | Rocky runs the restored config and database on the preserved source digest under its dedicated rootless account. Reload-only Patroni HBA entries cover the restored database; managed proxy authentication, ZNC TCP reachability and denial of unlisted database/wrong-role paths were verified. | Managed private HTTPS route returned HTTP/2 200 and direct backend access was denied. Scheduled backup captures `appdata/autobrr`; matching primary and protected receipts include it. Autobrr was active during the 21:46 AEDT refresh. Preserve source appdata and configuration for rollback. |
+| The Lounge | Rocky serves restored config on the preserved image. Private route returned HTTP 200 and direct backend access was blocked; old mgt backend is inactive. | Matching primary and protected receipts include `appdata/thelounge`; unit is active with linger. **Unresolved user acceptance gate:** an authenticated user-facing IRC session with an existing client has not been demonstrated. HTTP/UI acceptance is distinct. Preserve config, users and the dedicated private SELinux label and verify after operator supplies an existing client. |
+| ZNC | Rocky runs the preserved source image and config; private web route returned HTTP 200. Trusted-LAN TCP 16502 handshake passed and an unrelated local identity was denied. Old Swarm stack has zero desired replicas. | Matching primary and protected receipts include `appdata/znc`; unit is active with linger and listeners remain on `192.168.80.46:16501`/`:16502`. Keep the scoped LAN/autobrr firewalld policy. **Unresolved user acceptance gate:** authenticated IRC network/client login and the Autobrr-to-ZNC end-to-end session have not been validated with existing credentials. |
+| UniFi | Old mgt controller is inactive. All seven source binds were restored from the verified archive to canonical FireCuda appdata with matching manifests and private SELinux labels. Accepted legacy image is `ghcr.io/lemker/unifi-os-server:v1.7.0@sha256:a5922924d7408413ebb3312adbbd650a6eef646e22b626899c092970b72322bb`. | Managed rootful `unifi` runs on dedicated `unifi`/`unifi-br0` (`10.89.3.0/24`) with only LAN-private publications 11443/tcp, 8080/tcp, 3478/udp and 10003/udp, private bind labels and accepted image. PR #846 ingress-forward fix and PR #847 rootful `pids_limit: 65536` support are merged and live-verified. Trusted-LAN HTTPS 200, inform HTTP listener, STUN response, both adopted U6+ APs reconnecting to `192.168.80.46` without reset/re-adoption, and outside-LAN/root/direct-bridge denial passed. Network version is accepted `10.6.109-36013-1`; the downloaded 10.6.111 package remains quarantined outside backup paths and the pre-existing cloud association remains enabled/connected. **Automated UniFi application-update policy management was deferred:** the repository does not reproduce the application-owned `firmware.yaml` mutation. The accepted live policy `autoUpdate.includeApplications: false` remains intact and was confirmed again during the 21:46 AEDT refresh. Preserve that policy and firmware state separately and follow [Rocky runtime images](rocky-runtime-images.md). Matching primary/protected receipts include `appdata/unifi-os`; retain staged copy and source archive. |
+| Syncthing | Rocky runs recovered source identity and pinned image. UI redirects to Authelia and direct backend access was blocked. Old Unraid stack has zero desired replicas. | Operator approved sharing staying inactive. Preserve separate FireCuda appdata path and absence of configured folders, remote peers, share mounts and peer publications. Matching primary/protected receipts include `appdata/syncthing-production`. |
 
-For each stateful move, identify the authoritative source, verify the primary
-and protected recovery points, and prove the source image digest. The cached
-mgt manifests for Autobrr, The Lounge and ZNC match their historical repository
-pins. The captured ZNC configuration also records the matching application
-version. Quiesce the
-source writer and verify backup consistency before transferring files. Restore
-into the application's dedicated Rocky identity using scoped permissions and
-persistent SELinux policy. Run a host-limited check preview, verify the expected
-firewall and route changes, and deploy only the selected application. Keep the
-source recoverable until functional and backup checks pass. If acceptance
-fails after transferring writes, reconcile that state before starting the old
-writer again.
+For each stateful move, identify the authoritative source, verify primary and
+protected recovery points, and prove the source image digest. The cached mgt
+manifests for Autobrr, The Lounge and ZNC match their historical repository pins;
+the captured ZNC configuration also records the matching application version.
+Quiesce source writers, restore into each dedicated Rocky identity with scoped
+permissions and persistent SELinux policy, preview only the selected host, and
+keep the source recoverable while functional and recovery checks pass. If
+acceptance fails after transferring writes, reconcile that state before starting
+the old writer.
 
-On 26 December the live inventory returned `/opt` for both Rocky storage
-roots. The approved NetBox reconciliation set `/mnt/firecuda/appdata` and
+On 26 December the live inventory returned `/opt` for both Rocky storage roots.
+The approved NetBox reconciliation set `/mnt/firecuda/appdata` and
 `/mnt/matrix/data` through `host_private_values.rocky.custom_fields` in the
-state-owning root. The existing Fedora platform was adopted into state first,
-preserving the Plex assignment. Confirm both roots in dynamic inventory before
-each cutover preview. Existing controller-bound declarations, including the
-Traefik integration for stateless applications, consume these values.
+state-owning root, and the existing Fedora platform was adopted first to preserve
+the Plex assignment. The 28 December inventory confirmed both accepted roots.
+Preserve the legacy fallback configuration for rollback.
 
-## Provider and inventory gates
+## Verified closeout evidence (28 December 2026)
 
-1. **Verify remaining PostgreSQL callers.** Rocky serves PostgreSQL through
-   the managed `haproxy:mgt` Podman unit using UID 1001. Fresh read-only
-   inspection on 28 December confirmed the accepted HAProxy digest, rootless
-   `podman-haproxy` account, read-only image/config, private publications
-   `192.168.80.46:5432` and `:18405`, and managed egress rules limited to UID
-   1001 for the three Patroni hosts `192.168.80.95`–`97`. The managed policy
-   `check` is compliant for both families. The scoped handover confirmed
-   PostgreSQL responses from Authelia and Forgejo and denial from an unrelated
-   local identity. The superseded Rocky PostgreSQL custom nft table is absent;
-   its service is disabled/inactive, captured artifacts remain under
-   `/etc/skynet-rocky-postgres/`, the deferred transition marker is
-   `accepted`, and the rollback timer is inactive. Scoped reload-only Patroni
-   HBA entries were added for the restored Autobrr database and the exact
-   `postgres` maintenance database, preserving all existing rules and
-   converging all three members without restart; unlisted database and
-   wrong-role paths were denied. mgt still has a separate rootless HAProxy
-   listener on `192.168.80.48:5432` and `:18405` with no established 5432
-   sessions observed; do not interrupt it or remove transitional protection
-   without separate operator approval. On 28 December the abandoned `prometheus`
-   service/access reservation (interrupted 23 December update) was cancelled
-   only through the supported `service_firewall_lifecycle` `access_cancel` then
-   `cancel` path; historical failed markers remain, no completed ownership
-   record was cleared, and the policy now has no pending reservations. Reviewed
-   ownership/identity transitions for Recyclarr, Authelia and legacy/alias
-   Alloy-Loki-Prometheus endpoints were completed through lifecycle
-   `stage`/`finish` plans. Traefik `web_secure_private` (8443) and `metrics`
-   (18084) were then reconciled through a reviewed stage/finish with only a
-   minimal listener gap and automatic restoration. `policy.py check` is
-   compliant for both families (`pending: []`) and two consecutive applies
-   returned `changed: false` with identical normalized IPv4/IPv6 rule hashes.
-   Live proofs covered 72 local/loopback probes and 18 external LAN/Tailscale
-   probes: allowed local Traefik/Infisical/NetBox calls connected only from
-   declared UIDs (LAN Traefik returned the Forgejo route HTTP 200; the Tailscale
-   ingress allow rule returned and its counter advanced, while the listener is
-   bound to `.46` rather than the tunnel IP), denied local/root/unrelated callers
-   and non-loopback ingress timed out with managed drop counters advancing, and
-   both IPv4 and IPv6 rules were exercised. Managed `iptables-nft` mangle hooks
-   (priority `mangle`, -150) run before the custom filter hooks (-22/-21/-23), so
-   the managed rules already enforce these paths; custom drop counter deltas
-   were zero during the probes.
-   The custom NetBox, Infisical and Traefik nft guards remain enabled/active as
-   defence in depth, and the PostgreSQL custom service remains disabled/inactive
-   with its artifacts under `/etc/skynet-rocky-postgres/` and accepted deferred
-   marker retained. No guard was removed; the exact scoped order/procedure
-   (NetBox, Infisical, Traefik; no managed policy rewrite, service restart or
-   PostgreSQL artifact change) is recorded in
-   `docs/rocky-migration/rocky-firewall-reconciliation.md` and requires explicit
-   operator approval. `mgt` still has a separate rootless HAProxy listener on
-   `192.168.80.48:5432` and `:18405`, with no established 5432 sessions or
-   `.48` clients on pg96; do not interrupt it or remove transitional protection
-   without separate approval.
-2. **Confirm DNS and application ingress.** Rocky provides native Technitium
-   and Keepalived. Preserve the disabled legacy primary for rollback. Fresh
-   read-only checks on 28 December found `dns.service` and `keepalived.service`
-   active with peers `.81`, `.48` and `.59`; `192.168.80.53` is owned on Rocky,
-   `192.168.80.54` remains reachable with matching DNS answers, and sampled
-   application A records resolve to Rocky `192.168.80.46`. Firewalld rich rules
-   still allow `.48` cluster HTTPS/VRRP, and VRRP/monitoring references retain
-   dns03, mgt, Plex and blacktop terms pending retirement. DNS/VRRP/firewalld
-   withdrawal requires separate approval; no DNS or VRRP mutation was
-   performed. Check live DNS API and ingress addresses against
-   `terraform/technitium/internal-dns` before any provider apply; local
-   Technitium state still contains stale `.48` records.
-3. **Withdraw obsolete Swarm placements.** Managed removal retired the old
-   Alloy stack while Rocky native Alloy stayed active. Fresh read-only mgt
-   inspection on 28 December found 26 Swarm services, no running containers, and
-   zero running replicas. Legacy `blackbox-exporter_blackbox-exporter` and
-   `technitium-secondary_technitium-secondary` remain desired 0/1 with no
-   suitable available worker; dormant `haproxy_haproxy` is global 0/0 with
-   legacy constraints, so the managed removal guard still stops before
-   mutation. Preserve that guard and the legacy listeners. mgt also retains a
-   rootless HAProxy process on `192.168.80.48:5432`/`:18405`, active native
-   Alloy and node-exporter, and stale Swarm config/volume/network artifacts. A
-   metadata-only evaluation against current NetBox found 40 Podman and four
-   native selections on Rocky and zero Docker selections when combining the
-   proposed worker withdrawals, native DNS placement and Syncthing Podman move.
-   Verify the merged catalogue before authorising a broad update; no Swarm
-   mutation was performed.
-4. **Prove there are no active Swarm consumers.** mgt is the sole ready
-   manager; Plex, Unraid and the old swarm node are Down. No running Swarm
-   containers were observed. Actual database inspection shows pg96 accepts only
-   `.46` client connections and none from `.48`; the sole source-side service
-   listeners are the legacy HAProxy ports `.48:5432`/`:18405` and native Alloy/
-   node-exporter. Account for the old Blackbox Exporter and secondary DNS
-   replacements, check actual client routing and inspect every stack, overlay,
-   shared config and ingress dependency before decommissioning the manager.
-   Keep the active Fedora Plex server at `.59` (DNS/VRRP/monitoring/backup
-   functions and read-only NFS mount from Rocky `.46`) distinct from obsolete
-   Swarm Plex worker references; do not remove those Fedora functions with
-   dormant Swarm cleanup. VM100's stopped state remains evidence about workers
-   at the time of the check.
-5. **Check recovery and CI independently.** Confirm PostgreSQL logical,
-   remote and restore evidence. Confirm the Rocky and Fedora application
-   primary and protected backups and include every migrated application in
-   the appropriate recovery stream before retiring its source. Forgejo runs
-   on Rocky and the managed Molecule runner targets `molecule-controller`.
-   Neither native runner unit was installed on mgt. Verify current registration
-   and actual job placement in Forgejo before removing legacy access or CI
-   credentials. The Molecule controller SSH host key still needs verification.
+- **Boot and VM state.** The 26 December controlled VM9100 reboot acceptance
+  passed: `skynet-storage-boot.service` completed `active`/`exited` with
+  `Result=success` and `ExecMainStatus=0`; `systemctl is-system-running` reported
+  `running` with no failed units; only `firecuda` and `matrix` were imported and
+  both were `ONLINE`; all five pre-cutover snapshots remained intact; all
+  accepted services were present and Sportarr/Unpackerr automatic startup was
+  accepted. The separate approved saved plan changed only VM9100 `onboot` to `1`
+  (8 vCPU, 28 GiB, guest ARC limit 6 GiB); VM100 and VM104 configuration and
+  power state compared equal before and after. The 21:46 AEDT refresh again
+  found Rocky `running` with zero failed units, both pools `ONLINE`, and the five
+  snapshots present. `skynet`/`skynetz1` were not accessed and `skynet`/
+  `phase1rocky` remained unimported.
+- **Recovery and backup evidence.** The 28 December scoped `rocky-apps` publish
+  completed at 14:14 AEDT and its protected mirror at 14:16 AEDT with matching
+  receipts covering all seven captured paths (`wallos`, `syncthing-production`,
+  `thelounge`, `znc`, `homepage`, `autobrr`, `unifi-os`); no pruning or retention
+  action ran. The `rocky-apps` full restore and sampled restore passed on
+  23 December and maintenance passed on 27 December. The 21:46 AEDT refresh
+  confirmed successful publish/mirror metrics, active timers and no failed units
+  on Rocky or Fedora Plex; Fedora-media also published successfully on 28
+  December at 06:36 AEDT. On pg96 the 28 December logical backup completed at
+  14:17 AEDT with 42 databases, the remote upload completed at 15:06 AEDT with
+  zero pending uploads, and the backup/upload timers remain active. On pg95 the
+  full restore validation passed on 27 December at 18:12 AEDT with 42 databases.
+  Keep repository identifiers and recovery point IDs in private evidence only.
+- **Managed PostgreSQL provider.** Rocky runs the accepted rootless
+  `haproxy:mgt` provider under `podman-haproxy` UID 1001 with the accepted digest,
+  read-only config/image, private `192.168.80.46:5432` and `:18405`
+  publications, and managed egress limited to UID 1001 for pg95–pg97. The
+  superseded custom PostgreSQL nft table is absent; its unit remains
+  disabled/inactive with captured artifacts under `/etc/skynet-rocky-postgres/`,
+  the deferred transition marker is `accepted`, and the rollback timer is
+  inactive. Reload-only HBA entries cover the restored Autobrr database and the
+  exact `postgres` maintenance database; no PostgreSQL/Patroni restart occurred.
+  Legacy mgt listeners on `192.168.80.48:5432`/`:18405` remain available for
+  rollback and must not be interrupted without the separate approval below.
+- **Firewall equivalence.** At 21:46 AEDT `policy.py check` still reported
+  `compliant: true`, families `[4, 6]`, `pending: []`, `rules_compliant: true`.
+  Two consecutive managed applies returned `changed: false` with identical
+  normalized IPv4/IPv6 rule hashes and identical policy/helper hashes. The 72
+  local/loopback and 18 external LAN/Tailscale probes passed: managed allow
+  counters advanced for allowed flows, managed deny counters advanced for denied
+  flows, and custom-guard drop counter deltas were zero. `iptables-nft` mangle
+  hooks (`-150`) run before the custom filter hooks (`-22/-21/-23`), so the
+  managed rules already enforce these paths. NetBox, Infisical and Traefik custom
+  units remain enabled/active with their tables loaded; the PostgreSQL custom
+  unit remains disabled/inactive. No guard was removed. Exact procedure and
+  preflight detail are in
+  [Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
+- **Molecule and CI.** The Molecule controller SSH host key was verified
+  independently against the pve1 provisioning snippet and live keyscan
+  (`SHA256:FNHljJCCXumdcH0mtUrLIwU6tmd8TRbF9yfJctdpFWQ`); strict pinned SSH
+  succeeded with no host-key bypass. After refreshing the locked offline
+  collection installation, Forgejo run 26/id58 (`node_exporter` on `rocky102`,
+  source `6505afaa`) succeeded in 201 seconds, provisioned and tested disposable
+  VM 980001 under allocation `approved-pve1-molecule-980000-980001`
+  (`actions=10 successful=10 failed=0`), and retired it with three destroyed
+  resources. Runner id 1 (`molecule-pve1-rocky`, v13.2.0) is online/idle; earlier
+  failed dispatches remain as history. Temporary Forgejo API tokens were
+  deleted, both runner units are inactive on mgt, and no source VM or CI
+  credential was retired.
+- **Application and host dependency refresh.** Rocky has all eight retained
+  applications active: Adminer, Homepage, Wallos, Autobrr, The Lounge, ZNC and
+  Syncthing under rootless accounts with `Linger=yes`, and UniFi as the accepted
+  rootful service (`pids_limit=65536`, accepted pinned image, running). Native
+  `dns.service`, `keepalived.service` and `nfs-server.service` are active.
+  Fedora Plex is active with the exact read-only mount
+  `192.168.80.46:/mnt/matrix/data/media` (`nfs4`, `ro`), plus active Keepalived,
+  Node Exporter, Alloy and Technitium secondary functions; its
+  `rocky-apps` mirror timer is active. `mgt` is reachable with no running
+  containers, 26 dormant Swarm services, and only the legacy HAProxy ports,
+  native Alloy/Node Exporter listeners and dormant manager ports exposed; the
+  legacy `alloy-mgt.service` remains failed from 22 December and is not an
+  active dependency.
 
-   On 27 December pg96 completed the logical backup of 42 databases at 14:11
-   AEDT and uploaded it at 15:18 with zero pending uploads. Full restore
-   validation on pg95 covered 42 databases at 18:12 AEDT. A fresh 28 December
-   observation recorded a completed pg96 logical backup at 14:17 AEDT with
-   zero pending remote uploads; no PostgreSQL or Patroni restart occurred. The
-   original commissioning bundle authenticated the exact Syncthing snapshot in
-   the distinct legacy primary and protected repositories. The Rocky backup
-   role captures Wallos, Syncthing, The Lounge and ZNC appdata. Read-only
-   Restic checks verified all four paths in matching Rocky primary and
-   protected receipts at 05:43 AEDT on 27 December. The Fedora publication and
-   protected mirror also reported the same successful recovery point at 06:39
-   AEDT. On 27 December the Rocky scheduled capture path selection was updated
-   to add `appdata/homepage` and `appdata/autobrr`; on 28 December it was
-   extended with `appdata/unifi-os`. A scoped publish at 14:13 AEDT on 28
-   December and its protected mirror completed successfully, and matching
-   primary/protected receipt verification confirmed all seven appdata paths
-   (`wallos`, `syncthing-production`, `thelounge`, `znc`, `homepage`,
-   `autobrr`, `unifi-os`). No pruning or retention action was run. Forgejo is
-   active on Rocky. On 28 December the Molecule controller SSH host key was
-   verified independently against the pve1 provisioning snippet and a live
-   keyscan, and strict pinned SSH succeeded
-   (`SHA256:FNHljJCCXumdcH0mtUrLIwU6tmd8TRbF9yfJctdpFWQ`); no host-key
-   verification was disabled. After refreshing the controller's locked offline
-   collection installation, Forgejo run 26/id58 (`node_exporter` on `rocky102`,
-   source `6505afaa`) succeeded in 201 seconds, provisioned and tested
-   disposable VM 980001 under allocation `approved-pve1-molecule-980000-980001`
-   with Molecule `actions=10 successful=10 failed=0`, then retired it
-   (`retired.json` recorded three destroyed resources; no unretired run remains
-   under the allocation). Runner id 1 (`molecule-pve1-rocky`,
-   v13.2.0) is online/idle; evidence is retained and temporary Forgejo API
-   tokens were deleted. Earlier failed dispatches remain retained as history.
-   No source VM or CI credential was retired.
-6. **Withdraw live inventory and management references.** Fresh inventory
-   still assigns `device_roles_storage` only to Unraid, retains tags such as
-   `tags_haproxy` on mgt, Plex, Rocky and Unraid, `tags_swarm` on mgt and
-   Unraid, `tags_postgres` on pg95–97, and `tags_service_controller` only on
-   Rocky. Pull request #849 points the
-   compatibility `services_storage_inventory_group` input at
-   `tags_service_controller`, so the active host contract follows Rocky and no
-   longer requires the retired Unraid storage role. Plex's managed `host_vars`
-   export now records the verified Rocky read-only export
-   `192.168.80.46:/mnt/matrix/data/media` (matching the live Fedora mount), and
-   `mgt` is removed from Prometheus availability ICMP targets; active Fedora
-   Plex monitoring remains. These repository changes are not live NetBox or
-   deployment mutations.
+## Unresolved acceptance and deferred work
 
-   Live NetBox still requires operator-approved removal/migration of the
-   Unraid storage role and legacy tags/roles only after every caller is moved;
-   do not remove them merely because the repository contract no longer needs
-   them. Local OpenTofu/state audit found VM104 is unmanaged by repository/state,
-   no local state exists for `terraform/proxmox/vms/unraid` and live VM100
-   configuration drifts from its tfvars, UnRaid mappings in
-   `terraform/proxmox/mappings`/`resources` are still used by Rocky and must be
-   preserved, dns03 LXC 253 is an active OpenTofu/NetBox peer, and local
-   Technitium state contains stale `.48` records. No OpenTofu state/plan/apply,
-   NetBox or DNS/provider mutation was performed; capture a rollback inventory
-   and review plans with the operator before any apply. Keep management access
-   for the retained recovery VMs.
+- **Adminer database connectivity:** the web route and UI work, but production
+  database connectivity has not been accepted. Confirm the exact database
+  destinations operators need and decide a minimal scoped allowlist before
+  retiring mgt or widening any PostgreSQL caller policy. No generic database
+  access is approved.
+- **Authenticated IRC client access:** The Lounge and ZNC HTTP/UI and backup
+  acceptance are complete, and ZNC's TCP 16502 and trusted-LAN path are
+  reachable, but authenticated user IRC sessions and the Autobrr-to-ZNC workflow
+  still require validation with existing client credentials. Keep the scoped
+  firewall rules and private configuration in place until that passes.
+- **UniFi application-update policy management:** accepted live
+  `autoUpdate.includeApplications: false` remains intact and is recorded as
+  deferred repository follow-up in
+  [Rocky runtime images](rocky-runtime-images.md). Do not run production image
+  upgrades or replace the accepted pinned UniFi image while completing
+  retirement.
+- **Legacy mgt residue:** the failed legacy `alloy-mgt.service` unit, dormant
+  Swarm metadata and legacy HAProxy listeners remain on mgt for rollback. They
+  are not active production dependencies, but remove them only through the
+  approved cleanup gates below after confirming zero clients and preserving
+  recovery copies.
 
-## Ordered retirement and rollback plan (approval required)
+## Provider and inventory reconciliation plan (no live mutation)
 
-Execute only in this order after the listed approval and validation gates; stop
-and roll back the current phase on any failed check. Never bypass a guard,
-restart PostgreSQL/Patroni, overwrite the current managed firewall union with an
-old snapshot, or delete source recovery material.
+### Retain legacy inventory identities until managed cleanup completes
 
-1. **Repository and CI gate (no live source mutation).** Merge the reviewed
-   reproducibility/UniFi policy change (#848) and the legacy source preparation
-   change (#849) after CI is green; confirm the merged catalogue still loads Rocky with the
-   accepted image pins, UniFi targeted auto-update preparation, duplicate
-   publication check, storage-host contract, Plex export and monitoring changes.
-   Keep `VM104`/`VM100` untouched while this is done.
-2. **Managed firewall guard retirement (separate operator approval).** Capture
-   the managed policy/helper, custom units/policies and both-family rules
-   privately; run `policy.py check`, then retire only NetBox, Infisical and
-   Traefik custom units/tables in that order using the exact procedure in
-   `docs/rocky-migration/rocky-firewall-reconciliation.md`. Verify allowed and
-   denied probes in both families, managed counters and idempotent apply after
-   each step. Keep PostgreSQL custom guard artifacts untouched and roll back by
-   restoring only the captured unit/table while the managed mangle policy stays
-   active.
-3. **NetBox, inventory and OpenTofu reconciliation (separate approval).**
-   Capture rollback inventory/state; migrate or remove Unraid storage role and
-   legacy tags/roles only after all callers and mappings are accounted for;
-   preserve Rocky-used UnRaid mappings. Review OpenTofu plans for VM100/VM104,
-   dns03 and stale Technitium `.48` records before any state/apply action. Do
-   not apply provider changes or delete stateful resources without explicit
-   operator approval.
-4. **Dormant legacy service and monitoring withdrawal (separate approval).**
-   Remove dormant Swarm service/config/volume/network constraints and stale
-   monitoring/Alloy references only after confirming zero running/desired
-   replicas and no actual clients; retire the legacy mgt HAProxy listeners only
-   after database/listener evidence stays clean and with rollback ready. Keep
-   the Fedora Plex server at `.59`, its DNS/VRRP/monitoring/backup functions and
-   its Rocky NFS export active.
-5. **Source VM withdrawal (final separate approval).** Confirm replacement
-   backups/protected copies still pass, all applications and provider clients
-   are accounted for, and no scheduled/runtime dependency remains on VM104 or
-   VM100. Preserve VM100/VM104 definitions, source disks, all five pre-cutover
-   snapshots, recovery archives, Unraid boot USB and held rollback data for the
-   operator-recorded retention period. Physical deletion, disk disposal,
-   snapshot removal or USB retirement requires yet another explicit decision.
-   If any phase fails, restore only the scoped prior artifact/config, verify
-   both-family policy and service health, and keep source VMs and recovery
-   copies in place.
+The 28 December inventory snapshot still has `device_roles_storage` only on
+Unraid; `tags_service_controller` only on Rocky; `tags_swarm` on mgt and Unraid
+with manager on mgt and worker on Unraid; `tags_haproxy` on mgt, Plex, Rocky and
+Unraid; `tags_dns`/`tags_keepalived` on dns03, mgt, Plex and Rocky; and
+`tags_technitium_native` on dns03 and Rocky. Keep these identities and every
+source tag/role until the corresponding managed worker, firewall, DNS/VRRP and
+service cleanup is complete and verified. PR #849 merged the repository's
+active-storage contract (`services_storage_inventory_group` on
+`tags_service_controller`) while retaining the optional legacy worker group
+(`device_roles_storage`) for supported rollback/removal operations; that is not
+permission to remove live NetBox identities early.
 
-**Final GO/NO-GO:** GO to merge the prepared repository changes after CI and to
-use this ordered plan for operator review; **NO-GO to retire VM104/VM100 or to
-withdraw live NetBox/OpenTofu/DNS/VRRP/firewalld/custom-guard protection now.**
-The remaining live mutations require the separate approvals named above and
-must not be interpreted as completed by repository validation.
+### NetBox and OpenTofu
+
+- Preserve the accepted Rocky roots `/mnt/firecuda/appdata` and
+  `/mnt/matrix/data`. PR #827 corrects the repository sample
+  `terraform/netbox/private.auto.tfvars.sample` to the accepted appdata root;
+  the 28 December inventory already renders both accepted roots. Revalidate the
+  generated inventory before any future provider plan.
+- The Fedora platform `fedora-server-45` remains assigned to Plex; preserve its
+  active Plex, DNS, VRRP, monitoring and backup functions. Keep dns03 LXC 253 as
+  an active peer.
+- `terraform/proxmox/vms/rocky/terraform.tfvars` now matches the accepted live
+  VM9100 allocation: 8 vCPU, 28672 MiB, `vm_on_boot = true`,
+  `vm_protection = false`. Do not apply a plan merely to normalize module
+  defaults or rerun the completed `onboot` change. Any future plan must prove no
+  VM replacement, disk change, cloud-init media change or PCI change.
+- Preserve the three live Rocky PCI mappings `UnRaid-Cache`, `UnRaid-HBA` and
+  `UnRaid-NIC` and their mapping resources under `terraform/proxmox/mappings`;
+  Rocky uses them and they are not removal candidates. Keep the 8 GiB
+  `PHASE1ZFS9100` rehearsal disk as an explicit retention decision until a
+  separate approved disposition.
+- Record the existing repository/state findings as rollback inputs: VM104 is
+  unmanaged by repository/state, no local state exists for
+  `terraform/proxmox/vms/unraid`, and VM100 configuration differs from its
+  tfvars. Do not delete or rewrite state for source VMs. Re-enable
+  `enable_netbox_remote_state` only for an authorised read-only plan with an
+  approved snapshot path. Apply provider changes only after explicit approval
+  and after capturing NetBox/OpenTofu state, private inputs and generated
+  inventory; stop on any replacement or destructive plan and roll back from
+  the captured state.
+- Retire the remaining active mgt control-plane bindings before VM104 shutdown.
+  `ansible/inventory/netbox-bootstrap.yml.sample` and the operator docs still
+  target the mgt static SSH inventory for NetBox recovery. Prepare and verify an
+  approved retained management/controller host replacement, update
+  `ansible/netbox.yml.sample` and the proxmox `vm_name` guards to
+  runtime-neutral names, and keep the legacy mgt inventory/configuration as a
+  private rollback copy until shutdown acceptance. Migrate
+  `opentofu_primary_manager: mgt` in `ansible/group_vars/all/opentofu.yml` only
+  after confirming the authoritative OpenTofu state owner (the current handoff
+  documentation names Blacktop for the state-owning roots). Keep
+  `docker_swarm_primary_manager: mgt` only as rollback state until Gate D
+  completes.
+
+### DNS, VIPs and VRRP
+
+- Rocky native `dns.service` and `keepalived.service` remain active; database
+  and application A records resolved to Rocky `192.168.80.46` in the 28 December
+  audit. The `.53` VIP is owned on Rocky and `.54` remains reachable with
+  matching answers. The repository Technitium defaults already target Rocky
+  (`technitium_server_host` and `traefik_host`); local Technitium state still
+  contains stale `.48` records from the pre-cutover primary.
+- Before any provider or DNS change, capture a fresh DNS zone/certificate backup
+  and prove restore in an isolated location. Review the difference between
+  authoritative zones and the Terraform state, then reconcile stale `.48`
+  records to Rocky through an approved provider run. Never overwrite zones,
+  transfer both VIPs together, force zone transfers or print private key
+  material.
+- After the replacement DNS/VRRP path is independently verified, withdraw mgt
+  `.48` from Technitium peer/cluster configuration, Keepalived unicast peer
+  lists and the explicit firewalld rules (`.48:53443` and VRRP) in a separate
+  approved step. Retain dns03 `.81`, Plex `.59` and blacktop `.23` paths and
+  verify `.53`/`.54` ownership, authoritative answers, SPKI/TLSA identity and
+  health checks. Preserve captured config/rules for rollback; if a check fails,
+  restore only the scoped prior config/rule and do not proceed to VM104
+  shutdown.
+
+### Dormant Swarm and legacy mgt services
+
+- The 28 December source audit and 21:46 internal dependency refresh confirmed
+  mgt is the sole ready Swarm manager, 26 services exist, zero containers or
+  active replicas run, `blackbox-exporter` and `technitium-secondary` remain
+  desired 0/1 without a suitable worker, and `haproxy_haproxy` is 0/0 with
+  legacy constraints. The managed removal guard still stops before mutating
+  the HAProxy worker; preserve that guard and do not start Unraid just to
+  satisfy a removal predicate.
+- Keep the Fedora Plex server at `.59` and its DNS/VRRP/monitoring/backup
+  functions distinct from dormant Swarm Plex worker references. Keep Rocky's
+  native Alloy, Node Exporter, DNS, NFS export and accepted active services
+  intact throughout. Keep mgt's legacy rootless HAProxy listeners
+  (`192.168.80.48:5432`/`:18405`) and native Alloy/Node Exporter listeners until
+  a separate approved cleanup proves zero established clients and no `.48`
+  database traffic, and proves Rocky's replacement provider remains healthy.
+  Treat `docker_swarm_primary_manager: mgt` as rollback-only and remove or
+  migrate it only after this cleanup is complete; do not point it at Rocky
+  while the legacy Docker/Swarm path is still retained for rollback.
+- Before removing any dormant stack/config/volume/network metadata, capture its
+  definitions, secret/config references and recovery data privately. Verify
+  no active task, consumer, published route or monitoring target depends on it.
+  Remove only through supported managed cleanup paths, retaining rollback
+  copies and fail-closed guards. Record the failed legacy `alloy-mgt.service`
+  separately and inspect/retire it only with the approved source cleanup; it is
+  inactive and not an active dependency. After managed cleanup is complete,
+  remove legacy NetBox roles/tags only under the provider approval gate.
+
+## Redundant custom firewall guard retirement — operator approval request
+
+The managed-policy equivalence preflight for the three redundant custom guards
+is complete. This is an **approval request only; no guard has been removed**.
+
+Approval scope requested: in order, disable and stop the named unit, delete only
+its named nft table, verify managed compliance and allowed/denied probes, then
+archive and remove only its policy directory and unit file. This does not modify
+`/etc/skynet-mgt-firewall/policy.json` or `policy.py`, does not restart Traefik,
+Infisical, NetBox, PostgreSQL/Patroni or any application, and does not touch the
+retained PostgreSQL custom artifacts.
+
+| Order | Unit | nft family/table | Policy file |
+| --- | --- | --- | --- |
+| 1 NetBox | `skynet-rocky-netbox-firewall.service` | `inet` / `skynet_rocky_netbox` | `/etc/skynet-rocky-netbox/policy.nft` |
+| 2 Infisical | `skynet-rocky-infisical-firewall.service` | `inet` / `skynet_rocky_infisical` | `/etc/skynet-rocky-infisical/policy.nft` |
+| 3 Traefik | `skynet-rocky-traefik-private.service` | `inet` / `skynet_rocky_traefik_private` | `/etc/skynet-rocky-traefik/policy.nft` |
+
+Preflight results presented for approval:
+
+- `policy.py check` returned `compliant: true`, families `[4, 6]`,
+  `pending: []`, `rules_compliant: true`; two consecutive applies returned
+  `changed: false` with unchanged normalized IPv4/IPv6 rule hashes and unchanged
+  policy/helper hashes.
+- 72 local/loopback probes and 18 external LAN/Tailscale probes passed:
+  allowed flows hit managed allow rules; denied flows hit managed deny rules;
+  custom-guard drop deltas were zero; managed mangle priority `-150` precedes
+  custom filter priorities `-22/-21/-23`.
+- At 21:46 AEDT all three custom units were enabled/active and all three custom
+  tables were present. The PostgreSQL custom unit remained disabled/inactive
+  with its artifacts retained. Managed policy covers NetBox 18000/15432/16380,
+  Infisical 8066/16381, Traefik 8443/18084 plus `eth0`/`tailscale0` and
+  container ingress sources.
+- Per-guard rollback: restore only its captured unit/policy with original
+  mode/ownership, `systemctl daemon-reload`, `nft --check --file`, `nft --file`
+  and `systemctl enable --now`; retain the managed policy unchanged. Stop
+  immediately and roll back if any check fails. Use the exact commands and
+  guard identities in
+  [Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
+
+## Ordered live operations, rollback and approval gates
+
+Execute only in this order after the named explicit approval; stop and roll
+back the current gate on any failed check. Never restart PostgreSQL/Patroni,
+overwrite the current managed firewall union with an old snapshot, remove a
+source VM/disk/snapshot/recovery point, or start Unraid/VM104 as a duplicate
+controller/writer.
+
+1. **Repository gate (complete; no live mutation).** PR #848 (`a8dc8066`) and PR
+   #849 (`89c7f0f5`) are merged into `main`; PR #827 carries this closeout
+   runbook. Confirm the merged catalogue and repository checks; keep VM100,
+   VM104 and all source/recovery material untouched.
+2. **Approval Gate A — redundant custom firewall guard retirement.** Obtain
+   explicit operator approval for the exact scope in the section above. Capture
+   managed policy/helper, custom units/policies and both-family rules privately;
+   run the scoped sequence in the documented order, verifying managed compliance,
+   both-family allow/deny probes and changed-free convergence after each guard.
+   Roll back only the affected guard from its private capture on failure. Keep
+   PostgreSQL custom artifacts untouched and keep the managed policy active.
+3. **Approval Gate B — NetBox and OpenTofu reconciliation.** Capture provider
+   state/private inputs/generated inventory; review plans for NetBox tags/roots,
+   VM state/PCI/scratch-disk drift, dns03 and stale DNS records. Apply only
+   reviewed non-destructive changes; preserve Rocky-used UnRaid mappings and
+   PCI device assignments, keep legacy inventory identities until cleanup, and
+   stop on any replacement or destructive plan. Roll back from captured state and
+   private inputs; no provider mutation is authorized by this document alone.
+4. **Approval Gate C — DNS, VRRP and mgt peer withdrawal.** After fresh DNS
+   backup/restore validation and an approved provider reconciliation, remove
+   mgt `.48` from Technitium/Keepalived/firewalld paths only after verifying
+   Rocky/dns03/Plex replacement behavior. Verify both VIPs, authoritative
+   answers, cert/SPKI/TLSA, health checks and both-family firewall behavior.
+   Roll back the scoped peer/firewall/DNS artifacts from the capture on failure;
+   retain mgt fallback until this gate passes.
+5. **Approval Gate D — dormant Swarm and legacy mgt service withdrawal.** With
+   recovery captures and zero-client/no-`.48` database evidence, retire only
+   the dormant Swarm metadata/workloads and legacy rootless HAProxy listeners or
+   failed `alloy-mgt.service` through supported paths, preserving fail-closed
+   guards and recovery data. Verify Rocky active services, Fedora Plex `.59`
+   functions, DNS/VRRP, monitoring, backup timers and NFS remain healthy. Roll
+   back by restoring the recorded definition/unit/config and re-verifying before
+   any further action.
+6. **Approval Gate E — final legacy inventory cleanup.** After managed cleanup
+   is complete and all callers/mappings are accounted for, obtain separate
+   approval to remove obsolete legacy tags/roles (including the Unraid storage
+   role and dormant source tags) through reviewed NetBox/OpenTofu changes.
+   Preserve source VM hardware/configuration records and captured state for
+   retention; rollback from the captured provider state.
+7. **Approval Gate F — final VM104 shutdown.** Obtain separate explicit approval
+   after confirming all accepted applications, DNS/VRRP, monitoring, backups and
+   CI/Molecule are independent of VM104, all replacement recovery points and
+   protected copies are fresh and verified, and no scheduled/runtime or
+   management dependency remains. Stop VM104 cleanly (do not delete it), keep
+   VM100 stopped and preserved, and verify replacement services and backups
+   remain healthy. VM100/VM104 definitions, source disks, all five pre-cutover
+   snapshots, Unraid boot USB, recovery repositories and original application
+   data remain preserved for the operator-recorded retention period. If
+   shutdown validation fails, stop new writers and restore only the scoped prior
+   state/procedure; physical deletion, disk disposal, snapshot removal or USB
+   retirement requires yet another explicit decision.
+
+**Final GO/NO-GO:** GO to merge this closeout documentation and use the ordered
+plan for operator review; **NO-GO to withdraw live custom guards, apply provider
+changes, withdraw DNS/VRRP/Swarm protection or shut down VM104/VM100 now.** All
+remaining live mutations require the explicit approvals named above and must
+not be interpreted as completed by repository validation.
+
+## Final mgt-to-Rocky naming reconciliation (managed post-shutdown cleanup)
+
+A repository-wide audit of `mgt`, `mgt-` and `_mgt` found legacy naming across
+active runtime configuration, active operator interfaces, documentation and
+rollback fixtures. No naming reset is performed in this closeout: the source VM,
+installed firewall/operator state and rollback commands still depend on the
+current names. Classify and handle them in the following groups:
+
+| Class | Representative references | Treatment |
+| --- | --- | --- |
+| Active source host identity and provider records | `terraform/netbox/locals.tf`, `terraform/netbox/outputs.tf`, `terraform/netbox/private.auto.tfvars.sample`, `ansible/host_vars/mgt.yml`, `ansible/inventory/netbox-bootstrap.yml.sample`, `ansible/netbox.yml.sample`; `terraform/proxmox/vms/{rocky,fedora,molecule-controller}/variables.tf` name guards | Preserve while VM104 and rollback are retained. Do not rename the source host to Rocky (name collision). Before Gate F replace static NetBox recovery inventory with an approved retained management/controller host; after VM104 shutdown and retention, remove active mgt host/tag/role entries through reviewed provider state migrations and keep source configuration/records archived. Update `outputs.tf` DNS primary lookup and proxmox name guards to runtime-neutral/current hosts with regression coverage. |
+| Active runtime-neutral interfaces now executed on Rocky | Service targets `haproxy:mgt`/`alloy:mgt`; tags `mgt-haproxy`/`mgt-collector`; ACLs `mgt_backends`/`mgt_receivers` and `services_mgt_*` readiness inputs; `service_firewall_profile: mgt`; `mgt_firewall_*` variables/tags; `skynet` CLI `mgt-firewall`/`MGT_FIREWALL_*`; `opentofu_primary_manager`; `docker_swarm_primary_manager`; `ansible/roles/native_services/tasks/forgejo_runner_validate.yml` literal host check | Prefer `controller` terminology for new role/target/profile/ACL names and docs, accepting legacy `mgt` names as compatibility aliases during migration. Keep `opentofu_primary_manager` on mgt only until its state-owner handoff is proven; keep `docker_swarm_primary_manager` only for rollback until Gate D. Replace the forgejo runner host literal with a runtime-neutral controller/inventory guard. Do not rename service deployment container names for terminology alone. |
+| Installed Rocky state and runtime resource names | `/etc/skynet-mgt-firewall` (`policy.json`, `policy.py`), `/run/skynet-mgt-firewall`, `skynet-mgt-firewall.service`, `skynet-mgt-firewall-reconcile.service/.timer`, `45-skynet-mgt-firewall.conf` drop-ins, `skynet-mgt-endpoints`/`skynet-mgt-retired` markers, `mgt-firewall.py`; `/usr/local/libexec/skynet-mgt-operator` (`mgt-operator.py`, `postgres-python`), `skynet_pg_prepare.slice`/`skynet_pg_recovery.slice`; `podman_shared_network_name: mgt-services`/`mgt-services-network.service`; rootful `alloy-mgt.service`/`alloy-mgt.alloy.j2` and `host_vars/rocky.yml` guard list | Keep installed firewall/network/container/unit names and paths as retained compatibility names in the first pass to avoid service recreation or firewall ordering disruption. Rename source/template/role variables and documentation where no runtime state changes; add alias mappings and equality tests. A later approved rename of persistent paths/units requires explicit state migration (new helper/policy/slice/unit installed alongside old, ownership/mode/hash/symlink checks, drop-in/ordering rewrite, idempotent second run, old path retained as rollback alias for the retention period, no application/PostgreSQL restart). Keep `mgt-services` and `alloy-mgt` runtime names unless a separately approved maintenance plan proves migration without unnecessary workload recreation. |
+| Active operator/code helpers and tests | `ansible/operator/{mgt-operator.py,prepare-native-operator.sh,utility-preparation.py,haproxy-*}`; `ansible/roles/service_firewall/files/{mgt-firewall.py,lifecycle.py,lifecycle_remote.py,declarations.py,bundle.py}`, `tasks/mgt/`, `templates/mgt/`; `tests/unit/test_mgt_*.py`, `test_service_firewall_*`, `test_haproxy_*`, `test_utility_preparation.py`, `test_netbox_bootstrap.py`; `tests/fixtures/haproxy_operator/*`; `molecule/protected_network/*` | Rename active interfaces with compatibility aliases and add behavioral coverage for fresh install, alias equivalence, state migration/idempotence, old-name rollback, conflict rejection and no-changed replay. Preserve legacy host/port/fixture cases that prove rollback and source-firewall compatibility. One-time cutover scripts (`haproxy-cutover*`, `haproxy-address-snapshot*`, `haproxy-policy-rollback.sh`, migration guides) remain historical/rollback tooling and must not be mass-renamed while rollback evidence is retained. |
+| Active operational docs vs historical records | Active operator docs: `docs/mgt-firewall.md`, `docs/mgt-native-operator.md`, `docs/service-firewall.md`, `docs/worker-backend-firewall.md`, `docs/central-logging.md`, `docs/podman-services.md`, `docs/ansible/netbox.md`, relevant `docs/cheat_sheets/*`, `docs/fedora-media-server.md`. Historical/rollback records: `docs/rocky-migration/*` history and rollback sections, `docs/plex-fedora-cutover.md` records, closed-PR references, source hostname/IP/rollback commands, evidence logs and migration archives | Update active operational docs to distinguish the current Rocky/controller from historical mgt, prefer runtime-neutral controller wording, and mark retained legacy installed names explicitly. Do not rewrite historical evidence, source rollback commands, old IP/host records, snapshots, receipts or logs. |
+
+### Managed rename sequence and regression coverage
+
+1. **Baseline and compatibility map.** Capture the installed unit/policy/helper,
+   network/container names, NetBox/OpenTofu state and test baseline privately.
+   Publish an old-to-new name map with `mgt` accepted as a deprecated input alias
+   and `controller` as the runtime-neutral canonical name. Do not rename live
+   resources during this repository-only closeout.
+2. **No-state rename pass.** Rename comments/docs/active role variables and test
+   descriptions where practical; add dual-read aliases for service target/ACL/
+   profile names and CLI/playbook tags. Keep container/service/network names and
+   installed unit/path names pinned unless a state migration is explicitly
+   approved. Add regression tests proving old and new names produce identical
+   normalized catalog plans, firewall policy hashes, rendered templates and
+   changed-free behavior, and that conflicting alias values fail closed.
+3. **Managed state-migration pass (separate approval).** For helper paths and
+   slice metadata, install the new controller-named files alongside the old
+   names, validate owner/mode/hash and symlinks, update references to accept both,
+   verify an idempotent replay and keep the old paths working for rollback; do
+   not restart PostgreSQL/Patroni or application services. For firewall
+   unit/path or shared-network renames, require a separately reviewed maintenance
+   plan with explicit old/new unit ordering, state copy, rollback aliases and
+   Molecule/regression rehearsal before any production mutation; retain legacy
+   names by default to avoid unnecessary service recreation.
+4. **Regression coverage.** At minimum cover fresh install, migration from the
+   current installed state, repeated-run idempotence, legacy alias/rollback
+   acceptance, rejection of ambiguous or partially migrated names, unchanged
+   rendered policy/config bytes and no application/container restart. Re-run
+   focused firewall/operator/NetBox/workstation tests plus the repository-wide
+   non-integration suite and offline syntax/lint checks before any rename is
+   proposed for live rollout.
+5. **Historical and rollback retention.** Keep `mgt` host/address/port references
+   in historical and rollback runbooks, migration evidence and old recovery
+   scripts until the operator ends source retention. Do not globally find/replace
+   `mgt` with `rocky` or `controller`: source identity, service/network names and
+   historical evidence must remain distinguishable from the active controller.
 
 ## Recovery infrastructure retention
 
 Keep VM100 and VM104 definitions, source disks, their snapshots, the Unraid
-boot USB, both recovery trees and the original OpenCloud datasets. Preserve
-all five stipulated pre-cutover snapshots, the held legacy hardlink classes
-and inaccessible paused torrents. Keep the Unraid-named cache, HBA and NIC
-mappings because Rocky uses them. VM9100's rehearsal disk is a separate
-retention decision. Keep the source VM configuration and hardware ownership
-records with the protected recovery material when withdrawing active
-inventory or runtime roles.
+boot USB, both recovery repositories, all five stipulated pre-cutover snapshots
+(`firecuda`, `firecuda/data`, `firecuda/opencloud`, `matrix/data`,
+`matrix/opencloud`), the held legacy hardlink classes and inaccessible paused
+torrents, and original application data. Keep the Unraid-named cache, HBA and
+NIC mappings because Rocky uses them. VM9100's 8 GiB rehearsal disk is a
+separate retention decision. Keep source VM configuration and hardware ownership
+records with protected recovery material when withdrawing active inventory or
+runtime roles.
 
-After the operator approves retirement, confirm the replacement backups and
-protected copies still pass and that all applications, provider clients and
+After the operator approves shutdown and retention, confirm replacement backups
+and protected copies still pass and that all applications, provider clients and
 monitoring are accounted for. Record the rollback retention period and exit
-criteria. Physical deletion, disk disposal, removal of snapshots or USB
-retirement requires a separate explicit operator decision.
+criteria. Physical deletion, disk disposal, snapshot removal or USB retirement
+requires a separate explicit operator decision.

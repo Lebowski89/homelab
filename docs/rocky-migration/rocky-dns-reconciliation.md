@@ -8,7 +8,7 @@ separate retirement decision.
 
 ## Observed live state
 
-Read-only checks on Rocky on 2026-12-24 found:
+Read-only checks on Rocky on 2026-12-24, refreshed on 2026-12-28, found:
 
 - `dns.service` runs the native Technitium RPM portable application from
   `/opt/technitium/dns/DnsServerApp.dll /etc/dns` as `dns-server`, with the
@@ -23,6 +23,10 @@ Read-only checks on Rocky on 2026-12-24 found:
   `keepalived_priority_dns_vip_b=110`, VRRP IDs 53/54, VIPs `.53/.54`, unicast
   peers dns03 (`.81`), mgt (`.48`) and Plex (`.59`). The peer addresses remain
   retained until source retirement is approved; blacktop is not a VRRP peer.
+- `192.168.80.53` is owned on Rocky; `192.168.80.54` remains reachable with
+  matching DNS answers; and sampled application A records resolve to Rocky
+  `192.168.80.46`. Fedora Plex remains active with its Keepalived, DNS,
+  monitoring and backup functions.
 - The live firewalld rich rules include the explicit operator-managed Technitium
   access below. They are not owned by a native role or `service_firewall`:
   - TCP/UDP 53 from the inventory `services_lan_cidr` (private LAN CIDR);
@@ -39,18 +43,18 @@ Read-only checks on Rocky on 2026-12-24 found:
   reconciliation with `native_services_keepalived_manage_firewalld: true`. The
   role will reconcile only its recorded peer rules on a future approved native
   run; it does not create DNS client or cluster HTTPS rules.
-- `terraform/netbox/locals.tf` adds the `technitium_native` tag to the Rocky host
-  definition so generated inventory can explicitly select the native Technitium
-  target. This is a repository input only; apply the NetBox/Terraform change only
-  under the separate Gate 7 provider authorization and then verify inventory
-  placement.
-- The accepted Patroni HBA reload-only addition for Infisical from Rocky
-  (`host infisical lebowski89 192.168.80.46/32 scram-sha-256`) is declared in
-  `ansible/group_vars/tags_postgres.yml` and covered by the Gate 3 provider
-  runbook. No Patroni or PostgreSQL restart is part of this reconciliation.
-- DNS records still reference the old primary `.48`; do not update them until the
-  approved provider workflow, fresh DNS backup and rollback verification are
-  complete.
+- `terraform/netbox/locals.tf` declares the `technitium_native` tag on the Rocky
+  host definition; the 28 December inventory includes both dns03 and Rocky under
+  `tags_technitium_native`. Preserve that assignment through reviewed provider
+  plans; no live provider change is authorized here.
+- The accepted Patroni HBA reload-only additions for the Rocky controller
+  (`192.168.80.46/32`) are declared in `ansible/group_vars/tags_postgres.yml`
+  and covered by the PostgreSQL provider runbook. No Patroni or PostgreSQL
+  restart is part of this reconciliation.
+- The repository Technitium defaults already target Rocky
+  (`technitium_server_host` and `traefik_host`). The local Technitium state still
+  contains stale `.48` records; do not update them until the approved provider
+  workflow, fresh DNS backup and rollback verification are complete.
 
 ## Explicit operator-managed DNS/cluster firewall policy
 
@@ -68,9 +72,28 @@ rather than silently adding them to a container firewall plan:
 | VRRP unicast peers | dns03 `.81`, mgt `.48`, Plex `.59` `/32` | Rocky VRRP (112) | IP protocol `vrrp` |
 
 HTTP 5380 is deliberately not exposed through firewalld; use loopback or an
-authenticated SSH tunnel. Retain the mgt and Plex fallback rules until their
-source-retirement decision. Verify any future change with both runtime and
-permanent firewalld queries; do not use firewalld Direct rules or flowtables.
+authenticated SSH tunnel. Retain the mgt `.48` and Plex `.59` fallback rules
+until the ordered source-retirement gate approves their withdrawal; keep dns03
+and blacktop operator/peer paths intact. Verify any future change with both
+runtime and permanent firewalld queries; do not use firewalld Direct rules or
+flowtables.
+
+## Ordered withdrawal after approval
+
+1. Capture and test a restorable DNS zone/certificate/configuration backup,
+   including cluster identity, SPKI/TLSA material, Keepalived configuration and
+   both-family firewalld state. Keep private material out of Git.
+2. Reconcile stale `.48` provider/DNS state to Rocky through the approved
+   OpenTofu/Technitium workflow. Verify authoritative zone serials, expected A
+   records, certificate/SPKI/TLSA identity and both VIPs before continuing.
+3. Only after VM104 is no longer serving any DNS/VRRP fallback dependency, remove
+   mgt `.48` from the Technitium peer/cluster configuration, Keepalived unicast
+   peer list and the two explicit firewalld rules (53443/tcp and VRRP 112).
+   Retain dns03 `.81`, Plex `.59` and blacktop `.23` paths.
+4. Verify `dns.service` and `keepalived.service` active/enabled, single VIP
+   ownership, matching answers from independent clients, health-script success
+   and absence of stale peer warnings. If any check fails, restore only the
+   captured prior config/rule and stop before VM104 shutdown.
 
 ## Certificate, zone and recovery scope
 

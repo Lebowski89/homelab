@@ -2,13 +2,17 @@
 
 This is the operator-run acceptance test for the accepted Rocky Linux VM9100
 configuration after the storage, backup receiver and SELinux handover changes.
-It is prepared now so that VM9100 automatic startup (`vm_on_boot` / Proxmox
-`onboot`) can be enabled only after a real reboot passes every check.
+It remains the controlled procedure for any future reboot-affecting change.
 
-The 25 December 2026 controlled reboot failed. The later manual recovery
-demonstrated that the services could be restored, but is not a passing boot.
-Repeat this procedure from the prerequisites through the post-boot checks
-after the approved remediation. Keep `vm_on_boot = false` / `onboot=0`.
+The 25 December 2026 controlled reboot failed; remediation followed and the
+**26 December 2026 controlled reboot PASSED** with
+`skynet-storage-boot.service` successful, no failed units, only the approved
+pools mounted, all five pre-cutover snapshots intact and the accepted services
+including Sportarr/Unpackerr present. A separately approved saved plan then set
+VM9100 `onboot=1` (`vm_on_boot = true` in `terraform/proxmox/vms/rocky/terraform.tfvars`)
+while VM100 and VM104 configuration and power state remained unchanged. Do not
+rerun the accepted reboot or change `onboot`, protection, PCI mappings or the
+scratch disk without new evidence and explicit approval.
 
 ## Prerequisites
 
@@ -204,10 +208,10 @@ Every check must pass before automatic startup is considered:
 
 ## Enabling automatic startup
 
-Only after this acceptance test passes and the operator records the evidence:
-review and apply the separate OpenTofu change to set `vm_on_boot = true`
-(`onboot=1`) for VM9100. That change is not part of this acceptance test and
-must not be applied while any check above is failing or pending.
+This acceptance test does not itself change `vm_on_boot`/`onboot`. For VM9100
+the test passed on 26 December and the separate approved OpenTofu change already
+set `vm_on_boot = true` (`onboot=1`). Any future change to automatic startup or
+protection requires a fresh acceptance result and separate explicit approval.
 
 ## Read-only boot checks
 
@@ -286,9 +290,10 @@ health check is configured. Do not clear failures to pass the test.
 
 ## Failure handling
 
-- If any hard check fails, keep `onboot=0`; preserve VM100/VM104 and all backup
-  streams/recovery points; capture journal/systemd/storage/mount evidence and
-  stop before any destructive recovery action.
+- If any hard check fails during a future approved test, preserve VM100/VM104
+  and all backup streams/recovery points, capture journal/systemd/storage/mount
+  evidence, and stop before any destructive recovery action or startup-policy
+  change.
 - Do not export, force-import, relabel shared media, delete snapshots, or
   retire source hosts to work around a boot failure. Follow the documented
   full-combined-rollback or operator escalation path instead.
