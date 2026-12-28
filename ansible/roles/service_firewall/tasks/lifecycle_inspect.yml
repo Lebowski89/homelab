@@ -76,7 +76,8 @@
       metadata: >-
         {{ service_firewall_lifecycle_plan.metadata | combine({'operational_requirements': {
            'acl': [],
-           'ownership_transition': (service_firewall_lifecycle_plan.metadata.operational_requirements | default({})).ownership_transition | default(false)
+           'ownership_transition': (service_firewall_lifecycle_plan.metadata.operational_requirements | default({})).ownership_transition | default(false),
+           'restored_data': (service_firewall_lifecycle_plan.metadata.operational_requirements | default({})).restored_data | default(false)
         }}) }}
       acl: []
       ownership_transition: "{{ service_firewall_storage.ownership_transition | default(false) }}"

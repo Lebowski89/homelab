@@ -959,10 +959,12 @@ NetBox/Infisical roles check every definition before stopping the first consumer
 operational_requirements:
   acl: [mgt_backends]
   ownership_transition: true
+  restored_data: true
 ```
 
-Only `acl` (a list of supported scope names) and `ownership_transition` (a strict
-boolean, default false) are accepted. Requirements inherit through the ordinary
+Only `acl` (a list of supported scope names), `ownership_transition` (a strict
+boolean, default false) and `restored_data` (a strict boolean, default false) are
+accepted. `restored_data` requires `ownership_transition: true`. Requirements inherit through the ordinary
 recursive base-plus-target merge: ACL lists append without exact duplicates;
 an empty target list does not clear inherited scopes. Put requirements on the
 effective mgt/worker target when their callers differ. Acknowledgements are
@@ -981,6 +983,12 @@ first cutover or an unproved/changed ownership mapping or bind contract, after
 consistent backups, old-writer shutdown and verified per-path UID/GID/ACL
 translation. Managed, unchanged stores reuse the adapter's owned execution and
 account metadata plus the matching generated Quadlet contract.
+
+`restored_data: true` declares that a migrated service carries restored data or
+identity. It prevents an absent or empty writable bind root from satisfying
+ownership evidence as a genuinely fresh store; the per-service acknowledgement
+remains required until managed, unchanged execution is recorded. It does not
+claim that the restored files or application identity have been validated.
 
 Routine operations on managed services audit the selected endpoint against the
 current installed policy, declared placement/ports/callers, both kernel families

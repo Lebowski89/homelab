@@ -154,7 +154,12 @@ def test_real_catalog_and_bootstrap_project_only_metadata_and_ignore_tags():
     # exclusions are explicit and the plan never contains secret fields.
     assert "POISON" not in json.dumps(result)
     assert all(endpoint["callers"] for endpoint in result["endpoints"])
-    assert all(endpoint["port"] < 22601 for endpoint in result["endpoints"])
+    # Syncthing migrated from the worker host and intentionally retains its
+    # accepted private controller publication port.
+    assert all(
+        endpoint["port"] < 22601 or (endpoint["ids"] == ["syncthing/backend"] and endpoint["port"] == 22618)
+        for endpoint in result["endpoints"]
+    )
     assert {record["publication"] for record in result["excluded"]} >= {"stun", "adoption"}
     assert any("traefik/metrics" in endpoint["ids"] for endpoint in result["endpoints"])
 

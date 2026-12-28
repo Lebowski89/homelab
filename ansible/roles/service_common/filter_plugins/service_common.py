@@ -761,7 +761,7 @@ _OPERATIONAL_ACL_INPUTS = {
 def service_common_requirements_normalize(value: Any) -> dict[str, Any]:
     """Validate value-free operational requirements independently of selectors."""
     requirements = _mapping(value, name="operational_requirements")
-    if set(requirements) - {"acl", "ownership_transition"}:
+    if set(requirements) - {"acl", "ownership_transition", "restored_data"}:
         raise AnsibleFilterError("operational_requirements contains unsupported fields")
     acl = requirements.get("acl", [])
     if not isinstance(acl, list) or any(not isinstance(scope, str) or scope not in _OPERATIONAL_ACL_INPUTS for scope in acl):
@@ -769,7 +769,12 @@ def service_common_requirements_normalize(value: Any) -> dict[str, Any]:
     ownership = requirements.get("ownership_transition", False)
     if not isinstance(ownership, bool):
         raise AnsibleFilterError("operational_requirements.ownership_transition must be a boolean")
-    return {"acl": list(dict.fromkeys(acl)), "ownership_transition": ownership}
+    restored = requirements.get("restored_data", False)
+    if not isinstance(restored, bool):
+        raise AnsibleFilterError("operational_requirements.restored_data must be a boolean")
+    if restored and not ownership:
+        raise AnsibleFilterError("operational_requirements.restored_data requires ownership_transition: true")
+    return {"acl": list(dict.fromkeys(acl)), "ownership_transition": ownership, "restored_data": restored}
 
 
 def service_common_firewall_normalize(value: Any) -> dict[str, Any]:
