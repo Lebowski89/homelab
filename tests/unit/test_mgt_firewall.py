@@ -2745,13 +2745,49 @@ def test_ingress_only_bridge_requires_trusted_source_and_the_original_publicatio
     incoming = packet(**{"-p": protocol, "-s": "192.0.2.50", "-o": "utility-br0"})
     forwarded = {**incoming, "destination": "198.51.100.80", "--dport": "8080"}
     assert verdict(mangle, "SKY-MGT-PRE", incoming, kernel.addresses) == "RETURN"
-    assert verdict(filt, "SKY-MGT-FWD", forwarded, kernel.addresses) == "RETURN"
+    assert verdict(filt, "SKY-MGT-FWD", forwarded, kernel.addresses) == "ACCEPT"
     for invalid in ({"-i": "tailscale0"}, {"-s": "198.51.100.50"}, {"--ctorigdst": "198.51.100.80"}):
         assert verdict(filt, "SKY-MGT-FWD", {**forwarded, **invalid}, kernel.addresses) == "DROP"
     assert verdict(filt, "SKY-MGT-LOCAL", forwarded, kernel.addresses) == "DROP"
     assert verdict(filt, "SKY-MGT-FWD", {**forwarded, "--ctdir": "REPLY"}, kernel.addresses) == "RETURN"
     assert verdict(filt, "SKY-MGT-FWD", {**forwarded, "-o": "another-br", "--ctorigdst": "198.51.100.80"}, kernel.addresses) == "RETURN"
     assert verdict(kernel.state[6]["filter"], "SKY-MGT-FWD", forwarded, kernel.addresses) == "DROP"
+
+
+@pytest.mark.parametrize("protocol", ["tcp", "udp"])
+def test_ingress_only_bridge_accepts_before_forward_drop_policy(protocol):
+    candidate = policy(
+        endpoints=[
+            {
+                "service": "utility",
+                "bridge": "utility-br0",
+                "port": 18000,
+                "callers": [],
+                "protocol": protocol,
+                "ingress": [{"interface": "eth0", "cidr": "192.0.2.0/24"}],
+            }
+        ],
+        callers={},
+    )
+    kernel = Kernel()
+    apply(kernel, candidate=candidate)
+    filt = kernel.state[4]["filter"]
+    filt["FORWARD"] = [["-j", "SKY-MGT-FWD"], ["-j", "DROP"]]
+    incoming = packet(**{"-p": protocol, "-s": "192.0.2.50", "-o": "utility-br0"})
+    forwarded = {**incoming, "destination": "198.51.100.80", "--dport": "8080"}
+    assert verdict(filt, "FORWARD", forwarded, kernel.addresses) == "ACCEPT"
+    for invalid in (
+        {"-i": "tailscale0"},
+        {"-s": "198.51.100.50"},
+        {"--ctorigdst": "198.51.100.80"},
+        {"-o": "other-br"},
+    ):
+        assert verdict(filt, "FORWARD", {**forwarded, **invalid}, kernel.addresses) == "DROP"
+    direct = {**forwarded, "--dport": "9", "--ctorigdstport": "9"}
+    assert verdict(filt, "FORWARD", direct, kernel.addresses) == "DROP"
+    reply = {**forwarded, "--ctdir": "REPLY"}
+    assert verdict(filt, "SKY-MGT-FWD", reply, kernel.addresses) == "RETURN"
+    assert verdict(filt, "FORWARD", reply, kernel.addresses) == "DROP"
 
 
 @pytest.mark.parametrize(
