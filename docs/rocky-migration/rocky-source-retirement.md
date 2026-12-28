@@ -272,14 +272,32 @@ permission to remove live NetBox identities early.
 ## Redundant custom firewall guard retirement — operator approval request
 
 The managed-policy equivalence preflight for the three redundant custom guards
-is complete. This is an **approval request only; no guard has been removed**.
+is complete. On 28 December 2026 at 22:00 AEDT the first NetBox retirement
+attempt stopped `skynet-rocky-netbox-firewall.service`, which also stopped the
+rootless user managers `user@1021..1023` and NetBox containers through six
+legacy `60-skynet-{netbox,infisical,traefik}.conf` drop-ins that were missing
+from the original procedure. The stage health check failed and rollback
+restored the NetBox guard immediately; the user managers were then restarted
+and full post-rollback health, policy, hash and probe checks passed. No guard
+was removed. The operator approved an amended Gate A retry after confirming
+that all six affected user managers retain the repository-managed
+`45-skynet-mgt-firewall.conf` `Requires=`/`After=` dependency on
+`skynet-mgt-firewall.service` and that the managed unit retains `Before=`
+ordering for them. The incident and corrected step order are recorded in
+[Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
 
-Approval scope requested: in order, disable and stop the named unit, delete only
-its named nft table, verify managed compliance and allowed/denied probes, then
-archive and remove only its policy directory and unit file. This does not modify
+Approval scope: in the order NetBox, Infisical, Traefik, archive and remove
+only the corresponding legacy `60-skynet-*.conf` drop-ins and reload systemd;
+verify managed dependencies remain intact and no user manager or container
+restarted; disable and stop the named unit; delete only its named nft table;
+verify managed compliance, convergence, hashes, listeners, identities,
+allowed/denied probes and service health; then archive and remove only its
+policy directory and unit file. This does not modify
 `/etc/skynet-mgt-firewall/policy.json` or `policy.py`, does not restart Traefik,
 Infisical, NetBox, PostgreSQL/Patroni or any application, and does not touch the
-retained PostgreSQL custom artifacts.
+retained PostgreSQL custom artifacts. Failure rollback restores and validates
+guard protection before restoring dependent startup configuration or
+restarting any affected manager.
 
 | Order | Unit | nft family/table | Policy file |
 | --- | --- | --- | --- |
@@ -302,11 +320,11 @@ Preflight results presented for approval:
   with its artifacts retained. Managed policy covers NetBox 18000/15432/16380,
   Infisical 8066/16381, Traefik 8443/18084 plus `eth0`/`tailscale0` and
   container ingress sources.
-- Per-guard rollback: restore only its captured unit/policy with original
-  mode/ownership, `systemctl daemon-reload`, `nft --check --file`, `nft --file`
-  and `systemctl enable --now`; retain the managed policy unchanged. Stop
-  immediately and roll back if any check fails. Use the exact commands and
-  guard identities in
+- Per-guard rollback: restore and validate the captured guard unit/policy and
+  nft table protection first, then restore the archived legacy drop-ins, reload
+  systemd and restart any affected manager only if it stopped; retain the
+  managed policy unchanged. Stop immediately and roll back if any check fails.
+  Use the exact commands and guard identities in
   [Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
 
 ## Ordered live operations, rollback and approval gates
@@ -323,11 +341,18 @@ controller/writer.
    VM104 and all source/recovery material untouched.
 2. **Approval Gate A — redundant custom firewall guard retirement.** Obtain
    explicit operator approval for the exact scope in the section above. Capture
-   managed policy/helper, custom units/policies and both-family rules privately;
-   run the scoped sequence in the documented order, verifying managed compliance,
+   managed policy/helper, custom units/policies, legacy `60-skynet-*.conf`
+   drop-ins, both-family rules and user-manager/container identities privately;
+   confirm every affected manager retains the repository-managed
+   `45-skynet-mgt-firewall.conf` dependency on `skynet-mgt-firewall.service`
+   before removing any drop-in. Run the scoped sequence in the documented
+   order, verifying no user manager or container restarts, managed compliance,
    both-family allow/deny probes and changed-free convergence after each guard.
-   Roll back only the affected guard from its private capture on failure. Keep
-   PostgreSQL custom artifacts untouched and keep the managed policy active.
+   Roll back only the affected guard from its private capture on failure,
+   validating guard protection before restoring dependent startup configuration
+   or restarting any manager. Keep PostgreSQL custom artifacts untouched and
+   keep the managed policy active. Record persistent boot-ordering acceptance
+   and defer an actual reboot check to separate approval.
 3. **Approval Gate B — NetBox and OpenTofu reconciliation.** Capture provider
    state/private inputs/generated inventory; review plans for NetBox tags/roots,
    VM state/PCI/scratch-disk drift, dns03 and stale DNS records. Apply only

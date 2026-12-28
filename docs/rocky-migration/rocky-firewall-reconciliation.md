@@ -195,25 +195,90 @@ reports compliant for both families with `pending: []`, the three custom tables
 are still loaded, and no guard removal was performed. These guards must not be
 removed without the separate operator approval below.
 
+## 28 December 2026 legacy drop-in incident and corrected procedure
+
+The first Gate A attempt on 28 December 2026 at 22:00 AEDT stopped
+`skynet-rocky-netbox-firewall.service` after `systemctl disable --now`, and
+systemd then stopped the rootless user managers `user@1021.service`,
+`user@1022.service` and `user@1023.service`. Their NetBox containers
+(`netbox`, `netbox-postgres`, `netbox-redis`) stopped as a result. The stage
+health check failed immediately; rollback restored the NetBox guard unit,
+policy and nft table and verified the guard active before the user managers
+were restarted. All NetBox containers returned active by 22:02 AEDT, and a
+full post-rollback verification confirmed baseline managed policy hashes,
+compliant `policy.py check`/`apply` (`changed: false`), unchanged listeners and
+application units, and all local/external probes passing. No guard was removed
+and no application data was intentionally changed.
+
+The root cause was six legacy systemd drop-ins created on 22 December 2026
+that were not present in the repository or in the original retirement
+procedure:
+
+- `/etc/systemd/system/user@1021..1023.service.d/60-skynet-netbox.conf` require
+  `skynet-rocky-netbox-firewall.service`;
+- `/etc/systemd/system/user@1024..1025.service.d/60-skynet-infisical.conf`
+  require `skynet-rocky-infisical-firewall.service`;
+- `/etc/systemd/system/user@1026.service.d/60-skynet-traefik.conf` require
+  `skynet-rocky-traefik-private.service`.
+
+Stopping a required unit stops units that require it, so the obsolete drop-ins
+must be archived and removed before stopping the corresponding guard. Before
+any removal, verify every affected `user@1021..1026` manager still has the
+repository-managed `/etc/systemd/system/user@<uid>.service.d/45-skynet-mgt-firewall.conf`
+with `Requires=skynet-mgt-firewall.service` and
+`After=skynet-mgt-firewall.service`, and that the managed unit has the matching
+`Before=` ordering. If any managed dependency is missing, stop and present the
+supported reconciliation approach instead of removing the legacy drop-in.
+
+The corrected procedure was approved after that preflight confirmed all six
+managers retain the managed `Requires=`/`After=` relationship and the managed
+firewall retains `Before=user@1021..1026`. It preserves fail-closed startup
+ordering: the six user managers can no longer start before
+`skynet-mgt-firewall.service`, while the retired custom guards are removed from
+their effective dependency graph.
+
 ## Exact scoped guard-retirement procedure for operator approval
 
-Approval scope to request: disable, stop, remove the live nft table and archive
-only the named custom unit/policy files for the active NetBox, Infisical and
-Traefik guards, in that order. This procedure does not change the managed
+Approval scope: disable, stop, remove the live nft table and archive only the
+named custom unit/policy files plus the corresponding legacy
+`60-skynet-*.conf` drop-ins for the active NetBox, Infisical and Traefik guards,
+in that order. This procedure does not change the managed
 `/etc/skynet-mgt-firewall` policy or helper, does not restart Traefik,
 Infisical, NetBox, PostgreSQL/Patroni or any application, and does not touch
 the retained PostgreSQL guard artifacts.
 
 Before starting, open an independent SSH session as `rocky`, create a private
-mode-0700 capture directory outside Git, and record:
+mode-0700 capture directory outside Git, and record the managed policy/helper,
+each custom guard unit/policy, both-family rules, the six legacy
+`60-skynet-*.conf` drop-ins, their `45-skynet-mgt-firewall.conf` managed
+counterparts, and the current user-manager/container identities (unit
+invocation IDs, PIDs, active enter timestamps and rootless container IDs):
 
 ```bash
 sudo sha256sum /etc/skynet-mgt-firewall/policy.json /etc/skynet-mgt-firewall/policy.py
 sudo sha256sum /etc/skynet-rocky-{netbox,infisical,traefik}/policy.nft
 sudo sha256sum /etc/systemd/system/skynet-rocky-{netbox,infisical,traefik}-*.service
-sudo cp -a /etc/skynet-rocky-{netbox,infisical,traefik} /etc/systemd/system/skynet-rocky-{netbox,infisical,traefik}-*.service CAPTURE_DIR/
+sudo sha256sum /etc/systemd/system/user@102{1,2,3}.service.d/60-skynet-netbox.conf \
+  /etc/systemd/system/user@102{4,5}.service.d/60-skynet-infisical.conf \
+  /etc/systemd/system/user@1026.service.d/60-skynet-traefik.conf
+sudo cp -a /etc/skynet-rocky-{netbox,infisical,traefik} \
+  /etc/systemd/system/skynet-rocky-{netbox,infisical,traefik}-*.service \
+  /etc/systemd/system/user@102{1,2,3}.service.d/60-skynet-netbox.conf \
+  /etc/systemd/system/user@102{4,5}.service.d/60-skynet-infisical.conf \
+  /etc/systemd/system/user@1026.service.d/60-skynet-traefik.conf CAPTURE_DIR/
 sudo python3 /etc/skynet-mgt-firewall/policy.py check
+for u in user@1021.service user@1022.service user@1023.service user@1024.service user@1025.service user@1026.service; do
+  systemctl show "$u" -p Id -p MainPID -p InvocationID -p ActiveEnterTimestamp -p DropInPaths -p Requires -p After
+done
 ```
+
+Before removing any legacy drop-in, confirm for each affected user manager
+that `/etc/systemd/system/user@<uid>.service.d/45-skynet-mgt-firewall.conf`
+exists and the effective `Requires=` and `After=` properties include
+`skynet-mgt-firewall.service`, and that
+`systemctl show skynet-mgt-firewall.service -p Before` includes every affected
+`user@<uid>.service`. If any managed dependency is missing, stop and present the
+supported reconciliation approach before proceeding.
 
 Guard identities (use these exact values in the steps below):
 
@@ -226,40 +291,70 @@ Guard identities (use these exact values in the steps below):
 1. Re-run the managed check and confirm both-family rules still match the
    captured baseline. For NetBox verify 18000/15432/16380; for Infisical verify
    8066/16381; for Traefik verify 8443/18084 plus the `eth0`, `tailscale0` and
-   `podman1`/`podman2` ingress rules.
-2. Disable and stop only that unit (the unit is oneshot and has no `ExecStop`,
+   `podman1`/`podman2` ingress rules. Capture the guard unit/table, the
+   associated `60-skynet-*.conf` drop-ins, the `45-skynet-mgt-firewall.conf`
+   managed drop-ins, and the affected user-manager and container identities.
+2. Archive, then remove from `/etc/systemd/system`, only that guard's legacy
+   `60-skynet-*.conf` drop-ins (for NetBox: `user@1021..1023`; Infisical:
+   `user@1024..1025`; Traefik: `user@1026`) and run
+   `sudo systemctl daemon-reload`. Verify the old custom-guard dependency is
+   absent from each affected manager's effective `Requires=`/`After=`, the
+   managed `Requires=skynet-mgt-firewall.service` and
+   `After=skynet-mgt-firewall.service` remain intact, the guard unit is still
+   enabled/active with its table loaded, and no user manager or application
+   container restarted (same invocation IDs/PIDs/active timestamps).
+3. Disable and stop only that unit (the unit is oneshot and has no `ExecStop`,
    so its table remains loaded after `stop`):
-   `sudo systemctl disable --now "$UNIT"`.
-3. Set `TABLE` to the bare table name from the table above (for example
+   `sudo systemctl disable --now "$UNIT"`. Re-check that the affected user
+   managers and containers remain active and did not restart.
+4. Set `TABLE` to the bare table name from the table above (for example
    `TABLE=skynet_rocky_netbox`; the address family is already `inet`), then
    remove only that guard's named nft table:
    `sudo nft delete table inet "$TABLE"`.
    Do not include the family in `TABLE` and do not flush the whole ruleset or
    edit another table.
-4. Verify the table is absent, `policy.py check` still reports compliant with
-   `pending: []`, and the service listeners and unit states are unchanged.
-5. Re-run the scoped allow/deny probes for that guard's endpoints, including
-   both address families via the loopback managed-rule probes and external LAN/
-   Tailscale denial probes where applicable. Require the managed allow counters
-   to advance for allowed flows and managed deny counters to advance for denied
-   flows. If any check fails, perform rollback immediately and stop.
-6. Only after the probes pass and the operator confirms the next step, archive
-   (then remove from `/etc`) only that guard's policy directory and unit file:
+5. Verify the table is absent; `policy.py check` still reports compliant with
+   `pending: []`; `policy.py apply --allow-pending` returns `changed: false`;
+   service listeners, unit states, managed/helper hashes and all guard,
+   user-manager and container identities are unchanged with no restart. Re-run
+   the scoped allow/deny probes for that guard's endpoints, including both
+   address families via the loopback managed-rule probes and external
+   LAN/Tailscale denial probes. Require managed allow counters to advance for
+   allowed flows and managed deny counters to advance for denied flows. If any
+   check fails, roll back in the order below and stop.
+6. Only after the probes pass, archive (then remove from `/etc`) only that
+   guard's policy directory and unit file:
    `/etc/skynet-rocky-<netbox|infisical|traefik>/policy.nft` and the matching
-   unit from the table above; run `systemctl daemon-reload`. Keep the captured
-   copy outside Git until the retirement window completes.
+   unit from the table above; run `systemctl daemon-reload`. Verify the unit is
+   absent, the table and legacy drop-ins remain absent, the managed
+   `45-skynet-mgt-firewall.conf` dependencies remain intact for all six
+   managers, and final policy check, health, hashes and non-restart identities
+   still pass. Keep the captured copies outside Git until the retirement
+   window completes.
 
 Repeat the same process for the next guard. Do not retire the PostgreSQL guard
 under this procedure; its existing service is disabled/inactive and its
 artifacts stay as-is pending the separate provider transition decision.
 
-Rollback for one guard: from the private capture, restore the original unit and
-policy file with mode/ownership, run `systemctl daemon-reload`, verify with
-`nft --check --file` then `nft --file`, and `systemctl enable --now` the unit.
-Because the managed mangle rules remain in place and correctly enforce all
-endpoints, rollback restores defence in depth without stopping an application
-or rewriting the managed policy. Never overwrite the current managed policy
-from an old snapshot.
+After all three guards are retired, record persistent boot-ordering acceptance:
+each of the six managers must still show `Requires=` and `After=` for
+`skynet-mgt-firewall.service`, `skynet-mgt-firewall.service` must still show
+`Before=` for all six, no custom guard unit/drop-in/table may remain under
+`/etc/systemd/system` or nftables, and the PostgreSQL guard artifacts must be
+unchanged. A later separately approved Rocky reboot is required to validate
+actual boot-time convergence; do not reboot as part of this procedure.
+
+Rollback for one guard: before restoring dependent startup configuration or
+restarting any manager, restore the original guard unit and policy file from
+the private capture with mode/ownership, run `systemctl daemon-reload`, verify
+the policy with `nft --check --file`, restore the named nft table if absent
+(for example with `nft --file`), and `systemctl enable --now` the guard unit.
+Validate guard protection (enabled/active unit, table loaded, compliant
+`policy.py check`, and scoped local probes passing). Only after that validation
+succeeds, restore the archived `60-skynet-*.conf` drop-ins and run
+`systemctl daemon-reload`; if an affected user manager stopped, restart it and
+wait for its containers to return active. Never overwrite the current managed
+policy from an old snapshot; the managed rules remain active throughout.
 
 ## Repository validation boundary
 
