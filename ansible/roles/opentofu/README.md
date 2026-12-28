@@ -28,6 +28,11 @@
 | Var          | Type         | Value       |
 |--------------|--------------|-------------|
 | [opentofu_controller_host](defaults/main.yml#L4)   | str | `{{ opentofu_primary_manager ¦ default(services_controller_host) }}` |    
+| [opentofu_proxmox_venv_path](defaults/main.yml#L7)   | str | `/usr/local/libexec/skynet-proxmox-venv` |    
+| [opentofu_proxmox_venv_python](defaults/main.yml#L8)   | str | `{{ opentofu_proxmox_venv_path }}/bin/python` |    
+| [opentofu_proxmox_python_packages](defaults/main.yml#L9)   | list | `[]` |    
+| [opentofu_proxmox_python_packages.**0**](defaults/main.yml#L10)   | str | `proxmoxer==2.3.0` |    
+| [opentofu_proxmox_python_packages.**1**](defaults/main.yml#L11)   | str | `requests==2.34.2` |    
 
 
 
@@ -76,8 +81,15 @@ exist. Keeping them would permit create/clone without specifying the pool. |
 | Name | Module | Has Conditions | Tags |
 | ---- | ------ | -------------- | -----|
 | Validate the optional Molecule permission-management switch | ansible.builtin.assert | False | opentofu_molecule_permissions |
-| Reconcile declared permissions for existing Molecule tokens | ansible.builtin.include_tasks | True | opentofu_molecule_permissions |
 | Assert required OpenTofu Proxmox user vars are defined | ansible.builtin.assert | False |  |
+| Detect Proxmox Python dependencies in the controller interpreter | ansible.builtin.command | False | opentofu,opentofu_pve_user,opentofu_molecule_permissions |
+| Reject an unprovisioned Proxmox dependency environment in check mode | ansible.builtin.assert | True | opentofu,opentofu_pve_user,opentofu_molecule_permissions |
+| Ensure managed Proxmox client tooling parent exists | ansible.builtin.file | True | opentofu,opentofu_pve_user,opentofu_molecule_permissions |
+| Create managed Proxmox client virtualenv | ansible.builtin.command | True | opentofu,opentofu_pve_user,opentofu_molecule_permissions |
+| Install pinned Proxmox client dependencies into managed virtualenv | ansible.builtin.pip | True | opentofu,opentofu_pve_user,opentofu_molecule_permissions |
+| Verify managed Proxmox client dependencies import | ansible.builtin.command | True | opentofu,opentofu_pve_user,opentofu_molecule_permissions |
+| Select the Proxmox module controller interpreter | ansible.builtin.set_fact | False | opentofu,opentofu_pve_user,opentofu_molecule_permissions |
+| Reconcile declared permissions for existing Molecule tokens | ansible.builtin.include_tasks | True | opentofu_molecule_permissions |
 | Manage Proxmox OpenTofu API objects | block | False |  |
 | Ensure OpenTofu Proxmox role exists | community.proxmox.proxmox_role | False |  |
 | Ensure OpenTofu Proxmox user exists | community.proxmox.proxmox_user | False |  |
