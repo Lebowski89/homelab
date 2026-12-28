@@ -153,7 +153,8 @@
       {{ (docker_services_svc | service_common_requirements_metadata(service_common_name))
          | combine({'operational_requirements': {
            'acl': [],
-           'ownership_transition': (docker_services_svc.operational_requirements | default({})).ownership_transition | default(false)
+           'ownership_transition': (docker_services_svc.operational_requirements | default({})).ownership_transition | default(false),
+           'restored_data': (docker_services_svc.operational_requirements | default({})).restored_data | default(false)
          }}) if ((docker_services_common_context | default({})).firewall_plan | default({})).managed | default(false)
          else docker_services_svc | service_common_requirements_metadata(service_common_name) }}
     service_common_name: "{{ docker_services_service_name }}"

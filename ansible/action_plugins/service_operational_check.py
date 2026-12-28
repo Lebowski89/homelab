@@ -229,7 +229,13 @@ class ActionModule(ActionBase):
                         )
                         require(not rows.get("skipped_paths"), "fresh storage inspection was incomplete")
                         empty = empty and rows.get("matched") == 0
-                    evidence["ownership_transition"] = empty
+                    # Restored-data services must not treat an absent or empty bind
+                    # root as a genuinely fresh store: the first-cutover
+                    # acknowledgement remains required until managed execution is proven.
+                    if (metadata.get("operational_requirements") or {}).get("restored_data") is True:
+                        evidence["ownership_transition"] = False
+                    else:
+                        evidence["ownership_transition"] = empty
             elif self._task.args["phase"] == "protection":
                 self.protection(metadata, self._task.args["inventory_host"])
                 evidence = {}
