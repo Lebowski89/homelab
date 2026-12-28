@@ -37,6 +37,9 @@ postgres_monitor_database: postgres
 
 postgres_patroni_pg_hba_extra:
   - host infisical lebowski89 192.168.80.46/32 scram-sha-256
+  - host autobrr lebowski89 192.168.80.46/32 scram-sha-256
+  # Community PostgreSQL database preparation connects to its maintenance DB.
+  - host postgres lebowski89 192.168.80.46/32 scram-sha-256
 
 # The role default remains opt-in; PostgreSQL inventory hosts explicitly schedule
 # the leader-gated logical backup job.
