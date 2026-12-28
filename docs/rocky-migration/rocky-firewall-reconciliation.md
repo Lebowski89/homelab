@@ -135,6 +135,124 @@ outside Git.
    an old snapshot, and retain VM104/Plex rollback evidence until source
    retirement is separately approved.
 
+## Live acceptance status (28 December 2026)
+
+The managed Traefik and provider ownership transitions were completed on Rocky
+through reviewed `service_firewall_lifecycle` `stage`/`finish` operations. The
+installed policy (`policy.json` SHA-256
+`3fdbd24841aff546614700d1b4da88f52dde2a4736b14c9665ec357df09c5ee9`, helper
+`policy.py` SHA-256
+`b69c0c2ca32bb78e4b81a196e11cbfc91960fcb5b45cfac9f4b5485a206fc23d`) contains:
+
+- Traefik `web_secure_private` on `8443/tcp` with the 24 declared local callers
+  and ingress restricted to `eth0` (`192.168.80.0/24`) and `tailscale0`
+  (`100.64.0.0/10`), plus `traefik/metrics` on `18084/tcp` for `prometheus`;
+- Infisical `8066/tcp` for `controller`, `recovery`, `traefik` and `16381/tcp`
+  for `infisical`;
+- NetBox `18000/tcp` for `controller`, `recovery`, `traefik`, `15432/tcp` for
+  `netbox`/`recovery` and `16380/tcp` for `netbox`.
+
+`policy.py check` reports `{"compliant": true, "families": [4, 6],
+"pending": [], "rules_compliant": true}`. Two consecutive
+`policy.py apply --allow-pending` runs returned `changed: false`; normalized
+IPv4 and IPv6 iptables rule hashes, policy/helper hashes and owned drop-in files
+were identical before and after. The timer remains active and runs the same
+reconcile with `--quiet-unchanged`.
+
+Live equivalence probes captured on 28 December:
+
+- 24 live IPv4 listener probes covered each endpoint's allowed UIDs and root or
+  unrelated denied UIDs. Every allowed probe connected and hit the managed
+  allow rule; every denied probe timed out and hit the managed deny rule.
+- 48 IPv4 and IPv6 loopback probes exercised the managed rules directly (the
+  custom guards only match IPv4 `192.168.80.46`); allowed UIDs received
+  connection refusal after the managed `RETURN` counter advanced and denied UIDs
+  were dropped by the managed `DROP` counter. No managed IPv6 listener is
+  published; the IPv6 allow/deny rules were still exercised through kernel
+  loopback hooks.
+- External probes from the workstation (`192.168.80.23`/Tailscale addresses)
+  confirmed LAN and Tailscale IPv4 allowance for Traefik 8443 (the existing
+  Forgejo route returned HTTP 200), denial of 18084/8066/16381/15432/16380/18000
+  from LAN and Tailscale, and denial of all seven ports over Tailscale IPv6.
+  Managed mangle-drop counters advanced for the denied flows; the running
+  custom-guard drop counters did not change during the probes.
+- `iptables-nft` mangle hooks use priority `mangle` (`-150`), before the custom
+  filter hooks (`-22`, `-21`, `-23`). The managed allow/deny path therefore
+  already handles these flows; the custom units remain enabled/active as
+  defence in depth only. No custom guard, managed endpoint or service was
+  removed or restarted for these proofs.
+
+The custom guard units are still enabled/active for NetBox, Infisical and
+Traefik (`skynet-rocky-netbox-firewall.service`,
+`skynet-rocky-infisical-firewall.service`,
+`skynet-rocky-traefik-private.service`). The PostgreSQL custom unit remains
+disabled/inactive with its captured policy artifacts under
+`/etc/skynet-rocky-postgres/` and its accepted deferred marker retained. These
+guards must not be removed without the separate approval below.
+
+## Exact scoped guard-retirement procedure for operator approval
+
+Approval scope to request: disable, stop, remove the live nft table and archive
+only the named custom unit/policy files for the active NetBox, Infisical and
+Traefik guards, in that order. This procedure does not change the managed
+`/etc/skynet-mgt-firewall` policy or helper, does not restart Traefik,
+Infisical, NetBox, PostgreSQL/Patroni or any application, and does not touch
+the retained PostgreSQL guard artifacts.
+
+Before starting, open an independent SSH session as `rocky`, create a private
+mode-0700 capture directory outside Git, and record:
+
+```bash
+sudo sha256sum /etc/skynet-mgt-firewall/policy.json /etc/skynet-mgt-firewall/policy.py
+sudo sha256sum /etc/skynet-rocky-{netbox,infisical,traefik}/policy.nft
+sudo sha256sum /etc/systemd/system/skynet-rocky-{netbox,infisical,traefik}-*.service
+sudo cp -a /etc/skynet-rocky-{netbox,infisical,traefik} /etc/systemd/system/skynet-rocky-{netbox,infisical,traefik}-*.service CAPTURE_DIR/
+sudo python3 /etc/skynet-mgt-firewall/policy.py check
+```
+
+Guard identities (use these exact values in the steps below):
+
+| Order | Unit | nft table | Policy file |
+| --- | --- | --- | --- |
+| 1 NetBox | `skynet-rocky-netbox-firewall.service` | `inet skynet_rocky_netbox` | `/etc/skynet-rocky-netbox/policy.nft` |
+| 2 Infisical | `skynet-rocky-infisical-firewall.service` | `inet skynet_rocky_infisical` | `/etc/skynet-rocky-infisical/policy.nft` |
+| 3 Traefik | `skynet-rocky-traefik-private.service` | `inet skynet_rocky_traefik_private` | `/etc/skynet-rocky-traefik/policy.nft` |
+
+1. Re-run the managed check and confirm both-family rules still match the
+   captured baseline. For NetBox verify 18000/15432/16380; for Infisical verify
+   8066/16381; for Traefik verify 8443/18084 plus the `eth0`, `tailscale0` and
+   `podman1`/`podman2` ingress rules.
+2. Disable and stop only that unit (the unit is oneshot and has no `ExecStop`,
+   so its table remains loaded after `stop`):
+   `sudo systemctl disable --now "$UNIT"`.
+3. Remove only that guard's named nft table:
+   `sudo nft delete table inet "$TABLE"`.
+   Do not flush the whole ruleset or edit another table.
+4. Verify the table is absent, `policy.py check` still reports compliant with
+   `pending: []`, and the service listeners and unit states are unchanged.
+5. Re-run the scoped allow/deny probes for that guard's endpoints, including
+   both address families via the loopback managed-rule probes and external LAN/
+   Tailscale denial probes where applicable. Require the managed allow counters
+   to advance for allowed flows and managed deny counters to advance for denied
+   flows. If any check fails, perform rollback immediately and stop.
+6. Only after the probes pass and the operator confirms the next step, archive
+   (then remove from `/etc`) only that guard's policy directory and unit file:
+   `/etc/skynet-rocky-<netbox|infisical|traefik>/policy.nft` and the matching
+   unit from the table above; run `systemctl daemon-reload`. Keep the captured
+   copy outside Git until the retirement window completes.
+
+Repeat the same process for the next guard. Do not retire the PostgreSQL guard
+under this procedure; its existing service is disabled/inactive and its
+artifacts stay as-is pending the separate provider transition decision.
+
+Rollback for one guard: from the private capture, restore the original unit and
+policy file with mode/ownership, run `systemctl daemon-reload`, verify with
+`nft --check --file` then `nft --file`, and `systemctl enable --now` the unit.
+Because the managed mangle rules remain in place and correctly enforce all
+endpoints, rollback restores defence in depth without stopping an application
+or rewriting the managed policy. Never overwrite the current managed policy
+from an old snapshot.
+
 ## Repository validation boundary
 
 Unit tests load the real catalogue and prove the exact declared caller set,
