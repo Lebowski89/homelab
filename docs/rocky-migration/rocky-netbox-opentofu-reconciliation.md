@@ -1,10 +1,11 @@
 # Rocky NetBox and OpenTofu reconciliation plan
 
-This is a read-only comparison and planning record. It does not change NetBox,
-OpenTofu state, Proxmox VM configuration, VM100/VM104, cloud-init media,
-snapshots or DNS records. Apply any provider-side change only after separate
-explicit authorization and a reviewed dry run (`tofu plan`) with preserved
-rollback material.
+This is a read-only comparison and planning record. Gate A custom firewall
+retirement completed on 28 December 2026; Gate B has not started and this plan
+does not change NetBox, OpenTofu state, Proxmox VM configuration, VM100/VM104,
+cloud-init media, snapshots or DNS records. Apply any provider-side change only
+after separate explicit authorization and a reviewed dry run (`tofu plan`) with
+preserved rollback material.
 
 ## Observed drift
 

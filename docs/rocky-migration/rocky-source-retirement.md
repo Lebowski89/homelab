@@ -13,15 +13,22 @@ removed. Live changes were limited to the documented managed firewall
 transitions, accepted UniFi/controller evidence and clearing the abandoned
 reservation.
 
-**28 December closeout status: NO-GO for retiring VM104/VM100 yet.** PR #848
-(accepted pins, deferred UniFi update-policy handling and managed firewall
-proofs) merged as `a8dc8066`; PR #849 (legacy worker decoupling and source
-preparation) merged as `89c7f0f5`. Draft PR #827 carries this retirement
-runbook. A read-only refresh at **2026-12-28 21:46 AEDT** confirmed the accepted
-boot, backup, firewall, Molecule and application states below remain in place.
-The remaining live mutations still require the separate explicit approvals
-listed below: redundant custom guard withdrawal, NetBox/OpenTofu reconciliation,
-DNS/VRRP and legacy Swarm/service withdrawal, and final VM104 shutdown.
+**28 December closeout status: NO-GO for retiring VM104/VM100 yet; Gate A
+complete.** PR #848 (accepted pins, deferred UniFi update-policy handling and
+managed firewall proofs) merged as `a8dc8066`; PR #849 (legacy worker
+decoupling and source preparation) merged as `89c7f0f5`. Draft PR #827 carries
+this retirement runbook. A read-only refresh at **2026-12-28 21:46 AEDT**
+confirmed the accepted boot, backup, firewall, Molecule and application states
+below remain in place. The approved **Gate A** retirement then completed on
+**28 December 2026 at 22:28 AEDT**: the redundant NetBox, Infisical and Traefik
+custom firewall guards and their six legacy `60-skynet-*.conf` drop-ins were
+archived and retired in order, managed firewall protection and fail-closed
+startup ordering were preserved, no application or user manager restarted, and
+the PostgreSQL guard artifacts remain preserved and disabled/inactive. The
+remaining live mutations still require separate explicit approvals: Gate B
+(NetBox/OpenTofu reconciliation), Gate C (DNS/VRRP), Gate D (legacy
+Swarm/service withdrawal), Gate E (final inventory cleanup), Gate F (final
+VM104 shutdown), and any post-Gate-A reboot validation.
 
 ## Application moves
 
@@ -107,9 +114,33 @@ Preserve the legacy fallback configuration for rollback.
   hooks (`-150`) run before the custom filter hooks (`-22/-21/-23`), so the
   managed rules already enforce these paths. NetBox, Infisical and Traefik custom
   units remain enabled/active with their tables loaded; the PostgreSQL custom
-  unit remains disabled/inactive. No guard was removed. Exact procedure and
-  preflight detail are in
+  unit remains disabled/inactive. No guard was removed in that preflight. Exact
+  procedure and preflight detail are in
   [Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
+- **Gate A custom-guard retirement (28 December 2026, 22:18–22:28 AEDT).** The
+  first NetBox attempt at 22:00 AEDT stopped the guard and, through six legacy
+  `60-skynet-{netbox,infisical,traefik}.conf` drop-ins absent from the original
+  procedure, stopped the NetBox rootless managers and containers. The stage
+  health check failed; rollback restored and validated guard protection before
+  user managers were restarted, and baseline health/policy/probes were
+  restored. After recording the incident and corrected procedure in PR #827,
+  the operator-approved amended retry confirmed the repository-managed
+  `45-skynet-mgt-firewall.conf` `Requires=`/`After=` dependency on
+  `skynet-mgt-firewall.service` for all six managers, archived/removed the
+  legacy drop-ins, and retired NetBox, Infisical and Traefik in order. Final
+  verification found all three custom units/policies/tables and all six legacy
+  drop-ins absent; managed policy/helper hashes and all managed drop-ins
+  unchanged; `policy.py check` compliant with `pending: []` and apply
+  `changed: false`; all applications, listeners, user-manager PIDs/invocation
+  IDs and container IDs unchanged from baseline with zero restarts; local
+  probes 72/72 and external probes 38/38 with managed counters passing; no
+  failed systemd units; system state `running`. PostgreSQL/Patroni was not
+  restarted and the PostgreSQL guard unit/policy remain unchanged and
+  disabled/inactive with `/etc/skynet-rocky-postgres/` preserved. Persistent
+  boot ordering is accepted statically: all six managers require/order after
+  `skynet-mgt-firewall.service`, the managed unit orders before all six, and
+  no custom guard references remain. Actual boot-time acceptance still
+  requires a separately approved Rocky reboot; no reboot was performed.
 - **Molecule and CI.** The Molecule controller SSH host key was verified
   independently against the pve1 provisioning snippet and live keyscan
   (`SHA256:FNHljJCCXumdcH0mtUrLIwU6tmd8TRbF9yfJctdpFWQ`); strict pinned SSH
@@ -159,6 +190,14 @@ Preserve the legacy fallback configuration for rollback.
   are not active production dependencies, but remove them only through the
   approved cleanup gates below after confirming zero clients and preserving
   recovery copies.
+- **Post-Gate-A reboot validation:** persistent systemd dependency and ordering
+  checks now show all six `user@1021..1026` managers retain only the
+  repository-managed `Requires=`/`After=` relationship to
+  `skynet-mgt-firewall.service`, the managed unit retains `Before=` for all six,
+  and no custom guard unit, legacy drop-in or table remains. Actual boot-time
+  convergence must be confirmed in a separately approved Rocky reboot following
+  [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md); do not reboot as
+  part of Gate A or without separate approval.
 
 ## Provider and inventory reconciliation plan (no live mutation)
 
@@ -269,21 +308,23 @@ permission to remove live NetBox identities early.
   inactive and not an active dependency. After managed cleanup is complete,
   remove legacy NetBox roles/tags only under the provider approval gate.
 
-## Redundant custom firewall guard retirement — operator approval request
+## Redundant custom firewall guard retirement — Gate A complete (28 December 2026)
 
 The managed-policy equivalence preflight for the three redundant custom guards
-is complete. On 28 December 2026 at 22:00 AEDT the first NetBox retirement
-attempt stopped `skynet-rocky-netbox-firewall.service`, which also stopped the
-rootless user managers `user@1021..1023` and NetBox containers through six
-legacy `60-skynet-{netbox,infisical,traefik}.conf` drop-ins that were missing
-from the original procedure. The stage health check failed and rollback
-restored the NetBox guard immediately; the user managers were then restarted
-and full post-rollback health, policy, hash and probe checks passed. No guard
-was removed. The operator approved an amended Gate A retry after confirming
-that all six affected user managers retain the repository-managed
+is complete, and the approved amended Gate A retirement completed on
+28 December 2026 at 22:28 AEDT. On the first attempt at 22:00 AEDT stopping
+`skynet-rocky-netbox-firewall.service` also stopped the rootless user managers
+`user@1021..1023` and NetBox containers through six legacy
+`60-skynet-{netbox,infisical,traefik}.conf` drop-ins that were missing from the
+original procedure. The stage health check failed and rollback restored the
+NetBox guard immediately; the user managers were then restarted and full
+post-rollback health, policy, hash and probe checks passed. No guard was
+removed on that attempt. The operator approved an amended Gate A retry after
+confirming that all six affected user managers retain the repository-managed
 `45-skynet-mgt-firewall.conf` `Requires=`/`After=` dependency on
 `skynet-mgt-firewall.service` and that the managed unit retains `Before=`
-ordering for them. The incident and corrected step order are recorded in
+ordering for them. The incident, intermediate ordering-only rollback and
+corrected step order are recorded in
 [Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
 
 Approval scope: in the order NetBox, Infisical, Traefik, archive and remove
@@ -305,7 +346,7 @@ restarting any affected manager.
 | 2 Infisical | `skynet-rocky-infisical-firewall.service` | `inet` / `skynet_rocky_infisical` | `/etc/skynet-rocky-infisical/policy.nft` |
 | 3 Traefik | `skynet-rocky-traefik-private.service` | `inet` / `skynet_rocky_traefik_private` | `/etc/skynet-rocky-traefik/policy.nft` |
 
-Preflight results presented for approval:
+Preflight results captured before retirement:
 
 - `policy.py check` returned `compliant: true`, families `[4, 6]`,
   `pending: []`, `rules_compliant: true`; two consecutive applies returned
@@ -327,6 +368,30 @@ Preflight results presented for approval:
   Use the exact commands and guard identities in
   [Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
 
+Gate A completion results (NetBox, Infisical, Traefik, in that order):
+
+- Custom guard units, `/etc/skynet-rocky-{netbox,infisical,traefik}/` policy
+  directories and their `inet` tables are absent; all six legacy
+  `60-skynet-*.conf` drop-ins are absent.
+- Managed policy/helper hashes, all six `45-skynet-mgt-firewall.conf` drop-ins
+  and the PostgreSQL guard artifacts match baseline. Managed policy remains
+  compliant for families `[4, 6]` with `pending: []` and `rules_compliant: true`;
+  managed apply returned `changed: false`.
+- All six applications and all six user managers stayed active with baseline
+  invocation IDs, PIDs and container IDs (zero restarts); all seven listeners
+  remained bound on `192.168.80.46`.
+- Local/loopback probes passed 72/72 (30 NetBox, 21 Infisical, 21 Traefik) in
+  both address families with managed allow/deny counters; external LAN and
+  Tailscale checks passed 38/38 with HTTPS Forgejo HTTP 200.
+- PostgreSQL/Patroni was not restarted; the PostgreSQL custom unit remains
+  disabled/inactive and `/etc/skynet-rocky-postgres/` artifacts are preserved.
+- Persistent boot ordering is accepted via effective systemd dependencies:
+  all six managers require/order after `skynet-mgt-firewall.service`, the
+  managed unit orders before all six, and no custom guard references remain.
+  `systemctl --failed` is empty and system state is `running`. A separately
+  approved reboot is still required for live boot-time acceptance; no reboot
+  was performed.
+
 ## Ordered live operations, rollback and approval gates
 
 Execute only in this order after the named explicit approval; stop and roll
@@ -339,21 +404,19 @@ controller/writer.
    #849 (`89c7f0f5`) are merged into `main`; PR #827 carries this closeout
    runbook. Confirm the merged catalogue and repository checks; keep VM100,
    VM104 and all source/recovery material untouched.
-2. **Approval Gate A — redundant custom firewall guard retirement.** Obtain
-   explicit operator approval for the exact scope in the section above. Capture
-   managed policy/helper, custom units/policies, legacy `60-skynet-*.conf`
-   drop-ins, both-family rules and user-manager/container identities privately;
-   confirm every affected manager retains the repository-managed
-   `45-skynet-mgt-firewall.conf` dependency on `skynet-mgt-firewall.service`
-   before removing any drop-in. Run the scoped sequence in the documented
-   order, verifying no user manager or container restarts, managed compliance,
-   both-family allow/deny probes and changed-free convergence after each guard.
-   Roll back only the affected guard from its private capture on failure,
-   validating guard protection before restoring dependent startup configuration
-   or restarting any manager. Keep PostgreSQL custom artifacts untouched and
-   keep the managed policy active. Record persistent boot-ordering acceptance
-   and defer an actual reboot check to separate approval.
-3. **Approval Gate B — NetBox and OpenTofu reconciliation.** Capture provider
+2. **Approval Gate A — redundant custom firewall guard retirement (complete,
+   28 December 2026 22:18–22:28 AEDT).** The operator-approved amended scope
+   archived/removed the legacy drop-ins after confirming every affected manager
+   retains the repository-managed `45-skynet-mgt-firewall.conf` dependency on
+   `skynet-mgt-firewall.service`; retired NetBox, Infisical and Traefik in
+   order with no manager/container restarts, managed compliance, both-family
+   probes and changed-free convergence verified after each guard. Guard
+   rollback restored protection before dependent startup configuration, and
+   PostgreSQL artifacts remain untouched with the managed policy active.
+   Persistent boot-ordering acceptance is recorded above; actual reboot
+   validation remains deferred to separate approval.
+3. **Approval Gate B — NetBox and OpenTofu reconciliation (not started; requires
+   separate explicit approval).** Capture provider
    state/private inputs/generated inventory; review plans for NetBox tags/roots,
    VM state/PCI/scratch-disk drift, dns03 and stale DNS records. Apply only
    reviewed non-destructive changes; preserve Rocky-used UnRaid mappings and

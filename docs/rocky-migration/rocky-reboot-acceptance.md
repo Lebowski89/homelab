@@ -14,6 +14,17 @@ while VM100 and VM104 configuration and power state remained unchanged. Do not
 rerun the accepted reboot or change `onboot`, protection, PCI mappings or the
 scratch disk without new evidence and explicit approval.
 
+On 28 December 2026 the approved Gate A retirement removed the NetBox,
+Infisical and Traefik custom firewall units, policies, tables and legacy
+`60-skynet-*.conf` drop-ins, while preserving the repository-managed
+`Requires=`/`After=` dependency on `skynet-mgt-firewall.service` for all six
+affected rootless user managers (`user@1021..1026`) and the managed firewall's
+`Before=` ordering for all six. No reboot followed that change. A future
+separately approved reboot should additionally confirm those six user managers
+start only after `skynet-mgt-firewall.service`, no retired custom guard unit or
+drop-in reappears, and all accepted services return active. Do not reboot Rocky
+without explicit approval.
+
 ## Prerequisites
 
 Complete [Rocky Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md)

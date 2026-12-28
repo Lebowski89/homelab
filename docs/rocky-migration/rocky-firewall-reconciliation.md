@@ -2,9 +2,14 @@
 
 This runbook reconciles Rocky VM9100's transitional custom nftables guards into
 the supported `service_firewall` mgt/local-identity architecture. The managed
-policy equivalence and idempotency preflight is complete, and the live custom
-units remain active until the operator separately approves the scoped retirement
-below. No custom guard has been removed.
+policy equivalence and idempotency preflight is complete, and on 28 December
+2026 the operator-approved Gate A retirement completed for the NetBox,
+Infisical and Traefik custom guards in that order. Their units, legacy
+`60-skynet-*.conf` drop-ins, policy files and tables are archived outside Git
+and absent from `/etc` and nftables; the managed policy remains active. The
+PostgreSQL custom unit remains disabled/inactive with its captured artifacts
+preserved, and no application or rootless container restarted during Gate A.
+A post-Gate-A reboot validation remains deferred to separate approval.
 
 ## Observed transitional guards
 
@@ -20,9 +25,10 @@ transitional custom guards:
 | `/etc/skynet-rocky-netbox/policy.nft` | NetBox 18000, 15432 and 16380 protection | `service_firewall` bootstrap-derived endpoints already in the managed policy |
 
 The Infisical and NetBox custom guards duplicate endpoints and caller sets that
-the managed policy already contains. They remain as defence in depth until the
-managed policy audit, both-family probes and an idempotent second reconciliation
-pass.
+the managed policy already contains. They were retained as defence in depth
+until the managed policy audit, both-family probes and an idempotent second
+reconciliation pass; Gate A retired them on 28 December 2026 after those checks
+passed.
 
 ## Declarative coverage
 
@@ -180,20 +186,44 @@ Live equivalence probes captured on 28 December:
   custom-guard drop counters did not change during the probes.
 - `iptables-nft` mangle hooks use priority `mangle` (`-150`), before the custom
   filter hooks (`-22`, `-21`, `-23`). The managed allow/deny path therefore
-  already handles these flows; the custom units remain enabled/active as
-  defence in depth only. No custom guard, managed endpoint or service was
-  removed or restarted for these proofs.
+  already handles these flows; at preflight the custom units remained
+  enabled/active as defence in depth only. No custom guard, managed endpoint or
+  service was removed or restarted for these proofs.
 
-The custom guard units are still enabled/active for NetBox, Infisical and
-Traefik (`skynet-rocky-netbox-firewall.service`,
-`skynet-rocky-infisical-firewall.service`,
-`skynet-rocky-traefik-private.service`). The PostgreSQL custom unit remains
+At the 21:46 AEDT preflight the custom guard units were still enabled/active for
+NetBox, Infisical and Traefik, the PostgreSQL custom unit remained
 disabled/inactive with its captured policy artifacts under
-`/etc/skynet-rocky-postgres/` and its accepted deferred marker retained. A
-read-only refresh on 2026-12-28 at 21:46 AEDT confirmed `policy.py check` still
-reports compliant for both families with `pending: []`, the three custom tables
-are still loaded, and no guard removal was performed. These guards must not be
-removed without the separate operator approval below.
+`/etc/skynet-rocky-postgres/`, and `policy.py check` reported compliant for both
+families with `pending: []`. The operator then approved Gate A, including the
+corrected legacy drop-in procedure below.
+
+The three remaining custom guards were retired on 28 December 2026 between
+22:18 and 22:28 AEDT in NetBox, Infisical, Traefik order. Final read-only
+verification confirmed:
+
+- NetBox, Infisical and Traefik custom units, policy directories and nftables
+  tables are absent; all six legacy `60-skynet-*.conf` drop-ins are absent.
+- Managed policy/helper hashes and all six
+  `45-skynet-mgt-firewall.conf` drop-ins match baseline. `policy.py check`
+  returned `compliant: true`, families `[4, 6]`, `pending: []`,
+  `rules_compliant: true`; `policy.py apply --allow-pending` returned
+  `changed: false`.
+- All six applications and all six `user@1021..1026` managers remained active
+  with identical baseline invocation IDs, PIDs and container IDs; no service,
+  manager or container restarted.
+- All seven listeners remained on `192.168.80.46`; all 72 local/loopback probes
+  (30 NetBox, 21 Infisical, 21 Traefik), including both address families and
+  managed allow/deny counters, and all 38 external LAN/Tailscale checks,
+  including HTTPS Forgejo HTTP 200, passed.
+- The PostgreSQL guard unit/policy remain unchanged and disabled/inactive with
+  `/etc/skynet-rocky-postgres/` artifacts preserved. PostgreSQL/Patroni was not
+  restarted.
+- Persistent boot-ordering acceptance: all six managers retain effective
+  `Requires=` and `After=` for `skynet-mgt-firewall.service`;
+  `skynet-mgt-firewall.service` retains `Before=` for all six; no custom guard
+  reference remains in any user-manager dependency graph; systemd reports no
+  failed units and system state `running`. Actual boot-time convergence still
+  requires a separately approved Rocky reboot; no reboot was performed.
 
 ## 28 December 2026 legacy drop-in incident and corrected procedure
 
@@ -237,7 +267,20 @@ ordering: the six user managers can no longer start before
 `skynet-mgt-firewall.service`, while the retired custom guards are removed from
 their effective dependency graph.
 
-## Exact scoped guard-retirement procedure for operator approval
+During the first amended retry verification, after the legacy drop-ins were
+removed, effective `Requires=` no longer referenced the custom guard, but
+`After=` still showed an ordering-only relation induced by the still-loaded
+custom unit's own `Before=user@...`. The stage rolled back immediately in the
+required order: guard unit/policy/table protection was restored and validated
+before legacy drop-ins were restored; no manager or container had stopped. This
+temporary ordering-only `After=` is distinct from the removed hard `Requires=`
+stop dependency: it is accepted only while the custom unit is still loaded,
+must match that unit's `Before=` property, disappears after stop/disable, and
+must be absent from final verification after unit-file removal. The subsequent
+retry completed all three guards with the final dependency graph showing only
+the managed firewall relationships.
+
+## Exact scoped guard-retirement procedure (approved and executed 28 December 2026)
 
 Approval scope: disable, stop, remove the live nft table and archive only the
 named custom unit/policy files plus the corresponding legacy
@@ -297,12 +340,15 @@ Guard identities (use these exact values in the steps below):
 2. Archive, then remove from `/etc/systemd/system`, only that guard's legacy
    `60-skynet-*.conf` drop-ins (for NetBox: `user@1021..1023`; Infisical:
    `user@1024..1025`; Traefik: `user@1026`) and run
-   `sudo systemctl daemon-reload`. Verify the old custom-guard dependency is
-   absent from each affected manager's effective `Requires=`/`After=`, the
-   managed `Requires=skynet-mgt-firewall.service` and
+   `sudo systemctl daemon-reload`. Verify the hard custom-guard `Requires=`
+   dependency is absent from each affected manager, the managed
+   `Requires=skynet-mgt-firewall.service` and
    `After=skynet-mgt-firewall.service` remain intact, the guard unit is still
    enabled/active with its table loaded, and no user manager or application
-   container restarted (same invocation IDs/PIDs/active timestamps).
+   container restarted (same invocation IDs/PIDs/active timestamps). A
+   temporary ordering-only `After=` entry induced by the still-loaded custom
+   unit's own `Before=` is expected until the unit is stopped and removed; it
+   must disappear by final verification.
 3. Disable and stop only that unit (the unit is oneshot and has no `ExecStop`,
    so its table remains loaded after `stop`):
    `sudo systemctl disable --now "$UNIT"`. Re-check that the affected user
