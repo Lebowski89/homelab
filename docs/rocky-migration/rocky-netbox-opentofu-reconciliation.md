@@ -1,12 +1,15 @@
 # Rocky NetBox and OpenTofu reconciliation plan
 
-This is a read-only comparison and planning record. Gate A custom firewall
+This is a comparison, planning and completion record. Gate A custom firewall
 retirement completed on 28 December 2026. Gate B preparation capture and
 read-only plans completed on 28 December 2026 without changing NetBox, OpenTofu
 state, Proxmox VM configuration, VM100/VM104, cloud-init media, snapshots or
-DNS records. Apply any provider-side change only after separate explicit
-authorization and a reviewed dry run (`tofu plan`) with preserved rollback
-material.
+DNS records. The separately approved Gate B provider output-only update and
+workstation/Adminer operations completed on 29 December 2026; see the live
+completion record below and [Rocky source infrastructure retirement](rocky-source-retirement.md).
+Gates C through F remain unapproved. Apply any provider-side change only after
+separate explicit authorization and a reviewed dry run (`tofu plan`) with
+preserved rollback material.
 
 ## Observed drift
 
@@ -28,7 +31,7 @@ Proxmox, NetBox or provider APIs.
 | Controller/Swarm tag ownership | Rocky has `service_controller`; the controller tag is removed from mgt. Legacy source tags remain pending cleanup | 28 December inventory has `tags_service_controller` only on Rocky; `tags_swarm` on mgt and Unraid, manager on mgt and worker on Unraid; legacy haproxy/dns/keepalived tags remain on source/peer hosts | Preserve legacy identities until their managed cleanup is complete; review Swarm worker/manager and other legacy tag removal only in the later approved cleanup. |
 | Legacy Technitium primary | The `technitium:technitium_primary` Podman target is disabled. Native DNS and the containerised secondary retain their existing placement. | Rocky provides native DNS; Fedora Plex runs the active containerised secondary. The legacy primary declaration/source state are retained for rollback. | Follow the explicit rollback configuration below; selecting or limiting a source host alone does not change placement or runtime configuration. |
 | Fedora platform | NetBox declares `fedora-server-45` and assigns it to `plex`; the existing platform was adopted into state | Fedora Plex is active with the accepted read-only Rocky NFS mount and DNS/VRRP/monitoring/backup functions | Preserve the Fedora platform and Plex assignment; do not apply a plan that would create or replace it. |
-| DNS records | `terraform/technitium/internal-dns` defaults target Rocky (`technitium_server_host = "rocky"`, `traefik_host = "rocky"`) | Rocky holds native DNS/listeners and accepted VIPs; 28 December sampled application A records resolve to `.46`; local Technitium state still contains stale `.48` records | Reconcile stale `.48` records to Rocky only through a reviewed provider workflow after fresh DNS backup/restore proof and explicit approval. |
+| DNS records | `terraform/technitium/internal-dns` defaults target Rocky (`technitium_server_host = "rocky"`, `traefik_host = "rocky"`) | Rocky holds native DNS/listeners and accepted VIPs; 29 December verified all 45 managed application A records resolve to `.46` through both VIPs and the primary; local Technitium state still contains stale `.48` records and lacks matching live record IDs | Do not apply the current provider plan (45 creates); reconcile state/provider representation through a separately approved private workflow after fresh DNS backup/restore proof. No live DNS record change is currently required for those 45 answers. |
 | NetBox remote state | `enable_netbox_remote_state = false` in the recorded private Proxmox context | No live provider contact during reconciliation | Re-enable only for an authorised read-only plan with an approved snapshot path and no state writes. |
 
 ### Legacy DNS rollback configuration
@@ -138,7 +141,7 @@ VM9101 exists.
 | `terraform/proxmox/settings/pve1` | Two in-place updates, no replacement: node DNS currently uses Tailscale DNS/search (`100.100.100.100`, `fd7a:115c:a1e0::53`, `magpie-hexatonic.ts.net cluster.skynet`) rather than internal-zone VIP DNS (`.53`/`.54`, `int.nosugarmaxtaste.com`), and `/etc/hosts` uses `pve1.cluster.skynet` rather than `pve1.int.nosugarmaxtaste.com`. | Cosmetic/stale node settings drift, not required to remove mgt management dependency; do not apply in Gate B. Any later in-place update needs separate approval and captured `/nodes/pve1/dns` and `/nodes/pve1/hosts` rollback copies. |
 | `terraform/proxmox/vms/fedora` | State contains zero resources; ignored placeholder tfvars points at VMID 9101/template 9005; plan proposes creating a snippet and a new VM. No VM9101 exists on pve1. | Do not apply. Preserve the existing Fedora Server 45 Plex platform assignment and active Plex/DNS/VRRP/monitoring/backup services; treat this root as an unapplied placeholder needing a separate design decision. |
 | `terraform/proxmox/vms/unraid` | No local state exists; live VM100 is stopped with protection and accepted boot/USB/PCI layout. Repository tfvars differs from the live source VM. | No plan/apply/import/state write. Preserve VM100, source disks, snapshots and recovery material. |
-| `terraform/technitium/internal-dns` | State still contains 45 A records at `192.168.80.48` and outputs `technitium_server`/`traefik_ipv4` at `.48`; repository targets Rocky `.46`. Live provider refresh from the workstation failed because Technitium HTTP API port 5380 is not reachable over LAN (`no route to host`; loopback/firewall boundary requires an approved tunnel/on-host operation). | Stale `.48` DNS drift remains for Gate C; no DNS change was made. Future reconciliation requires fresh DNS backup/restore proof, reviewed provider plan and explicit approval. |
+| `terraform/technitium/internal-dns` | State still contains 45 A records at `192.168.80.48` and outputs `technitium_server`/`traefik_ipv4` at `.48`; repository targets Rocky `.46`. On 29 December direct LAN port 5380 remained refused; an authenticated read-only plan through a temporary loopback SSH tunnel succeeded, kept state unchanged, and showed zone no-op plus 45 record **creates** (not in-place updates), while live DNS serves all 45 records at `.46`. | No DNS change was applied. Do not apply the create-only plan; Gate C requires private state/provider reconciliation, fresh backup/restore proof and explicit approval. |
 
 ### Repository preparation completed
 
@@ -195,54 +198,92 @@ VM9101 exists.
   `vms/rocky`, `mappings/resources` and `settings/pve1` succeeded without
   disabling TLS verification. `containers/dns03` retains its tracked
   temporary `pm_tls_insecure = true` setting.
-- The private static NetBox bootstrap inventory still has host `mgt`, user
+- The previous private static NetBox bootstrap inventory had host `mgt`, user
   `mgt`, Tailscale SSH address `100.70.162.91`, LAN `192.168.80.48`; it was
-  captured and a controller-targeted replacement (`rocky`, Rocky's numeric
-  addresses, accepted roots/IDs) prepared privately. Do not install it until
-  the operator approves replacing the local private file.
+  captured before replacement. On 29 December 2026 the operator-approved
+  controller-targeted replacement (`rocky`, Rocky's numeric addresses,
+  accepted roots/IDs) was installed privately after backing up the old file;
+  its parsed inventory was verified. The old file remains available for
+  rollback until source-retirement gates complete.
 - `mgt` remains in the retained NetBox inventory, `host_vars/mgt.yml`, SSH
   rollback access and historical records while VM104/source retention
   continues; removing those entries remains Gate E/F work, not a Gate B
   prerequisite.
 
-### Gate B proposed provider changes and approval boundary
+### Gate B approved changes and live completion (29 December 2026)
 
-1. **NetBox output-only update (approval requested):** after merging the
-   repository controller-output change, run the reviewed `terraform/netbox`
-   plan and apply only the output update to the local state; expected result is
-   zero resource changes and only `dns_ips.dns01` changing from legacy `mgt`
-   to the current `service_controller` host. No provider resource is added,
-   changed, replaced or destroyed. Rollback: preserve the captured pre-change
-   state, stop on any non-output plan, and restore the captured state / revert
-   the expression if required.
-2. **No dns03 provider change:** the repository tfvars correction makes the
-   dns03 plan a no-op; never apply the earlier replacement plan.
-3. **No Rocky, mappings or Fedora provider changes:** preserve VM9100,
-   mappings, PCI assignments, disks and boot settings; do not apply the
-   placeholder Fedora creation plan.
-4. **pve1 DNS/hosts updates are cosmetic and not approved:** leave live values
-   unchanged; if separately approved later, they are in-place updates with
-   captured DNS/hosts rollback and no VM replacement.
-5. **No Technitium/DNS change:** stale `.48` records remain for Gate C after
-   fresh backup/restore proof and approved provider access; no DNS withdrawal.
+The operator approved only the NetBox output-only update and the documented
+workstation/Adminer provider steps after the 28 December preparation review.
+
+1. **NetBox output-only update completed:** the fresh plan from the
+   authoritative local state showed 114 `no-op` resource changes and only the
+   `dns_ips.dns01` output `192.168.80.48 -> 192.168.80.46`. The saved plan
+   applied with `0 added, 0 changed, 0 destroyed`; the post-apply plan reports
+   no changes. Pre-change state/backups and hashes remain preserved privately.
+   Rollback is the captured pre-change state and a reviewed output-expression
+   revert; no NetBox resource was added, changed, replaced or destroyed.
+2. **Private workstation updates completed:** the previous private
+   `ansible/inventory/netbox-bootstrap.yml` was backed up and the Rocky-targeted
+   inventory was installed and parsed. The installed Skynet wrapper was
+   refreshed through the supported workstation role after backing up the prior
+   wrapper. Both changes retain private rollback copies.
+3. **Rocky delegated Proxmox tooling verified and repaired:** the pve-user run
+   delegated from `pve1` to Rocky (`100.84.69.28`) and created the root-owned
+   `/usr/local/libexec/skynet-proxmox-venv` (`proxmoxer 2.3.0`,
+   `requests 2.34.2`). The run unexpectedly rotated the
+   `terraform@pve!terraform-token` secret while stdin was non-interactive; the
+   newly created token was captured directly without logging, replaced in all
+   twelve private Proxmox `secrets.auto.tfvars` copies, and verified by read-only
+   PVE API authentication HTTP 200. The prior private files are retained as
+   private audit backups; the old token is invalid and not a usable rollback.
+   No Proxmox VM, storage, PCI or mapping state was changed by this step.
+4. **Adminer scoped provider access completed:** `skynet deploy adminer`
+   contributed only the exact `podman-adminer` rootless identity to
+   `haproxy/postgres` callers; all 53 endpoints and all existing callers and
+   contracts are unchanged. The qualified handshake to protected
+   `192.168.80.46:5432` passed with an owned allow-counter increase, and a
+   repeat run kept the normalized policy unchanged apart from its fresh
+   per-operation token UUID. No database credentials, authentication, HBA or
+   privileges changed. Rollback is the reviewed declaration revert plus
+   supported redeploy/access withdrawal, not a whole-policy snapshot restore.
+5. **Gate B acceptance evidence:** managed firewall policy audit passed
+   (`compliant: true`, families `[4, 6]`, `pending: []`,
+   `rules_compliant: true`), Rocky had no failed system units, the ZFS pools and
+   required services were active, sampled application routes returned HTTP 200,
+   both DNS VIPs served matching answers, monitoring had only the expected
+   sleeping-workstation target down, NFS was read-only/healthy, PostgreSQL was
+   leader/streaming with zero lag, backup timers/results were healthy and a
+   fresh protected-repository restore validation passed, and the Forgejo
+   runner was active with HTTP 200 connectivity. No Gate C DNS/VRRP change,
+   provider resource change or source shutdown was performed.
+
+### Remaining Gate C preparation findings
+
+- Protected Technitium API connectivity was verified through a temporary
+  loopback-only SSH tunnel (no firewall exposure). The authenticated read-only
+  OpenTofu plan kept state unchanged and showed the zone no-op plus 45 record
+  **creates**, not in-place updates; live DNS already serves all 45 records at
+  `.46`. Do not apply that plan; Gate C requires an approved private state/
+  provider reconciliation first, plus fresh backup/restore evidence and the
+  exact peer/firewall withdrawal plan in
+  [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
 
 ### Remaining acceptance requirements
 
-- **Adminer PostgreSQL access:** still open. Adminer (`podman-adminer`, UID
-  24137) must be validated with operator-supplied credentials for authenticated
-  read-only access to the intended databases through the protected Rocky
-  HAProxy PostgreSQL listener `192.168.80.46:5432`. It is not a declared
-  `postgres_clients` caller; do not grant unrestricted database access or
-  broaden existing firewall rules. Any scoped caller/credential change
-  requires a separate reviewed proposal.
-- **Operator/private follow-up:** approve and install the prepared static
-  NetBox recovery inventory on the workstation, refresh the installed Skynet
-  wrapper from the approved workstation role, and keep legacy mgt recovery
-  access until source-retirement gates complete.
+- **Adminer authenticated database acceptance:** the scoped firewall/rootless
+  caller path and qualified TCP handshake are now applied and verified. An
+  authenticated read-only query using operator-supplied database credentials
+  remains a separate operator acceptance check; no database credentials or
+  privileges were changed. Do not broaden firewall/database access.
+- **Gate C DNS/VRRP withdrawal:** backup/restore evidence and the exact
+  withdrawal/rollback plan are prepared, but no DNS, Keepalived, firewalld or
+  NetBox `keepalived` tag change has been executed. See
+  [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
 - **Other accepted gates:** post-Gate-A reboot validation, authenticated IRC
-  sessions, UniFi update-policy management, Gate C DNS/VRRP peer withdrawal,
-  Gate D dormant Swarm/service withdrawal, Gate E legacy inventory cleanup and
-  Gate F VM104 shutdown remain pending separate approvals.
+  sessions, UniFi update-policy management, Gate D dormant Swarm/service
+  withdrawal, Gate E legacy inventory cleanup and Gate F VM104 shutdown remain
+  pending separate approvals. Keep legacy mgt recovery access/records until
+  those gates complete.
 
 ## Rollback and safety boundary
 

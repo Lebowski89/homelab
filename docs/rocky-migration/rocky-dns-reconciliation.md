@@ -1,14 +1,16 @@
 # Rocky DNS, Keepalived and Technitium reconciliation
 
-This runbook records the accepted native DNS state and the repository-only
-reconciliation boundaries for Rocky VM9100. It does not change live DNS
-synchronization, zones, certificates, VIP ownership, NetBox/OpenTofu state or
-firewall rules. The source DNS hosts and fallback peers remain intact until a
-separate retirement decision.
+This runbook records the accepted native DNS state, the 29 December 2026
+Gate C preparation evidence and the exact proposed Gate C withdrawal/rollback
+plan for Rocky VM9100. It does not change live DNS synchronization, zones,
+certificates, VIP ownership, NetBox/OpenTofu state or firewall rules. No Gate C
+mutation has been executed; the source DNS hosts and fallback artifacts remain
+intact until separate approval.
 
 ## Observed live state
 
-Read-only checks on Rocky on 2026-12-24, refreshed on 2026-12-28, found:
+Read-only checks on Rocky on 2026-12-24, refreshed on 2026-12-28, and extended
+across all three DNS peers for Gate C preparation on 2026-12-29, found:
 
 - `dns.service` runs the native Technitium RPM portable application from
   `/opt/technitium/dns/DnsServerApp.dll /etc/dns` as `dns-server`, with the
@@ -16,26 +18,47 @@ Read-only checks on Rocky on 2026-12-24, refreshed on 2026-12-28, found:
 - Technitium listens on UDP/TCP 53 (`0.0.0.0`, `[::]`, `192.168.80.46` and local
   addresses), HTTP 5380 on all interfaces and cluster HTTPS 53443 on all
   interfaces. The native owner record is `/var/lib/native_services/technitium.json`;
-  `/etc/dns/logs` is owned by `dns-server` mode 0700.
-- `keepalived.service` is active/enabled and renders
+  `/etc/dns/logs` is owned by `dns-server` mode 0700. Direct LAN access to
+  HTTP 5380 is refused/blocked from the workstation; authenticated provider
+  access works through a loopback-only SSH tunnel.
+- `keepalived.service` is active/enabled on Rocky, dns03 and Plex. Rocky renders
   `/etc/keepalived/keepalived.conf` with router ID `ROCKY`, interface `eth0`,
   priorities `keepalived_priority_dns_vip_a=150` and
   `keepalived_priority_dns_vip_b=110`, VRRP IDs 53/54, VIPs `.53/.54`, unicast
-  peers dns03 (`.81`), mgt (`.48`) and Plex (`.59`). The peer addresses remain
-  retained until source retirement is approved; blacktop is not a VRRP peer.
-- `192.168.80.53` is owned on Rocky; `192.168.80.54` remains reachable with
-  matching DNS answers; and sampled application A records resolve to Rocky
-  `192.168.80.46`. Fedora Plex remains active with its Keepalived, DNS,
-  monitoring and backup functions.
-- The live firewalld rich rules include the explicit operator-managed Technitium
-  access below. They are not owned by a native role or `service_firewall`:
-  - TCP/UDP 53 from the inventory `services_lan_cidr` (private LAN CIDR);
-  - TCP 53443 from dns03 `.81/32`, Plex `.59/32`, mgt `.48/32` and blacktop
-    `.23/32`;
-  - VRRP (IP protocol 112) from dns03 `.81/32`, mgt `.48/32` and Plex `.59/32`.
-- `/var/lib/native_services/keepalived.json` records the six permanent/runtime
-  VRRP peer rules as role-owned. The Technitium ownership record has no firewall
-  rules entry.
+  peers dns03 (`.81`), mgt (`.48`) and Plex (`.59`). dns03 and Plex similarly
+  retain `.48` in both VRRP peer lists. `.53` is owned on Rocky and `.54` on
+  Plex; dns03 is an active standby with no VIP. On mgt, `keepalived.service` is
+  enabled but inactive, `dns.service`/`technitium.service` are absent and TCP/UDP
+  53 refuses connections; mgt's retained Keepalived file still contains VIPs and
+  peers `.81`/`.59`. There is therefore no active mgt DNS fallback service even
+  though the source VM/config retains fallback material.
+- All 45 managed internal-zone application A records resolve to
+  `192.168.80.46` through both VIPs (`.53` and `.54`), through Rocky directly,
+  and via the `dns01.skynet` health query. The three Technitium cluster configs
+  contain packed `.46/.59/.81` addresses and no `.48`. The binary zone files
+  contain packed `.48` byte patterns, and `/etc/dns/auth.config` contains one
+  packed `.48` pattern on each of the three peers; these are not served answers
+  and require Technitium API/admin verification rather than hand-editing.
+  Cluster TLS subjects/SPKI hashes are distinct per peer and were captured
+  privately as rollback verification baselines.
+- The live firewalld/policy state contains explicit `.48` entries:
+  - Rocky runtime and permanent rich rules allow source `192.168.80.48/32` to
+    TCP 53443 and VRRP protocol 112. The VRRP rules are recorded as owned in
+    `/var/lib/native_services/keepalived.json`; the 53443 rules are explicit
+    operator-managed Technitium rules.
+  - Plex runtime and permanent rich rules allow source `192.168.80.48/32` to
+    TCP 9100 and VRRP protocol 112. Plex's active host-listener policy
+    `skn-host-dc36070e` also describes and permits source `.48/32` on TCP 53443;
+    the repository Technitium secondary declaration already omits mgt, so a
+    supported service reconciliation should withdraw that policy entry.
+  - dns03 has no `firewall-cmd`; its `nft`/`ufw` rules contain no `.48`, leaving
+    only its Keepalived peer entries.
+- `/var/lib/native_services/keepalived.json` on Rocky and Plex records the
+  permanent/runtime VRRP peer rules (including `.48`) as role-owned. Plex's
+  Node Exporter metadata records no owned firewalld rule for the stale `.48`
+  port 9100 allowance. dns03 has no native Keepalived ownership record; its
+  Keepalived configuration must be preserved/updated through a scoped approved
+  procedure. The Technitium ownership record has no firewall rules entry.
 
 ## Repository reconciliation
 
@@ -53,14 +76,42 @@ Read-only checks on Rocky on 2026-12-24, refreshed on 2026-12-28, found:
   restart is part of this reconciliation.
 - The repository Technitium defaults already target Rocky
   (`technitium_server_host` and `traefik_host`). The local Technitium state still
-  contains stale `.48` records; do not update them until the approved provider
-  workflow, fresh DNS backup and rollback verification are complete. Gate B
-  read-only capture on 28 December confirmed the `terraform/technitium/internal-dns`
-  state still has 45 A records and `technitium_server`/`traefik_ipv4` outputs at
-  `192.168.80.48`, while repository configuration targets Rocky
-  `192.168.80.46`; live provider refresh from the workstation could not reach
-  HTTP API port 5380 (`no route to host`, loopback/firewall boundary) and made
-  no DNS change.
+  contains 45 stale `.48` A records plus `.48` outputs, but the 29 December
+  authenticated read-only plan through a temporary loopback-only SSH tunnel
+  (`127.0.0.1:15380 -> 127.0.0.1:5380`) showed the zone no-op and **45 record
+  creates**, not in-place updates, because the state lacks matching live record
+  identities. No DNS change was made and the state file hash was unchanged.
+  Do not apply that create-only plan; first reconcile provider/state
+  representation in an isolated approved workflow while preserving the live
+  `.46` answers and backups. The explicit tunnel URL also appeared in the
+  plan's derived output; future Gate C planning must avoid treating that
+  tunnel URL as a production output value.
+
+### Gate C preparation evidence (29 December 2026; no Gate C mutation)
+
+- **Backup and recovery proof refreshed:** the protected `rocky-apps` recovery
+  point (captured 2026-12-28 03:13 UTC) was sampled-restored successfully on
+  Plex at 2026-12-29 04:28 AEDT using the protected Restic repository. A direct
+  isolated restore of `exports/rocky-native-config.tar` from that recovery point
+  produced 1486 tar entries, 159 `etc/dns/*` entries, 2 `etc/keepalived/*`
+  entries, 152 DNS config files and 7 zone files; `dns.config`, `auth.config`,
+  `cluster.config`, `self-signed-cert.pfx` and `keepalived.conf` were present
+  and non-empty. The scratch directory was removed after verification; no live
+  path was overwritten. Private rollback captures of Rocky, dns03, Plex and mgt
+  DNS/Keepalived/firewalld configuration and runtime policy were also taken.
+- **Provider connectivity resolved without exposure:** port 5380 remains
+  unexposed over LAN. A temporary loopback-only SSH tunnel returned HTTP 200 and
+  allowed an authenticated read-only OpenTofu provider refresh/plan; the tunnel
+  was closed after the check.
+- **Remaining `.48` consumers/trust paths:** the sibling
+  [Rocky source retirement checklist](rocky-source-retirement.md) records the
+  complete inventory: the three active-peer Keepalived configs and inactive
+  mgt config; Rocky/Plex firewalld `.48` VRRP and TCP rules (Rocky 53443, Plex
+  9100/53443 policy); NetBox `mgt` device/inventory tags; Prometheus `mgt`
+  node-exporter/blackbox targets; Patroni `192.168.80.48/32` HBA entries;
+  legacy mgt rootless HAProxy listeners 5432/18405; dormant Swarm manager
+  configuration; and stale local Technitium state. Database HBA and legacy
+  Swarm/source cleanup remain outside Gate C.
 
 ## Explicit operator-managed DNS/cluster firewall policy
 
@@ -84,22 +135,128 @@ and blacktop operator/peer paths intact. Verify any future change with both
 runtime and permanent firewalld queries; do not use firewalld Direct rules or
 flowtables.
 
-## Ordered withdrawal after approval
+## Exact proposed Gate C withdrawal and rollback plan (not executed)
 
-1. Capture and test a restorable DNS zone/certificate/configuration backup,
-   including cluster identity, SPKI/TLSA material, Keepalived configuration and
-   both-family firewalld state. Keep private material out of Git.
-2. Reconcile stale `.48` provider/DNS state to Rocky through the approved
-   OpenTofu/Technitium workflow. Verify authoritative zone serials, expected A
-   records, certificate/SPKI/TLSA identity and both VIPs before continuing.
-3. Only after VM104 is no longer serving any DNS/VRRP fallback dependency, remove
-   mgt `.48` from the Technitium peer/cluster configuration, Keepalived unicast
-   peer list and the two explicit firewalld rules (53443/tcp and VRRP 112).
-   Retain dns03 `.81`, Plex `.59` and blacktop `.23` paths.
-4. Verify `dns.service` and `keepalived.service` active/enabled, single VIP
-   ownership, matching answers from independent clients, health-script success
-   and absence of stale peer warnings. If any check fails, restore only the
-   captured prior config/rule and stop before VM104 shutdown.
+No step below has been executed. Gate C requires separate explicit approval.
+Never transfer both VIPs together, restart PostgreSQL/Patroni, edit binary
+Technitium config files by hand, overwrite live zones, print private key
+material, shut down VM104/VM100, or remove source disks/snapshots/recovery
+points. Use the private pre-Gate-C captures (`rollback-captures`) and fresh
+backup/recovery evidence recorded above.
+
+### 1. Preflight and rollback baseline
+
+- Re-confirm the Gate B backups and fresh restore evidence are still valid;
+  capture a new private config tarball and runtime policy snapshot if any
+  preflight value changed. Record current VIP ownership, `dns.service` and
+  `keepalived.service` states, `keepalived.conf` on Rocky/dns03/Plex/mgt,
+  firewalld runtime/permanent rules and Plex policy `skn-host-dc36070e`,
+  Technitium cluster configs, and cluster TLS SPKI hashes. Verify dns03 has no
+  `.48` firewall rule.
+- Verify the current safe state: Rocky owns `.53`, Plex owns `.54`, dns03 has no
+  VIP, and mgt Keepalived is inactive with port 53 refused. Confirm both VIPs
+  resolve all 45 managed records to `.46`; confirm mgt has no active DNS/VRRP
+  listener. If any precondition differs, stop and review before continuing.
+- Keep `mgt` VM104, source disks/snapshots/recovery points, and legacy HAProxy
+  listeners untouched. Do not remove `mgt` from NetBox entirely, do not alter
+  Patroni HBA/PostgreSQL auth, and do not retire Swarm/source artifacts in
+  Gate C.
+
+### 2. Technitium DNS/state reconciliation
+
+- Resolve the OpenTofu state/provider mismatch in an isolated private copy
+  first. The current plan is create-only (45 records) because local state lacks
+  matching live record identities; do not apply it. Use a reviewed state/import
+  reconciliation against the existing live `.46` records and require either a
+  no-op or exact in-place change plan that creates no duplicates.
+- Do not change live A-record data unless the reviewed plan proves the exact
+  intended record operation; all 45 live records already answer `.46`. If a
+  provider record operation is later approved, keep the captured local state,
+  backups, and rollback copy, and stop on any create/replace/destroy of
+  unrelated records.
+- Through the authenticated Technitium admin/API (loopback-only tunnel if
+  needed), verify the cluster node list contains only dns01/`.46`,
+  dns02/`.59`, dns03/`.81`; if mgt/.48 appears as a peer or stale API/auth entry,
+  remove only that entry through the supported API/admin workflow. Inspect the
+  packed `.48` bytes in `/etc/dns/auth.config` via the API; never hand-edit
+  binary config. Preserve `/etc/dns` backups.
+- Reconcile the Plex Technitium secondary host-listener declaration using the
+  supported service path after reviewing `skynet check technitium`: the
+  declaration already omits mgt, and the approved deploy should remove the
+  stale `.48 -> 53443/tcp` rule from active policy `skn-host-dc36070e` without
+  removing `.53`/`.54` DNS or `.46` cluster access. Rollback restores the captured
+  policy/configuration and reloads firewalld if required.
+
+### 3. NetBox peer membership and Keepalived withdrawal
+
+- In a reviewed NetBox provider change, remove only the `keepalived` tag from
+  the retained `mgt` device (keep the device, VM104 fallback record, other
+  legacy tags and closed source history). Capture the pre-change device state.
+  Regenerate inventory and confirm `tags_keepalived` contains dns03, Plex and
+  Rocky only. Rollback re-adds the tag.
+- Update the three active peers one host at a time, verifying both VIPs and
+  authoritative answers after each: remove `192.168.80.48` from both
+  `DNS_VIP_A` and `DNS_VIP_B` `unicast_peer` blocks on Rocky, Plex and dns03.
+  Prefer supported native-role reconciliation for Rocky and Plex (which also
+  retires their owned `.48` VRRP firewalld rules); validate syntax with
+  `keepalived -t` before reload/restart. Since dns03 has no native state record,
+  use a captured, syntax-validated scoped Keepalived config change with the
+  same peer list minus `.48`.
+- On mgt, capture the Keepalived configuration and disable/stop the already
+  inactive `keepalived.service` so it cannot participate at boot; preserve its
+  configuration privately for rollback. Do not start mgt DNS or modify VM104
+  disks/snapshots. Verify mgt has no VIP and no port 53 listener afterward.
+
+### 4. Firewalld withdrawal
+
+- On Rocky, remove the two explicit operator-managed rules for source
+  `192.168.80.48/32`: TCP 53443 accept and VRRP protocol 112 accept, in both
+  runtime and permanent configurations (or via the supported Keepalived
+  ownership reconciliation for the VRRP rule plus scoped removal for 53443).
+  Retain dns03, Plex and blacktop Technitium rules.
+- On Plex, retire the owned `.48` VRRP rule through Keepalived reconciliation;
+  remove the unowned stale `.48 -> 9100/tcp` rule in both runtime and permanent
+  firewalld with a captured rollback copy. Reconcile the active
+  `skn-host-dc36070e` policy to remove `.48 -> 53443/tcp` as above. Retain the
+  `.46` Node Exporter and DNS/VIP policies.
+- On dns03, verify no `.48` nft/ufw rule exists (no firewall command change
+  expected). Preserve all runtime/permanent lists and policy XML privately.
+
+### 5. Gate C verification
+
+- Verify Rocky still owns `.53` and Plex `.54`, dns03 remains standby, no peer
+  config still contains `.48`, mgt has no VIP/port 53/Keepalived active state,
+  and `dns.service`/`keepalived.service` are active/enabled on all three
+  intended peers.
+- Query all 45 managed A records and `dns01.skynet` through both VIPs and
+  directly against each intended peer; require matching `.46` answers and
+  expected SOA serials. Recheck PTR/negative `.48` answer, cluster TLS
+  subject/SPKI/TLSA baselines, health scripts, 53/53443 listeners, and allowed
+  both-family peer reachability.
+- Verify `firewall-cmd --list-rich-rules` and `--permanent --list-rich-rules` on
+  Rocky/Plex contain no `.48` entries, Plex `--info-policy=skn-host-dc36070e`
+  contains no `.48` rule, and `policy.py check` on Rocky remains compliant.
+  Verify monitoring targets (except intentionally retained/expected targets) and
+  application health remain healthy. Record results privately.
+- Do not treat the retained mgt monitoring target, Patroni HBA `.48` trust,
+  legacy HAProxy listeners, Swarm metadata or NetBox tags as Gate C failures;
+  they are inventoried for later approved gates.
+
+### 6. Scoped rollback on failure
+
+- Stop at the first failed check and do not proceed to VM104 shutdown. Restore
+  only the affected scoped artifact from the private pre-Gate-C capture:
+  Keepalived config/firewalld rich rules/policy XML on Rocky, dns03 or Plex;
+  reverse the NetBox `keepalived` tag change if required; restore mgt's captured
+  Keepalived config and prior service enable/active state only if it is safe and
+  does not create duplicate VIP ownership. Reload/restart Keepalived one peer
+  at a time and re-verify both VIPs, authoritative `.46` answers, health scripts
+  and firewall compliance before continuing or stopping.
+- If a Technitium/provider change was approved and applied, restore the
+  captured local state/backup and the captured `/etc/dns` tree only through the
+  approved provider/backup workflow; never overwrite live zones blindly. Keep
+  source VM104, mgt legacy service listeners and all recovery points intact
+  until the ordered later gates authorize cleanup.
 
 ## Certificate, zone and recovery scope
 
