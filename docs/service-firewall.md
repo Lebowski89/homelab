@@ -5,6 +5,15 @@ Normal service operations use `skynet deploy <service>`, `skynet update <service
 `exposure: public` or `exposure: private` beside their port numbers. Private
 publications also list logical `callers`; targets use `service:target`.
 
+A LAN-only rootful Podman service can instead declare `ingress` sources on a
+single dedicated managed bridge with a named `bridge_interface`. Every port on
+that bridge must have private exposure and an interface/CIDR allowlist. This
+supports TCP and UDP such as UniFi inform, management, STUN and adoption. The
+mgt profile checks original destination tuples after DNAT and drops direct
+routing and host-local connections to the bridge. It checks that the running
+container uses only that network. Device communication and UDP discovery still
+require positive checks from the trusted LAN and a denial check from outside it.
+
 For declaration-backed services, the dispatcher checks inventory, collisions,
 current protection and storage before secret preflight. The runtime adapter
 prepares its account, asks this role to stage the current policy union, then

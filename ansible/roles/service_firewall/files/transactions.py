@@ -234,17 +234,18 @@ def owned_jump(rule, target):
 
 
 def normalized(rule):
-    """iptables-save canonicalizes host masks and may add the TCP module."""
+    """iptables-save canonicalizes host masks and may add the transport module."""
     result = []
     index = 0
     while index < len(rule):
         token = rule[index]
-        if rule[index : index + 2] == ["-m", "tcp"]:
+        if rule[index : index + 2] in (["-m", "tcp"], ["-m", "udp"]):
             index += 2
             continue
         if token in {"-s", "-d", "--ctorigdst"} and index + 1 < len(rule):
             address = ipaddress.ip_interface(rule[index + 1])
-            result += [token, str(address.ip if address.network.prefixlen == address.max_prefixlen else address.network)]
+            canonical = address.ip if address.network.prefixlen == address.max_prefixlen else address.network
+            result += [token, str(canonical)]
             index += 2
             continue
         result.append(token)

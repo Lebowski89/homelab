@@ -117,7 +117,7 @@ class ActionModule(ActionBase):
                     # environment/credential lookups belonging to other apps.
                     value = {
                         field: cfg[field]
-                        for field in ["name", "runtime", "image", "stack", "network_mode", "ports", "depends_on"]
+                        for field in ["name", "runtime", "image", "stack", "network_mode", "named_networks", "ports", "depends_on"]
                         if field in cfg
                     }
                     if "systemd" in cfg:

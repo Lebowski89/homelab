@@ -91,6 +91,8 @@ def merge(current, request, phase, token, baseline_ports=None):
                 if matches:
                     old = matches[0]
                     require(old["service"] == endpoint["service"], "publication is owned by another service")
+                    require(old.get("protocol", "tcp") == endpoint.get("protocol", "tcp"), "remove the old protocol before changing it")
+                    require(old.get("bridge") == endpoint.get("bridge"), "remove the old bridge publication before changing its interface")
                     old["callers"] = sorted(set(old["callers"]) | set(endpoint["callers"]))
                     old["ids"] = sorted(set(old["ids"]) | set(endpoint["ids"]))
                     if "ingress" in endpoint:
@@ -301,7 +303,11 @@ def transact(store, request, phase, token, runtime):
             saved = current.get("managed_services", {}).get(request["service"], {})
             obsolete = sorted(
                 set(saved.get("ports", []))
-                - {p[0] for p in request["runtime"].get("all_publications", request["runtime"].get("publications", [])) if p[2] == "tcp"}
+                - {
+                    p[0]
+                    for p in request["runtime"].get("all_publications", request["runtime"].get("publications", []))
+                    if p[2] == "tcp" or (request["profile"] == "mgt" and p[2] == "udp")
+                }
             )
             if obsolete:
                 runtime(("obsolete_absent", obsolete))

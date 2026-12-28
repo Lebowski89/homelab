@@ -1369,7 +1369,7 @@ def _named_networks(value: Any, *, name: str) -> dict[str, Any] | None:
     item_name = f"{name}.{declared_name}"
     logical_name = _resource_name(declared_name, name=f"{name} key")
     options = _as_mapping(raw_options, name=item_name)
-    unsupported = set(options) - {"driver", "external", "name", "enable_ipv6"}
+    unsupported = set(options) - {"driver", "external", "name", "enable_ipv6", "bridge_interface"}
     if unsupported:
         raise AnsibleFilterError(f"{item_name} contains unsupported fields: {', '.join(sorted(unsupported))}")
 
@@ -1389,6 +1389,13 @@ def _named_networks(value: Any, *, name: str) -> dict[str, Any] | None:
         if external or result.get("driver", "bridge") != "bridge":
             raise AnsibleFilterError(f"{item_name}.enable_ipv6 requires a managed bridge network")
         result["enable_ipv6"] = options["enable_ipv6"]
+    if "bridge_interface" in options:
+        interface = options["bridge_interface"]
+        if external or result.get("driver", "bridge") != "bridge":
+            raise AnsibleFilterError(f"{item_name}.bridge_interface requires a managed bridge network")
+        if not isinstance(interface, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", interface) or interface == "lo":
+            raise AnsibleFilterError(f"{item_name}.bridge_interface must be a non-loopback Linux interface name")
+        result["bridge_interface"] = interface
     return result
 
 
