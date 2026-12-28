@@ -5,6 +5,7 @@ container_cores     = 1
 container_memory    = 512
 container_swap      = 512
 container_disk_size = 8
+container_storage   = "local-lvm"
 
 container_protection = false
 

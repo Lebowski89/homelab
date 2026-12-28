@@ -52,8 +52,11 @@ variable "vm_name" {
   nullable    = false
 
   validation {
-    condition     = trimspace(var.vm_name) != "" && lower(trimspace(var.vm_name)) != "mgt"
-    error_message = "vm_name must be a non-empty staging name distinct from production mgt; cutover is a separate task."
+    condition = (
+      trimspace(var.vm_name) != "" &&
+      !contains(["mgt", "unraid", "plex", "dns03", "pve1", "blacktop", "molecule-controller"], lower(trimspace(var.vm_name)))
+    )
+    error_message = "vm_name must be a non-empty managed host name distinct from the retained source and other managed hosts; source retirement is a separate task."
   }
 }
 

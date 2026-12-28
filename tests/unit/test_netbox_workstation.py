@@ -4,6 +4,7 @@ import re
 from ast import literal_eval
 from pathlib import Path
 
+import pytest
 import yaml
 from jinja2 import StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
@@ -11,6 +12,7 @@ from jinja2.nativetypes import NativeEnvironment
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NETBOX_LOCALS_PATH = REPO_ROOT / "terraform/netbox/locals.tf"
 NETBOX_MAIN_PATH = REPO_ROOT / "terraform/netbox/main.tf"
+NETBOX_OUTPUTS_PATH = REPO_ROOT / "terraform/netbox/outputs.tf"
 NETBOX_INVENTORY_SAMPLE_PATH = REPO_ROOT / "ansible/netbox.yml.sample"
 WORKSTATION_HOST = "blacktop"
 
@@ -88,3 +90,31 @@ def test_workstation_uses_shared_netbox_primary_ip_resource_chain():
     assert "ip_address          = each.value.mgmt_ip" in main_source
     assert 'resource "netbox_device_primary_ip" "hosts"' in main_source
     assert "ip_address_id      = netbox_ip_address.mgmt[each.key].id" in main_source
+
+
+def test_netbox_dns_primary_output_tracks_controller_tag_not_legacy_host():
+    locals_source = NETBOX_LOCALS_PATH.read_text()
+    outputs_source = NETBOX_OUTPUTS_PATH.read_text()
+
+    assert 'contains(try(host.tags, []), "service_controller")' in locals_source
+    assert "one([" in locals_source
+    assert "netbox_ip_address.mgmt[local.controller_host].ip_address" in outputs_source
+    assert 'netbox_ip_address.mgmt["mgt"]' not in outputs_source
+
+
+@pytest.mark.parametrize(
+    ("path", "accepted_name", "required_reserved"),
+    [
+        ("terraform/proxmox/vms/rocky/variables.tf", "rocky", {"mgt", "pve1", "blacktop"}),
+        ("terraform/proxmox/vms/fedora/variables.tf", "fedora", {"mgt", "rocky", "pve1", "blacktop"}),
+    ],
+)
+def test_proxmox_vm_name_guards_reserve_managed_hosts_without_legacy_production_wording(path, accepted_name, required_reserved):
+    source = (REPO_ROOT / path).read_text()
+    block = re.search(r'variable "vm_name".*?\n}', source, re.DOTALL)
+    assert block is not None
+    validation = block.group(0).split("validation {", 1)[1]
+    reserved = set(literal_eval(re.search(r"!contains\((\[[^\]]+\])", validation).group(1)))
+    assert accepted_name not in reserved
+    assert required_reserved <= reserved
+    assert "production mgt" not in validation.lower()

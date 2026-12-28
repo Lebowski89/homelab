@@ -3,8 +3,9 @@
 This homelab uses NetBox as the infrastructure source of truth for Ansible inventory.
 
 NetBox itself is the bootstrap exception: `skynet run netbox deploy` and
-`skynet run netbox recreate` use static SSH inventory targeting mgt, including
-when its API is unavailable. See the [bootstrap commands](../cheat_sheets/workstation-setup.md#deploy-or-recover-netbox).
+`skynet run netbox recreate` use static SSH inventory targeting the retained
+controller host (Rocky), including when its API is unavailable. See the
+[bootstrap commands](../cheat_sheets/workstation-setup.md#deploy-or-recover-netbox).
 
 Traditional Ansible inventory management via `hosts.ini` has been replaced with a dynamic inventory powered by the `netbox.netbox.nb_inventory` plugin.
 
@@ -277,7 +278,7 @@ These are used by the dynamic inventory `compose` block to build standard Ansibl
 ```yaml
 compose:
   ansible_host: custom_fields['tailscale_ip'] | default(primary_ip4.address | regex_replace('/.*', ''), true)
-  ansible_user: custom_fields['ansible_user'] | default('mgt', true)
+  ansible_user: custom_fields['ansible_user'] | default('rocky', true)
   ansible_port: custom_fields['ssh_port'] | default('22', true)
 ```
 
