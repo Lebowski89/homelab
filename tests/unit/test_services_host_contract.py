@@ -172,7 +172,7 @@ def test_repository_service_host_contract_uses_real_netbox_groups_and_explicit_p
     ):
         assert NativeEnvironment().from_string(group_expression).render(groups=groups) == expected
     host_contract = {
-        "services_storage_inventory_group": "device_roles_storage",
+        "services_storage_inventory_group": "tags_service_controller",
         "services_plex_host": "plex",
         "services_log_root": "/var/log/skynet",
         "podman_shared_network_name": "mgt-services",
@@ -666,3 +666,8 @@ def test_drift_notification_collection_tasks_are_loaded_only_on_demand():
     )
     assert "drift" in task["tags"]
     assert set(task["tags"]) <= set(task["ansible.builtin.include_tasks"]["apply"]["tags"])
+
+
+def test_plex_media_export_uses_the_accepted_rocky_dataset():
+    host_vars = yaml.safe_load((REPO_ROOT / "ansible/host_vars/plex.yml").read_text())
+    assert host_vars["plex_media_nfs_export"] == "192.168.80.46:/mnt/matrix/data/media"

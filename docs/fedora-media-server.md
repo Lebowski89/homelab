@@ -31,8 +31,8 @@ contains the original backup receipts and acceptance history.
 4. Verify the export and record its numeric server address and path as
    `plex_media_nfs_export` in the media host's managed variables. Record
    the render device as `plex_render_device` after checking its PCI mapping
-   in `/dev/dri/by-path`. N100 currently uses
-   `192.168.80.20:/mnt/user/data/media` and `/dev/dri/renderD128`.
+   in `/dev/dri/by-path`. N100 currently uses the accepted Rocky export
+   `192.168.80.46:/mnt/matrix/data/media` and `/dev/dri/renderD128`.
    The NFS client, filesystem guard and Quadlet use the same export.
    Keep it read-only. Recover a timed-out mount using the exact-source
    [retry procedure](plex-fedora-cutover.md#recover-plex-after-an-nfs-timeout-at-boot).
