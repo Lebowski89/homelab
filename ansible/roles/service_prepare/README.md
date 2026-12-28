@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/25 |
+| Readme update        | 2026/12/28 |
 
 
 
@@ -271,6 +271,25 @@
 | RomM prepare ¦ Require migration-compatible mappings | ansible.builtin.assert | True |  |
 | RomM prepare ¦ Require canonical legacy library folders | ansible.builtin.assert | True |  |
 
+#### File: tasks/applications/unifi/configure.yml
+
+| Name | Module | Has Conditions | Comments |
+| ---- | ------ | -------------- | -------- |
+| UniFi prepare ¦ Resolve firmware configuration path | ansible.builtin.set_fact | False |  |
+| UniFi prepare ¦ Inspect application-owned firmware configuration | ansible.builtin.stat | False |  |
+| UniFi prepare ¦ Preserve accepted application auto-update policy | block | True |  |
+| UniFi prepare ¦ Disable automatic UniFi application updates | yedit | False |  |
+| UniFi prepare ¦ Preserve firmware configuration file metadata | ansible.builtin.file | False | yedit writes atomically; preserve the application-owned file metadata. |
+| UniFi prepare ¦ Verify automatic application updates are disabled | ansible.builtin.slurp | False |  |
+| UniFi prepare ¦ Reject an unenforced auto-update policy | ansible.builtin.assert | False |  |
+| UniFi prepare ¦ Report deferred auto-update policy for an uninitialized state | ansible.builtin.debug | True |  |
+
+#### File: tasks/applications/unifi/validate.yml
+
+| Name | Module | Has Conditions | Tags |
+| ---- | ------ | -------------- | -----|
+| UniFi prepare ¦ Validate configuration contract | ansible.builtin.assert | False |  |
+
 #### File: tasks/applications/vaultwarden/generate_secrets.yml
 
 | Name | Module | Has Conditions |
@@ -308,6 +327,7 @@
 | Application configuration ¦ Include Bazarr configuration | ansible.builtin.include_tasks | True |  |
 | Application configuration ¦ Include RomM configuration | ansible.builtin.include_tasks | True |  |
 | Application configuration ¦ Include NZBHydra2 configuration | ansible.builtin.include_tasks | True |  |
+| Application configuration ¦ Include UniFi configuration | ansible.builtin.include_tasks | True |  |
 
 #### File: tasks/derive_templates.yml
 
