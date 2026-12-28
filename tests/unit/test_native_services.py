@@ -256,7 +256,7 @@ class ActionModule(ActionBase):
         }
         if "alloy" in entries:
             variables.update(
-                services_plex_host="other",
+                services_plex_host="plex" if containers else "other",
                 container_host_appdata_root="/fixture/appdata",
                 services_internal_zone="private.example.test",
                 services_private_https_port=9443,
@@ -356,7 +356,7 @@ class ActionModule(ActionBase):
             if worker_enabled is not None:
                 declaration["alloy"]["targets"]["workers"]["enabled"] = worker_enabled
             if variables.get("fixture_two_swarm_workers"):
-                inventory["all"]["hosts"] = {"worker-two": {"ansible_connection": "local"}}
+                inventory["all"].setdefault("hosts", {})["worker-two"] = {"ansible_connection": "local"}
                 declaration["alloy"]["targets"]["workers"]["deploy"].update(
                     hosts=["other", "worker-two"],
                     constraints=["node.platform.os == linux", "node.labels.ansible_host != {{ services_controller_host }}"],
@@ -369,11 +369,16 @@ class ActionModule(ActionBase):
             for path in (tmp_path / "group_vars/all/services").glob("*.yml"):
                 if path.stem not in {"alloy", "node_exporter"}:
                     path.unlink()
+            inventory["all"].setdefault("hosts", {})["plex"] = {
+                "ansible_connection": "local",
+                "local_ip": "192.0.2.12",
+            }
             inventory["all"]["vars"] = {
                 **variables,
                 "services_controller_inventory_group": "fixture_controller",
-                "services_storage_inventory_group": "fixture_storage",
-                "services_plex_host": variables.get("services_plex_host", "other"),
+                "services_storage_inventory_group": "fixture_controller",
+                "services_legacy_worker_inventory_group": "fixture_storage",
+                "services_plex_host": "plex",
                 "services_log_root": "/fixture/logs",
                 "services_public_zone": "public.example.test",
                 "services_internal_zone": "private.example.test",

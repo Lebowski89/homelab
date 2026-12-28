@@ -786,6 +786,7 @@ def inventory(manifest, directory):
             "vars": {
                 "services_controller_inventory_group": "services_controller",
                 "services_storage_inventory_group": "services_storage",
+                "services_legacy_worker_inventory_group": "device_roles_storage",
                 "services_plex_host": "subject",
                 "services_log_root": "/var/log/molecule",
                 "services_public_zone": "example.invalid",
