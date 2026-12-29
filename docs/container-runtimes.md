@@ -238,10 +238,20 @@ Runtime installation remains separate from Fedora/Rocky application readiness:
 
 ## Optional Rocky manager test
 
-Rocky is a compatibility-test host and has no Swarm tags in the OpenTofu NetBox
-source by default. Keep `mgt` as `docker_swarm_primary_manager`. To deliberately
-repeat the manager test, assign Rocky the NetBox tags `swarm` and `swarm-manager`
-(slugs `swarm` and `swarm_manager`), then use:
+The legacy `mgt` Swarm manager is retired and no longer receives Swarm tags.
+`docker_swarm_primary_manager` is derived from the first host in the
+`tags_swarm_manager` inventory group (empty when no manager is tagged); it is
+not hard-coded to `mgt` or implicitly redirected to Rocky. Rocky is a
+compatibility-test host and has no Swarm tags in the OpenTofu NetBox source by
+default.
+
+The `swarm-join` operation joins Rocky to an existing active Swarm; it does not
+initialize a cluster, and preflight requires the inventory-selected primary
+manager to be an active manager (`ControlAvailable=true`). Because `mgt` is no
+longer available, repeat the optional test only after deliberately preparing
+another active manager and selecting it in `tags_swarm_manager`. Assign Rocky
+the NetBox tags `swarm` and `swarm-manager` (slugs `swarm` and `swarm_manager`),
+then use:
 
 ```bash
 skynet limit rocky check docker swarm-join
