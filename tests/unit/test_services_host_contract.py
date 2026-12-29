@@ -83,6 +83,7 @@ def write_inventory(
     controllers: list[str],
     storage_hosts: list[str],
     topology: dict[str, object] | None = None,
+    include_legacy_storage_group: bool = True,
 ):
     all_hosts = [*controllers, *storage_hosts, "plex"]
     if topology is None:
@@ -92,13 +93,15 @@ def write_inventory(
             "services_lan_cidr": "192.0.2.0/24",
             "services_private_https_port": 9443,
         }
+    children = {
+        "tags_service_controller": {"hosts": {host: {} for host in controllers}},
+    }
+    if include_legacy_storage_group:
+        children["device_roles_storage"] = {"hosts": {host: {} for host in storage_hosts}}
     inventory = {
         "all": {
             "vars": topology,
-            "children": {
-                "tags_service_controller": {"hosts": {host: {} for host in controllers}},
-                "device_roles_storage": {"hosts": {host: {} for host in storage_hosts}},
-            },
+            "children": children,
             "hosts": {host: {} for host in all_hosts},
         }
     }
@@ -113,10 +116,17 @@ def run_host_contract(
     plex_host: str = "plex",
     play_hosts: str = "all",
     topology: dict[str, object] | None = None,
+    include_legacy_storage_group: bool = True,
 ):
     inventory = tmp_path / "inventory.yml"
     playbook = tmp_path / "host-contract.yml"
-    write_inventory(inventory, controllers=controllers, storage_hosts=storage_hosts, topology=topology)
+    write_inventory(
+        inventory,
+        controllers=controllers,
+        storage_hosts=storage_hosts,
+        topology=topology,
+        include_legacy_storage_group=include_legacy_storage_group,
+    )
     expected_legacy = storage_hosts[0] if len(storage_hosts) == 1 else ""
     playbook.write_text(
         f"""---
@@ -822,6 +832,19 @@ def test_singleton_group_validation_rejects_zero_or_multiple_matches(
 @pytest.mark.integration
 def test_active_service_storage_contract_does_not_require_retained_legacy_worker(tmp_path: Path):
     result = run_host_contract(tmp_path, controllers=["controller"], storage_hosts=[])
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Confirm canonical and compatibility values" in result.stdout
+
+
+@pytest.mark.integration
+def test_absent_legacy_storage_group_is_supported(tmp_path: Path):
+    result = run_host_contract(
+        tmp_path,
+        controllers=["controller"],
+        storage_hosts=[],
+        include_legacy_storage_group=False,
+    )
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Confirm canonical and compatibility values" in result.stdout

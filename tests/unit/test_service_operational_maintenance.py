@@ -27,16 +27,14 @@ def load(path, name):
 FIXTURE = load("tests/unit/test_mgt_podman_migration.py", "maintenance_real_catalog")
 CHECK = load("ansible/action_plugins/service_operational_check.py", "maintenance_action")
 COMMON = FIXTURE.COMMON
+LEGACY_SWARM_LABELS = yaml.safe_load((ROOT / "tests/fixtures/legacy_swarm_host_labels.yml").read_text())
 
 
 def metadata(name, definition=None):
     definition = FIXTURE.catalog()[name] if definition is None else definition
     cfg = FIXTURE.resolve(FIXTURE.CATALOG.service_catalog_merge_target(definition, None), FIXTURE.context())
     cfg = FIXTURE.CATALOG.service_catalog_resolve_placement(cfg, FIXTURE.context()["groups"])
-    hostvars = {
-        host: {"docker_swarm_node_labels": yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())["docker_swarm_node_labels"]}
-        for host in ["mgt", "unraid"]
-    }
+    hostvars = {host: {"docker_swarm_node_labels": LEGACY_SWARM_LABELS[host]["docker_swarm_node_labels"]} for host in ["mgt", "unraid"]}
     return COMMON.service_common_requirements_metadata(CHECK.DOCKER.docker_services_resolve_constraints(cfg, hostvars), name)
 
 
@@ -93,9 +91,7 @@ def test_swarm_endpoint_and_placement_changes_require_explicit_reconciliation(mo
 
     raw = deepcopy(cfg)
     del raw["deploy"]["constraints"]
-    variables["hostvars"]["unraid"]["docker_swarm_node_labels"] = yaml.safe_load((ROOT / "ansible/host_vars/unraid.yml").read_text())[
-        "docker_swarm_node_labels"
-    ]
+    variables["hostvars"]["unraid"]["docker_swarm_node_labels"] = LEGACY_SWARM_LABELS["unraid"]["docker_swarm_node_labels"]
     monkeypatch.setattr(ActionBase, "run", lambda *args: {})
     action = object.__new__(CHECK.ActionModule)
     action._task = SimpleNamespace(check_mode=False, args={"phase": "runtime", "metadata": raw})

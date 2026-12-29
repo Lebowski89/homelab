@@ -45,5 +45,5 @@
   when:
     - inventory_hostname in [services_legacy_worker_host, services_plex_host]
     - >-
-      inventory_hostname in groups['tags_swarm_worker'] | default([]) or
+      inventory_hostname in groups.get('tags_swarm_worker', []) or
       (worker_backend_firewall_operation == 'remove' and ansible_limit | default('') == inventory_hostname)

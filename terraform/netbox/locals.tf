@@ -471,22 +471,10 @@ locals {
     }
 
     mgt = {
-      description     = "Docker Swarm manager, application host, HAProxy endpoint, Technitium DNS primary"
+      description     = "Retained source VM104 record; no active services."
       role_key        = "server"
       device_type_key = "generic_vm"
-      tags = [
-        "skynet",
-        "docker",
-        "docker_install",
-        "podman",
-        "podman_install",
-        "haproxy",
-        "node_exporter",
-        "swarm",
-        "swarm_manager",
-        "dns",
-        "technitium",
-      ]
+      tags            = []
     }
 
     molecule-controller = {
@@ -529,16 +517,11 @@ locals {
     }
 
     unraid = {
-      description     = "Unraid storage host, HAProxy endpoint"
-      role_key        = "storage"
+      description     = "Retained source VM100 record; no active storage or workload role. HAProxy tag retained pending review."
+      role_key        = "server"
       device_type_key = "unraid_host"
       tags = [
-        "skynet",
-        "docker",
         "haproxy",
-        "opentofu_managed",
-        "swarm",
-        "swarm_worker",
       ]
     }
 

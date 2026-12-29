@@ -333,11 +333,7 @@ def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, op
                                 else {}
                             ),
                             **(
-                                {
-                                    "service_common_postgres_operator_context": yaml.safe_load(
-                                        (ROOT / "ansible/host_vars/mgt.yml").read_text()
-                                    )["service_common_postgres_operator_context"]
-                                }
+                                {"service_common_postgres_operator_context": True}
                                 if controller_default and host == "manager"
                                 else ({"service_common_postgres_operator_context": False} if controller_default else {})
                             ),

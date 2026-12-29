@@ -10,13 +10,14 @@ TEMPLATES = ROOT / "ansible/roles/service_common/templates"
 
 def render_haproxy_job(runtime, **overrides):
     env = Environment(loader=FileSystemLoader(TEMPLATES), undefined=StrictUndefined)
-    rendered = env.get_template("configs/prometheus/haproxy-scrape.yml.j2").render(
-        service_common_service={"runtime": runtime},
-        prometheus_worker_metrics_address="192.0.2.20:22623",
-        services_controller_host="manager",
-        hostvars={"manager": {"local_ip": "192.0.2.48"}},
+    context = {
+        "service_common_service": {"runtime": runtime},
+        "prometheus_worker_metrics_address": "192.0.2.20:22623",
+        "services_controller_host": "manager",
+        "hostvars": {"manager": {"local_ip": "192.0.2.48"}},
         **overrides,
-    )
+    }
+    rendered = env.get_template("configs/prometheus/haproxy-scrape.yml.j2").render(**context)
     return yaml.safe_load(rendered)[0]
 
 
@@ -40,3 +41,22 @@ def test_shared_haproxy_job_retires_worker_relay_for_managed_configuration(runti
 def test_rollback_render_restores_worker_haproxy_target_for_both_runtimes(runtime, expected_worker):
     job = render_haproxy_job(runtime, prometheus_haproxy_worker_scrape_enabled=True)
     assert job["static_configs"] == [{"targets": ["192.0.2.48:18405"]}, expected_worker]
+
+
+@pytest.mark.parametrize("missing_address", ["", "   "])
+def test_rollback_render_omits_empty_podman_worker_target_without_legacy_worker(missing_address):
+    job = render_haproxy_job(
+        "podman",
+        prometheus_haproxy_worker_scrape_enabled=True,
+        prometheus_worker_metrics_address=missing_address,
+    )
+    assert job["static_configs"] == [{"targets": ["192.0.2.48:18405"]}]
+
+
+def test_rollback_render_preserves_docker_worker_target_without_legacy_worker():
+    job = render_haproxy_job(
+        "docker",
+        prometheus_haproxy_worker_scrape_enabled=True,
+        prometheus_worker_metrics_address="",
+    )
+    assert job["static_configs"] == [{"targets": ["192.0.2.48:18405"]}, {"targets": ["haproxy:8405"]}]
