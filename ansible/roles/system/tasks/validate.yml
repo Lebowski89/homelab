@@ -35,6 +35,7 @@
     - "{{ system_packages_enabled }}"
     - "{{ system_storage_zfs_enabled }}"
     - "{{ system_storage_boot_enabled }}"
+    - "{{ system_storage_optional_boot_enabled }}"
     - "{{ system_log_capacity_enabled }}"
     - "{{ system_journal_only_enabled }}"
     - "{{ system_alloy_journal_probe_enabled }}"
@@ -65,6 +66,14 @@
   when: system_storage_boot_enabled
   ansible.builtin.include_tasks:
     file: storage_boot_validate.yml
+    apply:
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
+
+- name: System | Validate optional storage boot schema before baseline changes
+  when: system_storage_optional_boot_enabled
+  ansible.builtin.include_tasks:
+    file: storage_optional_boot_validate.yml
     apply:
       tags: [system, system_storage, system_storage_boot]
   tags: [system, system_storage, system_storage_boot]

@@ -47,11 +47,14 @@ Do not start this test while any prerequisite is failing or deferred.
   brief outage of Rocky-hosted services.
 - Preserve VM100, VM104, VM9100's Proxmox configuration, the Unraid boot USB,
   existing backup streams and every recovery point.
-- Never access or import `skynet` or `skynetz1`, never run `zpool import -a`,
-  and never export or destroy a production pool during acceptance.
+- Within this core acceptance, never access or import `skynet` or `skynetz1`,
+  never run `zpool import -a`, and never export or destroy a production pool.
+  Optional daily-use `skynet` commissioning is governed separately by
+  [Rocky optional daily-use storage boot](../rocky-storage-daily-use.md) and is
+  not part of this core acceptance; `phase1rocky` remains forbidden everywhere.
 - Keep the upstream ZFS import, mount and share units plus the mount generator
-  masked. The managed `skynet-storage-boot.service` remains the only reviewed
-  boot import/mount path.
+  masked. The managed core `skynet-storage-boot.service` remains the only
+  reviewed core boot import/mount path and keeps `skynet` excluded.
 - Verify a fresh successful backup cycle and recovery point before the reboot;
   do not delete or prune snapshots, archives or held inode classes.
 - Use the read-only checks below before and after the reboot. Record the result
@@ -158,8 +161,11 @@ Every check must pass before automatic startup is considered:
      `/etc/zfs/zpool.cache` remains empty.
 
 2. **Storage and mounts**
-   - Only approved pools are imported with exact names/GUIDs and healthy state;
-     `skynet` and `phase1rocky` are not imported or mounted.
+   - Only approved core pools are imported with exact names/GUIDs and healthy
+     state; the core sequencer does not import or mount `skynet`, and
+     `phase1rocky` is never imported or mounted. Optional daily-use `skynet`
+     commissioning is governed separately by
+     [Rocky optional daily-use storage boot](../rocky-storage-daily-use.md).
    - Every declared mount is present with the exact ZFS source and expected
      read-only/read-write VFS option, including the writable FireCuda protected
      dataset. `firecuda/data` and `firecuda/opencloud` must be `ro`.

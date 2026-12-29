@@ -1,0 +1,94 @@
+---
+
+- name: Storage optional boot | Preview the managed optional boot sequence in check mode
+  when: ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      Would install {{ system_storage_boot_helper_path }}, {{ system_storage_optional_boot_config_path }},
+      {{ system_storage_optional_boot_unit_name }} and {{ system_storage_optional_boot_timer_name }} to
+      asynchronously import exact GUIDs {{ system_storage_optional_boot_pools | map(attribute='guid') | list }}
+      and mount {{ system_storage_optional_boot_mounts | map(attribute='dataset') | list }} after
+      {{ system_storage_boot_unit_name }} for {{ system_storage_optional_boot_before_units | join(', ') }}.
+      No imports, mounts, timer actions or service actions are performed in check mode.
+
+- name: Storage optional boot | Install isolated optional pool import and mount timer
+  when: not ansible_check_mode
+  block:
+    - name: Storage optional boot | Ensure helper directory exists
+      ansible.builtin.file:
+        path: "{{ system_storage_boot_helper_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Storage optional boot | Install exact-GUID helper
+      ansible.builtin.copy:
+        src: skynet-storage-boot
+        dest: "{{ system_storage_boot_helper_path }}"
+        owner: root
+        group: root
+        mode: "0755"
+      register: system_storage_optional_boot_helper
+
+    - name: Storage optional boot | Write reviewed optional boot configuration
+      ansible.builtin.copy:
+        content: |
+          {{ {
+            'scope': 'optional',
+            'pools': system_storage_optional_boot_pools,
+            'mounts': system_storage_optional_boot_mounts,
+            'device_wait_seconds': system_storage_optional_boot_device_wait_seconds
+          } | to_nice_json }}
+        dest: "{{ system_storage_optional_boot_config_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: system_storage_optional_boot_config
+
+    - name: Storage optional boot | Install optional boot service unit
+      ansible.builtin.template:
+        src: skynet-storage-optional-boot.service.j2
+        dest: "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: system_storage_optional_boot_unit
+      notify: System | Reload systemd after storage boot unit change
+
+    - name: Storage optional boot | Install optional boot trigger timer unit
+      ansible.builtin.template:
+        src: skynet-storage-optional-boot.timer.j2
+        dest: "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: system_storage_optional_boot_timer_unit
+      notify: System | Reload systemd after storage boot unit change
+
+    - name: Storage optional boot | Flush the optional boot unit reload before starting units
+      ansible.builtin.meta: flush_handlers
+
+    - name: Storage optional boot | Enable and start the optional boot trigger timer
+      ansible.builtin.systemd_service:
+        name: "{{ system_storage_optional_boot_timer_name }}"
+        enabled: true
+        state: "{{ 'restarted' if system_storage_optional_boot_timer_unit.changed else 'started' }}"
+
+    - name: Storage optional boot | Run the idempotent optional storage boot check
+      ansible.builtin.systemd_service:
+        name: "{{ system_storage_optional_boot_unit_name }}"
+        state: >-
+          {{ 'restarted'
+             if (system_storage_optional_boot_helper.changed or
+                 system_storage_optional_boot_config.changed or
+                 system_storage_optional_boot_unit.changed)
+             else 'started' }}
+
+  rescue:
+    - name: Storage optional boot | Report incomplete optional boot sequencing installation
+      ansible.builtin.fail:
+        msg: >-
+          The isolated optional storage boot sequencing installation failed. Inspect the preceding
+          task error and the installed helper/config/units before retrying; no pool export,
+          destructive rollback or automatic import of an unapproved pool was attempted.

@@ -35,6 +35,7 @@
       ansible.builtin.copy:
         content: |
           {{ {
+            'scope': 'core',
             'pools': system_storage_boot_pools,
             'mounts': system_storage_boot_mounts,
             'device_wait_seconds': system_storage_boot_device_wait_seconds

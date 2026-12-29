@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Trigger optional ZFS pool import and mount check after boot
+
+[Timer]
+OnBootSec={{ system_storage_optional_boot_timer_on_boot_sec }}
+AccuracySec=1s
+Unit={{ system_storage_optional_boot_unit_name }}
+
+[Install]
+WantedBy=timers.target
