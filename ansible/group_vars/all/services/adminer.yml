@@ -53,6 +53,7 @@ adminer:
     execution:
       mode: rootless
       host_user: podman-adminer
+      host_id: 24137
   systemd:
     after: [network-online.target]
     restart: on-failure

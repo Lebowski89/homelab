@@ -96,6 +96,7 @@ gotify:
     execution:
       mode: rootless
       host_user: podman-gotify
+      host_id: 1009
       userns:
         mode: keep-id
         uid: "0"

@@ -156,6 +156,7 @@ grafana:
     execution:
       mode: rootless
       host_user: podman-grafana
+      host_id: 1010
       userns:
         mode: keep-id
         uid: "0"

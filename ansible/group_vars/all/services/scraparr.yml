@@ -126,6 +126,7 @@ scraparr:
     execution:
       mode: rootless
       host_user: podman-scraparr
+      host_id: 1014
       userns:
         mode: keep-id
         uid: "0"
