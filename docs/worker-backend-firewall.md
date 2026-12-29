@@ -1,10 +1,15 @@
 # Worker backend policy
 
+> The legacy worker profile is retained for rollback. Its `mgt` references
+> describe the retired source or retained compatibility profile names; the
+> active controller is Rocky (`services_controller_host`).
+
 Canonical implementation ownership: [service_firewall](service-firewall.md).
 Installed paths and operator inputs remain compatible; no reinstall is needed for the source reorganisation.
 
-This policy protects inventory worker host publications for mgt callers. It is
-independent of the [mgt policy](mgt-firewall.md); neither installation promotes
+This policy protects inventory worker host publications for controller callers
+using the retained compatibility names. It is independent of the
+[controller firewall profile](mgt-firewall.md); neither installation promotes
 application acknowledgements or proves live enforcement. Per-batch migration and
 acceptance histories are retained outside Git under `/opt/ansible/migration/`.
 Keep verified policy and unchanged acceptance evidence; collect fresh source,
@@ -119,10 +124,11 @@ Before exposing the new worker listeners, observe traffic from the **currently
 running intended mgt callers** at the worker and record the runtime/context of
 each observation. Podman Traefik and Prometheus are not deployed yet, so their
 future egress sources cannot be observed at this stage. The observed host route prefers
-192.168.80.48, but mgt also has .53; neither a route lookup nor NetBox's primary
+the retired source `192.168.80.48` historically also had `.53`; neither a route lookup nor NetBox's primary
 IP proves the source emitted by Docker, rootless Podman/pasta or Tailscale.
-The default candidate is mgt's inventory `local_ip`. Override it only with exact
-mgt addresses actually observed on that worker; never use the LAN subnet.
+The default candidate is the inventory-selected controller's `local_ip`
+(currently Rocky). Override it only with exact controller addresses actually
+observed on that worker; never use the LAN subnet.
 
 Before cutover, probes from an existing Docker Traefik/Prometheus container, if
 running and equipped with a suitable client, can establish that container's
@@ -178,7 +184,7 @@ sudo -u podman-prometheus -- env HOME="$probe_home" \
 
 Images may lack these clients. Capture the traffic from a normal proxy request
 or scheduled scrape, or use another **already available** client in that same
-network context and document it; a shell on mgt is not equivalent evidence.
+network context and document it; a shell on the controller is not equivalent evidence.
 Use an existing approved listener if the new backend has not yet been published;
 do not expose the backend just to discover a source. Repeat the observations
 for all necessary paths and retain evidence privately. If no equivalent safe
@@ -197,7 +203,8 @@ proves .48 on that worker:
 
 ```yaml
 ---
-worker_backend_firewall_source_addresses: [192.168.80.48]
+# Historical source address example; after Gate E use observed current controller addresses.
+# worker_backend_firewall_source_addresses: [192.168.80.48]
 worker_backend_firewall_sources_verified: true
 ```
 

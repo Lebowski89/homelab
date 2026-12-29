@@ -1,11 +1,14 @@
 # Rocky PostgreSQL provider reconciliation
 
 Rocky VM9100 hosts the accepted rootless HAProxy PostgreSQL provider and the
-local application database clients. The transitional custom provider
-(`skynet-rocky-postgres-proxy`) and its custom nft guard remain in place until
-the managed equivalent passes staged equivalence and idempotency checks. The
-supported backend egress declaration and custom-guard retirement procedure are
-covered by [Rocky firewall reconciliation](rocky-firewall-reconciliation.md).
+local application database clients. The managed provider transition and
+both-family firewall equivalence checks are complete. The superseded custom
+PostgreSQL nft table is absent; `skynet-rocky-postgres-firewall.service` is
+disabled/inactive with its captured artifacts under `/etc/skynet-rocky-postgres/`
+and the accepted deferred marker retained. The remaining
+[Rocky firewall reconciliation](rocky-firewall-reconciliation.md) procedure
+covers only the redundant NetBox, Infisical and Traefik custom guards and
+explicitly excludes the retained PostgreSQL artifacts.
 
 ## Managed declaration
 
@@ -77,32 +80,23 @@ caller identities, provider endpoints, HBA rules, application credentials and
 container images remain unchanged. An unavailable provider fails closed; the
 service unit's existing restart policy retries startup after the bounded wait.
 
-## Staged equivalence and idempotency before production replacement
+## Accepted transition and retained rollback boundary
 
-Perform these checks against an isolated fixture or check mode before touching
-the running provider:
+The managed provider is live on Rocky under `podman-haproxy` UID/GID 1001 with
+the accepted HAProxy digest, read-only config/image, private
+`192.168.80.46:5432` and `:18405` publications, and managed egress limited to UID
+1001 for pg95–pg97. The live checks confirmed PostgreSQL protocol responses for
+the accepted application callers, denial for unrelated local/root identities and
+direct backend attempts, and a compliant both-family managed policy. Reload-only
+Patroni HBA entries preserve existing rules; no PostgreSQL or Patroni restart is
+part of this reconciliation.
 
-1. Render the managed `haproxy:mgt` service and its Quadlet/config in check mode
-   or an isolated host. Confirm the image digest, account UID 1001, user 99:99,
-   read-only/capability settings, published ports, HAProxy frontend/backend
-   settings and Patroni primary-check semantics match the captured live
-   `skynet-rocky-postgres-proxy` configuration.
-2. Render the managed mgt/local-identity firewall policy for the provider and
-   declared clients. Confirm the protected endpoint is exactly
-   `192.168.80.46:5432` and the caller UID set matches every enabled database
-   client (including Infisical), with the controller/recovery paths preserved.
-   The existing custom `skynet_rocky_postgres` nft table and
-   `skynet-rocky-postgres-firewall.service` remain until this proof and the
-   corresponding probes pass.
-3. Apply the rendered managed configuration twice on the isolated fixture and
-   confirm the second run is changed-free. Repeat the PostgreSQL declaration
-   normalization for every database-backed service.
-4. In the separately approved maintenance window, stop the custom provider,
-   preserve its captured config, retire only the transitional
-   `podman-rocky-haproxy`/custom unit and activate the managed `podman-haproxy`
-   account with UID 1001. Probe authenticated application access through the
-   managed provider, confirm unrelated local UID and direct-backend bypass
-   denials, and only then remove the custom nft guard. Keep VM9100 automatic
-   startup disabled until the
-   [Rocky Gate 0 backup and boot bootstrap](rocky-gate0-preparation.md)
-   prerequisites and [reboot acceptance](rocky-reboot-acceptance.md) pass.
+The accepted [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) passed
+on 26 December and the separately approved saved plan enabled automatic startup.
+Preserve the disabled custom unit, policy artifacts, `/etc/skynet-rocky-postgres/`
+recovery files and deferred marker for rollback. Do not remove them under the
+NetBox/Infisical/Traefik guard procedure or overwrite the current managed policy
+union with an old snapshot. If a future approved change revisits the provider,
+render and check it in isolation, require a changed-free second run, re-probe
+allowed and denied local UID and direct-backend paths in both families, and
+retain the captured rollback artifacts until the operator ends source retention.

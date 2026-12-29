@@ -1,5 +1,9 @@
 # Native PostgreSQL operator contexts
 
+> The retired source VM `mgt` is no longer the active controller. Installed
+> `mgt` path/profile names are retained Rocky compatibility names; the active
+> controller is Rocky (`services_controller_host`).
+
 Operational preparation and recovery for narrowly scoped PostgreSQL jobs. Per-run
 identity/counter evidence and completed migration records are kept outside Git
 under `/opt/ansible/migration/` and the batch's private evidence directory.
@@ -19,16 +23,16 @@ Docker and Podman preparation both reach `service_common`'s `postgres.yml`
 through its preflight/prepare entries. Docker completes this before removing
 the existing stack. The one `community.postgresql.postgresql_db` task
 loops declared databases, uses the current service's resolved credential
-references, and delegates once to `service_common_controller_host` (mgt).
-The delegated controller's inventory transport and Ansible venv interpreter are
+references, and delegates once to `service_common_controller_host` (currently
+Rocky). The delegated controller's inventory transport and interpreter are
 used, including SSH when launched from Blacktop. The inherited become user is
 root. No database module runs in check mode.
 
-`host_vars/mgt.yml` permanently enables `service_common_postgres_operator_context`
-for the service controller. Ordinary Skynet maintenance needs no migration gate
-files or operator extra-var. Other controllers retain the default false unless
-explicitly configured. Rocky VM9100 explicitly uses its system
-`/usr/bin/python3` (with psycopg2) and sets both
+`service_common_postgres_operator_context` is an explicit per-controller host
+setting; the obsolete hard-coded `host_vars/mgt.yml` has been retired. Ordinary
+Skynet maintenance needs no migration gate files or operator extra-var. Other
+controllers retain the default false unless explicitly configured. Rocky
+VM9100 explicitly uses its system `/usr/bin/python3` (with psycopg2) and sets both
 `service_common_postgres_operator_context` and `service_common_postgres_become`
 to `false`. The delegated database module uses Rocky's managed SSH account and
 the existing user-slice firewall binding. See the
@@ -63,7 +67,7 @@ Podman managers. Their database sockets belong to the actual application
 accounts/containers, **not** this root recovery slice; retain their separate
 bindings/acknowledgements. Do not run bootstrap just to establish a native socket.
 The Patroni restore role queries the leader and restores on PostgreSQL nodes;
-it is not an mgt HAProxy native SQL entry and is outside this preparation.
+it is not a PostgreSQL-provider HAProxy native SQL entry and is outside this preparation.
 
 ## Persistent contexts and preparation
 
@@ -74,13 +78,13 @@ it is not an mgt HAProxy native SQL entry and is outside this preparation.
 
 Underscores keep both slices directly below the cgroup root; do not substitute
 a shared `system.slice`, session scope or UID-only binding. Static units are
-enabled at `slices.target`, ordered before the mgt firewall guard, and stay
+enabled at `slices.target`, ordered before the controller firewall guard (retained `mgt` profile name), and stay
 active while empty. They contain no boot command or credentials. The wrapper
 refuses absent/unowned/inactive slices instead of materializing a transient
 replacement. Short-lived services are collected after each operation; the
 persistently active parent slice remains for firewall resolution.
 
-From the **existing mgt operator/console session**, use your printed pre-staged
+From the **existing controller operator/console session**, use your printed pre-staged
 `HANDOFF_DIR`; paths printed here must remain available without Forgejo. This
 runner creates fresh private logs, prints their paths before execution, and
 retains command failures. It installs only operator files/units, not application

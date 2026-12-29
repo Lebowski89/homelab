@@ -1,5 +1,9 @@
 # Central logging
 
+> The retired source VM `mgt` is not an active logging host. References below to
+> `mgt` describe historical migration observations or retained Rocky
+> compatibility names (`alloy-mgt`, `mgt` firewall/operator profile).
+
 Grafana is the user-facing log search interface and Loki is the private,
 single-node log store. Loki uses TSDB v13 with filesystem storage and retains
 seven days. Grafana reaches Loki at its verified-TLS internal HTTPS route; native agents
@@ -10,11 +14,12 @@ middleware.
 
 ## Collection topology
 
-Docker Swarm runs Alloy as a global Linux service. Each task reads only its
-local read-only Docker socket, labels events with the Swarm node hostname from
-`{{.Node.Hostname}}`, and sends them to `https://loki.{{ services_internal_zone }}:{{ services_private_https_port }}/loki/api/v1/push`.
-Remote write uses the corresponding Prometheus internal HTTPS route and `/api/v1/write`. The global service explicitly
-excludes the mgt node and retains its `alloy` stack name. Docker keeps its
+The retained legacy Docker Swarm definition runs Alloy as a global Linux
+service. Each task reads only its local read-only Docker socket, labels events
+with the Swarm node hostname from `{{.Node.Hostname}}`, and sends them to
+`https://loki.{{ services_internal_zone }}:{{ services_private_https_port }}/loki/api/v1/push`.
+Remote write uses the corresponding Prometheus internal HTTPS route and `/api/v1/write`. The legacy global service excludes the
+controller node and retains its `alloy` stack name. Docker keeps its
 existing daemon-wide `json-file` policy. The collector also reads an explicit
 allowlist of useful local application files through the read-only host-root
 mount. Its positions and other state use a local Docker volume on each node.
@@ -49,17 +54,17 @@ It never opens Podman sockets or user runtime directories. This journal also inc
 services, so journal streams deliberately do not receive a blanket
 `runtime="podman"` label.
 
-On mgt and Rocky, these journal duties belong to the native package-managed
-Alloy agent. The separate rootful `alloy-mgt` Quadlet reads the declared
-application files and Traefik access log using `alloy-mgt.alloy.j2`, including
-native Technitium `/etc/dns/logs/*.log` on the controller host. Native Node
-Exporter supplies primary host metrics. The Quadlet retains the Unix memory and
-uname collectors so the Node Exporter Full dashboard can select mgt and query
-zswap under `job="alloy-unix"`.
-Worker Docker Alloy retains its local
-Docker stdout/file/exporter responsibilities and excludes mgt. Keep both mgt
-collectors and their separate state/configuration; their names alone do not make
-either redundant.
+On Rocky (and formerly on the retired source mgt), these journal duties belong
+to the native package-managed Alloy agent. The separate rootful `alloy-mgt`
+Quadlet on Rocky reads the declared application files and Traefik access log
+using `alloy-mgt.alloy.j2`, including Technitium `/etc/dns/logs/*.log` on the
+controller host. Native Node Exporter supplies primary host metrics. The Quadlet
+retains the Unix memory and uname collectors so the Node Exporter Full dashboard
+can select the active controller host and query zswap under
+`job="alloy-unix"`. Legacy worker Docker Alloy retains its local Docker
+stdout/file/exporter responsibilities and excludes the controller host. Keep
+both native/rootful collectors and their separate state/configuration; their
+names alone do not make either redundant.
 
 Services in the Gluetun stack are treated as privacy-sensitive. JDownloader2
 and Mullvad Browser continue writing their normal container output to the local
@@ -145,7 +150,7 @@ account, home and runtime directory for rootless Podman and signals only the
 managed Traefik container with `SIGUSR1`. Rootful Podman uses its system runtime.
 The retained Docker path selects exactly one local running container by
 `com.docker.swarm.service.name=traefik_traefik` and rejects zero/multiple matches.
-On mgt, `skynet-traefik-logrotate.timer` schedules the rootless Traefik policy
+On the controller, `skynet-traefik-logrotate.timer` schedules the rootless Traefik policy
 separately from the distribution's `logrotate.timer`. The Traefik rotation
 unit waits for `skynet-traefik-reopen-logs.service`, which runs the helper in its
 own execution context. Systemd serializes timer and manual starts of the
@@ -161,7 +166,7 @@ The signal reopens logs without restarting Traefik. Alloy matches only
 `access.log`, never rotated or compressed names.
 
 The `system_logging` tag selects these logging tasks.
-`system_log_capacity_enabled: true` enables them, and mgt already opts in.
+`system_log_capacity_enabled: true` enables them where a managed host opts in.
 The tasks enable both persistent quarter-hour timers and cap the persistent
 journal at 1 GiB with `SystemKeepFree=5G`, compress entries, and set a
 128 MiB runtime journal limit. The normal journal severity and sync interval
@@ -180,7 +185,8 @@ failed logrotate and Traefik reopen units through Node Exporter.
 
 Set `system_journal_only_enabled: true` only after checking local file
 consumers, remote syslog listeners and forwarding, security agents and backups.
-mgt opts in. The system role activates persistent journald before stopping,
+Hosts configured with this opt-in (including the controller inventory setting)
+use journald first. The system role activates persistent journald before stopping,
 disabling and masking rsyslog. It saves its legacy logrotate policy outside the
 include directory so it cannot rotate historical files or signal a stopped
 service. The package and log files remain in place. Use
@@ -226,7 +232,7 @@ alloy-mgt container keeps its separate file collection and supplemental memory m
 
 ### Container and application log sources
 
-On mgt, Podman 5.7.0 supports health events but lacks
+On the retired source mgt, Podman 5.7.0 supported health events but lacked
 `healthcheck_events_on_change`. Blacktop's packaged 5.4.2 also predates the
 option. Keep existing health check schedules, local health result history
 (five entries of up to 500 characters by default), and lifecycle and health
@@ -280,7 +286,7 @@ Loki keeps its 168-hour retention, compaction, and WAL. Check compaction with
 `loki_compactor_apply_retention_last_successful_run_timestamp_seconds` and
 compare ingestion counters over the same interval before tuning log producers.
 
-On mgt, the two one-minute samples on 27 November 2026 showed 115,027 bytes of
+Historical mgt samples on 27 November 2026 showed 115,027 bytes of
 growth across active syslog, auth and kernel files before retirement and zero
 after. Journal traffic was 532 and 594 entries respectively. Alloy had no drops,
 retries or deleted journal descriptors in either window. The windows capture
@@ -355,9 +361,9 @@ Run these checks only after an operator-approved deployment:
 8. After seven days, inspect Loki storage growth and confirm expected data ages
    out.
 
-## mgt file and host collector
+## Controller file and host collector (`alloy-mgt` compatibility name)
 
-The rootful `alloy-mgt.service` Quadlet has a bind-backed checkpoint tree at
+The rootful `alloy-mgt.service` Quadlet on Rocky has a bind-backed checkpoint tree at
 `<controller-appdata>/alloy/data`. It preserves owner-filtered file collection,
 redaction and labels. The host-root bind serves the file targets and the procfs
 bind serves memory collection. The distinct native `alloy.service` keeps journal
