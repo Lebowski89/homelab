@@ -486,7 +486,6 @@ locals {
         "swarm_manager",
         "dns",
         "technitium",
-        "keepalived",
       ]
     }
 
