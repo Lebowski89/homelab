@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/25 |
+| Readme update        | 2026/12/29 |
 
 
 
@@ -186,6 +186,8 @@ batch. A changed desired account must not hide the old writer's manager. |
 | Execution ¦ Detect conflicting host IPv6 routes | ansible.builtin.set_fact | True |  |
 | Execution ¦ Require a private IPv6 subnet separate from host routes | ansible.builtin.assert | True |  |
 | Execution ¦ Check selected rootless account | ansible.builtin.getent | True |  |
+| Execution ¦ Validate managed storage boot ordering setting | ansible.builtin.assert | True |  |
+| Execution ¦ Require rootless account ordering after managed storage boot | ansible.builtin.assert | True |  |
 | Execution ¦ Check selected rootless primary group | ansible.builtin.getent | True |  |
 | Execution ¦ Check selected rootless home | ansible.builtin.stat | True |  |
 | Execution ¦ Check selected account marker | ansible.builtin.stat | True |  |
