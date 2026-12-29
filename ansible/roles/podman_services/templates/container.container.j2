@@ -131,7 +131,7 @@ ExecStartPre=/usr/local/bin/skynet-require-zfs {{ storage.dataset }} {{ storage.
 {% endfor %}
 {% endif %}
 {% if (podman_service.postgres_startup | default({})).host is defined %}
-ExecStartPre=/usr/local/bin/skynet-require-postgres {{ podman_service.postgres_startup.host }} {{ podman_service.postgres_startup.port }}
+ExecStartPre=/usr/local/bin/skynet-require-postgres {{ podman_service.postgres_startup.host | replace('%', '%%') | replace('$', '$$') }} {{ podman_service.postgres_startup.port }}
 {% endif %}
 Restart={{ container_systemd.restart | default('on-failure') }}
 RestartSec={{ container_systemd.restart_sec | default('15s') }}

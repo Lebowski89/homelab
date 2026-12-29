@@ -28,13 +28,26 @@ UNREADY_SQLSTATE_CLASSES = {"08", "53", "57", "58"}
 STARTUP_PARAMETERS = b"user\x00postgres\x00database\x00postgres\x00application_name\x00skynet-readiness\x00\x00"
 
 
-def _receive_exact(sock, length):
+def _remaining_timeout(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("PostgreSQL readiness deadline expired")
+    return min(PER_ATTEMPT_TIMEOUT, remaining)
+
+
+def _receive_exact(sock, length, deadline):
     chunks = []
     remaining = length
     while remaining:
-        data = sock.recv(remaining)
+        sock.settimeout(_remaining_timeout(deadline))
+        try:
+            data = sock.recv(remaining)
+        except TimeoutError as error:
+            raise TimeoutError("timed out while reading a PostgreSQL readiness response") from error
         if not data:
             raise OSError("connection closed before a PostgreSQL response was received")
+        if deadline - time.monotonic() <= 0:
+            raise TimeoutError("PostgreSQL readiness deadline expired")
         chunks.append(data)
         remaining -= len(data)
     return b"".join(chunks)
@@ -67,18 +80,24 @@ def _error_response_sqlstate(payload):
     return sqlstate.decode("ascii")
 
 
-def _probe_once(host, port, timeout):
+def _probe_once(host, port, deadline):
     packet = struct.pack("!II", len(STARTUP_PARAMETERS) + 8, PROTOCOL_VERSION) + STARTUP_PARAMETERS
-    with socket.create_connection((host, port), timeout=timeout) as sock:
-        sock.settimeout(timeout)
-        sock.sendall(packet)
+    attempt_deadline = min(deadline, time.monotonic() + PER_ATTEMPT_TIMEOUT)
+    with socket.create_connection((host, port), timeout=_remaining_timeout(attempt_deadline)) as sock:
+        sock.settimeout(_remaining_timeout(attempt_deadline))
+        try:
+            sock.sendall(packet)
+        except TimeoutError as error:
+            raise TimeoutError("timed out while sending the PostgreSQL readiness probe") from error
+        if attempt_deadline - time.monotonic() <= 0:
+            raise TimeoutError("PostgreSQL readiness attempt deadline expired")
         for _ in range(4):
-            header = _receive_exact(sock, 5)
+            header = _receive_exact(sock, 5, attempt_deadline)
             kind = header[:1]
             length = struct.unpack("!I", header[1:])[0]
             if not 4 <= length <= MAX_MESSAGE_LENGTH:
                 raise OSError("received an invalid PostgreSQL message length")
-            payload = _receive_exact(sock, length - 4)
+            payload = _receive_exact(sock, length - 4, attempt_deadline)
             if kind == b"N":
                 continue
             if kind == b"R":
@@ -130,7 +149,9 @@ def main(argv):
         if remaining <= 0:
             break
         try:
-            _probe_once(host, port, max(0.05, min(PER_ATTEMPT_TIMEOUT, remaining)))
+            _probe_once(host, port, deadline)
+            if deadline - time.monotonic() <= 0:
+                raise TimeoutError("PostgreSQL readiness deadline expired")
             return 0
         except (OSError, ValueError) as error:
             last_error = str(error) or error.__class__.__name__

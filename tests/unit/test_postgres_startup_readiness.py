@@ -5,7 +5,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -127,6 +127,70 @@ def test_postgres_readiness_target_requires_rootless_execution():
         PODMAN.podman_service_normalize(cfg, "readiness", "/opt", [], {"host": "192.0.2.46", "port": 5432})
 
 
+def test_implicit_readiness_is_restricted_to_rootless_podman():
+    postgres = {"enable": True, "databases": ["app"], "host": "192.0.2.46"}
+    assert PODMAN.podman_postgres_startup_target(postgres, None, None, "rootful") == {}
+    assert PODMAN.podman_postgres_startup_target(postgres, None, None, "rootless") == {"host": "192.0.2.46", "port": 5432}
+    cfg = {
+        "runtime": "podman",
+        "image": "ghcr.io/example/readiness:1.0",
+        "deploy": {"type": "container", "hosts": "rocky", "execution": {"mode": "rootful"}},
+    }
+    rootful_target = PODMAN.podman_postgres_startup_target(postgres, None, None, "rootful")
+    normalized = PODMAN.podman_service_normalize(cfg, "readiness", "/opt", [], rootful_target)
+    assert normalized["postgres_startup"] == {}
+    assert "skynet-require-postgres" not in render_quadlet(normalized)
+
+    explicit_postgres = postgres | {"startup_readiness": True}
+    explicit_target = PODMAN.podman_postgres_startup_target(explicit_postgres, None, None, "rootful")
+    assert explicit_target == {"host": "192.0.2.46", "port": 5432}
+    with pytest.raises(AnsibleFilterError, match="requires rootless Podman execution"):
+        PODMAN.podman_service_normalize(cfg, "readiness", "/opt", [], explicit_target)
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["db.example.test", "192.0.2.46", "2001:db8::46", "db"],
+)
+def test_postgres_readiness_host_accepts_ip_and_dns_names(host):
+    normalized = PODMAN.podman_service_normalize(rootless_service(), "readiness", "/opt", [], {"host": host, "port": 5432})
+    assert normalized["postgres_startup"] == {"host": host, "port": 5432}
+    assert f"ExecStartPre=/usr/local/bin/skynet-require-postgres {host} 5432" in render_quadlet(normalized)
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["db%h", "db$HOME", "${HOST}", "db host", "db\nhost", "-db", "db;rm", 'db"x', "db`id`"],
+)
+def test_postgres_readiness_host_rejects_systemd_and_expansion_unsafe_values(host):
+    with pytest.raises(AnsibleFilterError, match="literal IP address or DNS hostname"):
+        PODMAN.podman_service_normalize(rootless_service(), "readiness", "/opt", [], {"host": host, "port": 5432})
+
+
+def test_postgres_readiness_template_escapes_specifier_and_variable_markers():
+    normalized = PODMAN.podman_service_normalize(
+        rootless_service(),
+        "readiness",
+        "/opt",
+        [],
+        {"host": "192.0.2.46", "port": 5432},
+    )
+    normalized["postgres_startup"] = {"host": "db%h$HOME", "port": 5432}
+    rendered = render_quadlet(normalized)
+    assert "ExecStartPre=/usr/local/bin/skynet-require-postgres db%%h$$HOME 5432" in rendered
+
+
+def test_postgres_readiness_helper_install_runs_during_drift():
+    from ansible_task_cases import walk_tasks
+
+    tasks = yaml.safe_load((REPO_ROOT / "ansible/roles/podman_services/tasks/main.yml").read_text())
+    install = next(
+        task for task in walk_tasks(tasks) if task["name"] == "Podman services | Install the bounded PostgreSQL startup readiness verifier"
+    )
+    assert "podman_services_common_action in ['deploy', 'update', 'recreate', 'drift', 'bootstrap']" in install["when"]
+    assert {"deploy", "update", "recreate", "drift", "bootstrap"} <= set(install["tags"])
+
+
 def test_infisical_declares_readiness_through_the_managed_postgres_provider():
     defaults = yaml.safe_load((REPO_ROOT / "ansible/roles/infisical/defaults/main.yml").read_text())
     service = next(item for item in defaults["infisical_podman_services"] if item["name"] == "{{ infisical_name }}")
@@ -135,10 +199,11 @@ def test_infisical_declares_readiness_through_the_managed_postgres_provider():
     assert postgres["startup_readiness"] is True
     assert "infisical_postgres_host" in postgres["host"]
     assert "infisical_postgres_port" in postgres["port"]
-    target = COMMON.service_common_postgres_startup_target(
+    target = PODMAN.podman_postgres_startup_target(
         {"enable": False, "startup_readiness": True, "host": "192.0.2.46", "port": 5432},
         None,
         None,
+        "rootless",
     )
     normalized = PODMAN.podman_service_normalize(
         {
@@ -179,7 +244,7 @@ def tcp_server(handler, *, delay=0.0, prelistener=None):
                 continue
             except OSError:
                 break
-            with connection:
+            with connection, suppress(OSError):
                 handler(connection)
 
     thread = threading.Thread(target=serve, daemon=True)
@@ -287,6 +352,24 @@ def test_postgres_guard_rejects_non_postgresql_protocol_response():
         result = run_guard(port, 0.6)
     assert result.returncode == 1
     assert "did not become ready" in result.stderr
+
+
+@pytest.mark.integration
+def test_postgres_guard_enforces_absolute_deadline_on_trickling_response():
+    def handler(connection):
+        connection.settimeout(1)
+        connection.recv(4096)
+        for byte in PG_AUTH_OK:
+            connection.sendall(bytes([byte]))
+            time.sleep(0.15)
+
+    with tcp_server(handler) as port:
+        started = time.monotonic()
+        result = run_guard(port, 0.6)
+        elapsed = time.monotonic() - started
+    assert result.returncode == 1
+    assert "did not become ready" in result.stderr
+    assert 0.5 <= elapsed < 2.5
 
 
 @pytest.mark.integration

@@ -49,7 +49,12 @@ database credentials, schemas, migrations or PostgreSQL versions.
 Every rootless Podman service with `postgres.enable: true` resolves its
 declared provider address and renders a bounded
 `ExecStartPre=/usr/local/bin/skynet-require-postgres <host> <port>` guard after
-any existing ZFS or NFS startup guards. Infisical declares the same guard with
+any existing ZFS or NFS startup guards. Implicit readiness applies only to
+rootless Podman execution, including bootstrap definition validation; rootful
+Podman and Docker declarations keep their existing behavior. The readiness
+host is validated as a literal IP address or DNS hostname, rejecting systemd
+specifier and variable-expansion characters and escaping those markers in the
+rendered unit. Infisical declares the same guard with
 `postgres.enable: false` and `postgres.startup_readiness: true` so it can keep
 its existing bootstrap database lifecycle while waiting for the same managed
 provider. Client-only declarations such as Adminer do not wait for the

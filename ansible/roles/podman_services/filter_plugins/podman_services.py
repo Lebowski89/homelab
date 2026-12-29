@@ -84,14 +84,29 @@ _SERVICE_COMMON = importlib.util.module_from_spec(_SERVICE_COMMON_SPEC)
 _SERVICE_COMMON_SPEC.loader.exec_module(_SERVICE_COMMON)
 
 
-def podman_postgres_startup_target(postgres: Any, controller_host: Any, inventory_hosts: Any) -> dict[str, Any]:
+def podman_postgres_startup_target(
+    postgres: Any,
+    controller_host: Any,
+    inventory_hosts: Any,
+    execution_mode: str = "rootful",
+) -> dict[str, Any]:
     """Resolve the service-owned PostgreSQL startup target for Podman units.
 
     Independent bootstrap role paths load the Podman role before the common
     role; bridging the common filter keeps PostgreSQL declaration validation in
     its canonical owner while remaining available during Podman normalization.
+    Implicit startup readiness applies only to rootless Podman execution; a
+    rootful service can still request an explicit target for validation, which
+    the adapter rejects as unsupported.
     """
-    return _SERVICE_COMMON.service_common_postgres_startup_target(postgres, controller_host, inventory_hosts)
+    if execution_mode not in {"rootful", "rootless"}:
+        raise AnsibleFilterError("podman_postgres_startup_target execution_mode must be rootful or rootless")
+    return _SERVICE_COMMON.service_common_postgres_startup_target(
+        postgres,
+        controller_host,
+        inventory_hosts,
+        implicit_startup_readiness=execution_mode == "rootless",
+    )
 
 
 def podman_env_file_key(value: Any) -> str:
@@ -1325,13 +1340,34 @@ def _validate_rootless_subset(
             _proper_descendant(path, bind_sources, name=f"{name}.paths_vault.{field}", root_description="a declared rootless bind source")
 
 
+def _postgres_startup_host(value: Any, *, name: str) -> str:
+    host = _nonempty_string(value, name=f"{name}.postgres_startup.host")
+    if len(host) > 253 or host.startswith("-") or any(ord(char) < 33 or ord(char) == 127 or char in "%$" for char in host):
+        raise AnsibleFilterError(
+            f"{name}.postgres_startup.host must be a literal IP address or DNS hostname "
+            "without systemd specifiers, variable expansion, or whitespace"
+        )
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels):
+        raise AnsibleFilterError(
+            f"{name}.postgres_startup.host must be a literal IP address or DNS hostname "
+            "without systemd specifiers, variable expansion, or whitespace"
+        )
+    return host
+
+
 def _postgres_startup(value: Any, *, name: str, execution_mode: str) -> dict[str, Any]:
     if value is None or (isinstance(value, Mapping) and not value):
         return {}
     startup = _as_mapping(value, name=f"{name}.postgres_startup")
     if set(startup) != {"host", "port"}:
         raise AnsibleFilterError(f"{name}.postgres_startup must contain exactly host and port")
-    host = _nonempty_string(startup["host"], name=f"{name}.postgres_startup.host")
+    host = _postgres_startup_host(startup["host"], name=name)
     port = _integer(startup["port"], name=f"{name}.postgres_startup.port")
     if not 1 <= port <= 65535:
         raise AnsibleFilterError(f"{name}.postgres_startup.port must be an integer from 1 through 65535")

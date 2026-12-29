@@ -515,7 +515,7 @@ targets an inventory-derived or explicit host address.
 | `postgres.password_var` | Identifier string | No | `postgres_pass` | Both | `service_common` | Current-service Infisical login-password variable. |
 | `postgres.host` | Non-empty string | No | None | Both | `service_common` | Explicit address; mutually exclusive with `host_inventory`. |
 | `postgres.host_inventory` | Inventory hostname | No | Controller host | Both | `service_common` | Resolves `local_ip` from exactly this host; mutually exclusive with `host`. |
-| `postgres.startup_readiness` | Strict Boolean-like | No | `postgres.enable` | Both | `service_common` | Adds the bounded rootless Podman startup protocol guard for the resolved provider endpoint; supported by the Podman adapter only. |
+| `postgres.startup_readiness` | Strict Boolean-like | No | `false` (`postgres.enable` implicitly for rootless Podman) | Both | `service_common` | Adds the bounded rootless Podman startup protocol guard for the resolved provider endpoint; supported by the Podman adapter only. Rootful Podman and Docker declarations keep their existing behavior. |
 
 Enabled definitions must declare both credential variables in their effective
 `infisical.secrets_map`. Live deploy/update/recreate/bootstrap ensures databases
@@ -533,9 +533,13 @@ destinations keep their explicit database lifecycle and do not acquire
 automatic protected controller provider grants; deleting the service entry
 itself is not an automatic withdrawal path.
 
-Rootless Podman services with startup readiness enabled render a bounded
-`/usr/local/bin/skynet-require-postgres <host> <port>` `ExecStartPre` guard
-after their existing storage guards. It runs inside each service's own
+Rootless Podman services with startup readiness enabled (explicitly, or
+implicitly from `postgres.enable: true` for rootless execution only) render a
+bounded `/usr/local/bin/skynet-require-postgres <host> <port>` `ExecStartPre`
+guard after their existing storage guards. Rootful Podman and Docker behavior
+is unchanged. The resolved host must be a literal IP address or DNS hostname;
+systemd specifiers and variable-expansion characters are rejected and escaped
+in the rendered unit. It runs inside each service's own
 rootless user manager and waits for an actual PostgreSQL protocol response
 through the managed provider, not merely an open TCP port. The guard uses a
 60-second deadline with exponential backoff and no initial fixed delay; an

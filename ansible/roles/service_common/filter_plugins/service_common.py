@@ -374,6 +374,8 @@ def _postgres_config_base(
     postgres: Any,
     controller_host: Any,
     inventory_hosts: Any,
+    *,
+    implicit_startup_readiness: bool = False,
 ) -> dict[str, Any]:
     """Validate shared PostgreSQL declaration fields and resolve its target."""
     config = _mapping(postgres, name="service_common_service.postgres")
@@ -393,10 +395,15 @@ def _postgres_config_base(
 
     enabled = _strict_bool(config.get("enable", False), name="service_common_service.postgres.enable")
     client = _strict_bool(config.get("client", False), name="service_common_service.postgres.client")
-    startup_readiness = _strict_bool(
-        config.get("startup_readiness", enabled),
-        name="service_common_service.postgres.startup_readiness",
-    )
+    if "startup_readiness" in config:
+        startup_readiness = _strict_bool(
+            config["startup_readiness"],
+            name="service_common_service.postgres.startup_readiness",
+        )
+    elif implicit_startup_readiness:
+        startup_readiness = enabled
+    else:
+        startup_readiness = False
     raw_databases = config.get("databases", [])
     if isinstance(raw_databases, str):
         databases = [_nonempty_text(raw_databases, name="service_common_service.postgres.databases")]
@@ -456,14 +463,28 @@ def service_common_postgres_startup_target(
     postgres: Any,
     controller_host: Any,
     inventory_hosts: Any,
+    *,
+    implicit_startup_readiness: bool = False,
 ) -> dict[str, Any]:
     """Resolve the bounded rootless startup readiness target for PostgreSQL.
+
+    ``implicit_startup_readiness`` opts into the default ``enable`` behaviour
+    for runtimes that support the startup guard (rootless Podman). Callers for
+    other runtime modes leave it false unless the declaration explicitly sets
+    ``startup_readiness: true``.
 
     Returns an empty mapping when startup readiness is disabled. Otherwise
     the resolved provider address and port are returned for the runtime adapter
     to render into its startup guard.
     """
-    normalized = _postgres_config_base(postgres, controller_host, inventory_hosts)
+    if type(implicit_startup_readiness) is not bool:
+        raise AnsibleFilterError("service_common_postgres_startup_target implicit_startup_readiness must be boolean")
+    normalized = _postgres_config_base(
+        postgres,
+        controller_host,
+        inventory_hosts,
+        implicit_startup_readiness=implicit_startup_readiness,
+    )
     if not normalized["startup_readiness"]:
         return {}
     return {"host": normalized["host"], "port": normalized["port"]}

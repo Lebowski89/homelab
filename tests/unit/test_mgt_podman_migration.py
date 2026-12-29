@@ -276,7 +276,7 @@ def test_rootless_postgres_services_require_bounded_provider_readiness_guard():
         if not entry["enabled"] or entry["runtime"] != "podman" or entry.get("dispatch_host") != "rocky":
             continue
         cfg = resolve(CATALOG.service_catalog_merge_target(catalog()[entry["name"]], entry.get("target")), variables)
-        target = COMMON.service_common_postgres_startup_target(cfg.get("postgres", {}), "rocky", variables["hostvars"])
+        target = PODMAN.podman_postgres_startup_target(cfg.get("postgres", {}), "rocky", variables["hostvars"], "rootless")
         normalized = PODMAN.podman_service_normalize(cfg, entry["name"], "/opt", [], target)
         quadlet = render_container(normalized)
         if entry["name"] == "adminer":
@@ -709,6 +709,81 @@ def test_bootstrap_registers_adapter_filters_without_catalog_preconditions(tmp_p
         assert result.returncode != 0, output
         assert "deploy.hosts" in output, output
         assert "No filter named" not in output
+
+
+@pytest.mark.integration
+def test_bootstrap_validation_applies_implicit_postgres_readiness_only_to_rootless(tmp_path):
+    postgres = {"enable": True, "databases": ["app"], "host": "192.0.2.46"}
+    rootful = {
+        "runtime": "podman",
+        "name": "fake-rootful",
+        "image": "registry.example.invalid/rootful:1.0",
+        "deploy": {"hosts": "localhost", "execution": {"mode": "rootful"}},
+        "postgres": postgres,
+    }
+    rootless = {
+        "runtime": "podman",
+        "name": "fake-rootless",
+        "image": "registry.example.invalid/rootless:1.0",
+        "named_networks": {"fake-rootless": {"driver": "bridge", "external": False}},
+        "deploy": {
+            "type": "container",
+            "hosts": "localhost",
+            "execution": {"mode": "rootless", "host_user": "podman-fake-rootless"},
+        },
+        "postgres": postgres,
+    }
+    play = [
+        {
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "tasks": [
+                {
+                    "name": "Validate rootful bootstrap definition",
+                    "ansible.builtin.include_role": {"name": "podman_services", "tasks_from": "validate_definitions"},
+                    "vars": {"podman_services_bootstrap_definitions": [rootful]},
+                },
+                {
+                    "name": "Require no implicit rootful readiness guard",
+                    "ansible.builtin.assert": {"that": ["podman_services_bootstrap_validated.postgres_startup == {}"]},
+                },
+                {
+                    "name": "Validate rootless bootstrap definition",
+                    "ansible.builtin.include_role": {"name": "podman_services", "tasks_from": "validate_definitions"},
+                    "vars": {"podman_services_bootstrap_definitions": [rootless]},
+                },
+                {
+                    "name": "Require rootless readiness guard target",
+                    "ansible.builtin.assert": {
+                        "that": [
+                            "podman_services_bootstrap_validated.postgres_startup.host == '192.0.2.46'",
+                            "podman_services_bootstrap_validated.postgres_startup.port == 5432",
+                        ]
+                    },
+                },
+            ],
+        }
+    ]
+    path = tmp_path / "bootstrap-readiness.yml"
+    path.write_text(yaml.safe_dump(play))
+    config = tmp_path / "ansible.cfg"
+    config.write_text(
+        f"[defaults]\nroles_path={ROOT}/ansible/roles\naction_plugins={ROOT}/ansible/action_plugins\n"
+        f"library={ROOT}/ansible/library\ninventory=localhost,\nstdout_callback=default\n"
+    )
+    result = subprocess.run(
+        [str(Path(sys.executable).with_name("ansible-playbook")), "-i", "localhost,", str(path), "--check"],
+        env=dict(
+            os.environ,
+            ANSIBLE_CONFIG=str(config),
+            ANSIBLE_LOCAL_TEMP=str(tmp_path / "local"),
+            ANSIBLE_REMOTE_TEMP=str(tmp_path / "remote"),
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_bootstrap_and_shared_network_lifecycle_guards_and_tag_propagation():

@@ -38,7 +38,7 @@ def test_default_inventory_host_resolves_local_ip_and_defaults():
     assert result == {
         "enable": True,
         "client": False,
-        "startup_readiness": True,
+        "startup_readiness": False,
         "databases": ["app"],
         "port": 5432,
         "user_var": "postgres_user",
@@ -306,20 +306,27 @@ def test_adapter_reset_prevents_previous_values_satisfying_later_omitted_declara
         normalize(later_service["postgres"], values=later_adapter_values)
 
 
-def startup_target(postgres, *, controller="manager", hostvars=None):
+def startup_target(postgres, *, controller="manager", hostvars=None, implicit=False):
     return service_common.service_common_postgres_startup_target(
         postgres,
         controller,
         {"manager": {"local_ip": "192.0.2.10"}, "rocky": {"local_ip": "192.0.2.46"}} if hostvars is None else hostvars,
+        implicit_startup_readiness=implicit,
     )
 
 
-def test_startup_target_defaults_to_enabled_and_resolves_provider():
-    assert startup_target({"enable": True, "databases": "app"}) == {"host": "192.0.2.10", "port": 5432}
-    assert startup_target({"enable": True, "databases": "app", "host_inventory": "rocky"}) == {
+def test_startup_target_requires_explicit_rootless_opt_in_for_implicit_readiness():
+    assert startup_target({"enable": True, "databases": "app"}) == {}
+    assert startup_target({"enable": True, "databases": "app"}, implicit=True) == {"host": "192.0.2.10", "port": 5432}
+    assert startup_target({"enable": True, "databases": "app", "host_inventory": "rocky"}, implicit=True) == {
         "host": "192.0.2.46",
         "port": 5432,
     }
+
+
+def test_normalization_leaves_implicit_startup_readiness_disabled_for_other_runtimes():
+    assert normalize({"enable": True, "databases": "app"})["startup_readiness"] is False
+    assert startup_target({"enable": True, "databases": "app"}) == {}
 
 
 def test_access_only_and_disabled_postgres_do_not_require_startup_readiness():
@@ -339,6 +346,12 @@ def test_explicit_startup_readiness_resolves_disabled_declaration():
         hostvars=None,
     )
     assert result == {"host": "192.0.2.46", "port": 15432}
+    assert (
+        normalize({"enable": False, "startup_readiness": True, "host": "192.0.2.46", "port": 15432}, hostvars={}, values={})[
+            "startup_readiness"
+        ]
+        is True
+    )
 
 
 @pytest.mark.parametrize("value", [None, 2, -1, "", "sometimes", [], {}])

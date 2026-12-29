@@ -34,7 +34,8 @@
         podman_services_service_cfg.postgres | default({})
         | podman_postgres_startup_target(
             podman_services_common_context.controller_host,
-            hostvars
+            hostvars,
+            ((podman_services_service_cfg.get('deploy') or {}).get('execution') or {}).get('mode', 'rootful')
           )
       }}
   tags: [deploy, update, remove, recreate, drift, bootstrap]

@@ -304,7 +304,7 @@
 
     - name: Podman services | Install the bounded PostgreSQL startup readiness verifier
       when:
-        - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+        - podman_services_common_action in ['deploy', 'update', 'recreate', 'drift', 'bootstrap']
         - podman_services_service.postgres_startup.host is defined
       ansible.builtin.copy:
         src: skynet-require-postgres
@@ -313,7 +313,7 @@
         group: root
         mode: "0755"
         setype: _default
-      tags: [deploy, update, recreate, bootstrap]
+      tags: [deploy, update, recreate, drift, bootstrap]
 
     - name: Podman services | Check the native NFS mount before preparing application files
       when:
