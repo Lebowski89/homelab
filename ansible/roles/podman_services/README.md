@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/29 |
+| Readme update        | 2026/12/30 |
 
 
 
@@ -314,7 +314,8 @@ batch. A changed desired account must not hide the old writer's manager. |
 | ---- | ------ | -------------- | -----| -------- |
 | Init ¦ Validate selected service configuration | ansible.builtin.assert | False |  |  |
 | Init ¦ Store container host defaults | ansible.builtin.set_fact | False |  |  |
-| Init ¦ Resolve PostgreSQL startup readiness target | ansible.builtin.set_fact | False |  |  |
+| Init ¦ Clear PostgreSQL startup readiness target for execution-only preparation | ansible.builtin.set_fact | True |  |  |
+| Init ¦ Resolve PostgreSQL startup readiness target | ansible.builtin.set_fact | True |  |  |
 | Init ¦ Validate host-owned ZFS startup requirements | ansible.builtin.set_fact | False |  | Drift can rewrite Quadlets even when it does not prepare application storage. |
 | Init ¦ Build Podman service settings | ansible.builtin.set_fact | False |  |  |
 | Init ¦ Set systemd service name | ansible.builtin.set_fact | False |  |  |
