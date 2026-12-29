@@ -556,11 +556,23 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage optional boot ¦ Inspect optional boot timer unit file | ansible.builtin.stat | False |
 | Storage optional boot ¦ Inspect optional boot service unit file | ansible.builtin.stat | False |
 | Storage optional boot ¦ Inspect optional boot configuration file | ansible.builtin.stat | False |
-| Storage optional boot ¦ Preview disabled optional boot retirement in check mode | ansible.builtin.debug | True |
-| Storage optional boot ¦ Retire disabled optional boot automation | block | True |
+| Storage optional boot ¦ Validate and retire managed optional boot artifacts | block | True |
+| Storage optional boot ¦ Require existing optional boot artifacts to be regular files | ansible.builtin.assert | True |
+| Storage optional boot ¦ Slurp optional boot timer unit file when present | ansible.builtin.slurp | True |
+| Storage optional boot ¦ Slurp optional boot service unit file when present | ansible.builtin.slurp | True |
+| Storage optional boot ¦ Slurp optional boot configuration file when present | ansible.builtin.slurp | True |
+| Storage optional boot ¦ Verify optional boot timer content markers | ansible.builtin.assert | True |
+| Storage optional boot ¦ Verify optional boot service content markers | ansible.builtin.assert | True |
+| Storage optional boot ¦ Verify optional boot configuration content markers | ansible.builtin.assert | True |
+| Storage optional boot ¦ Preview validated disabled optional boot retirement in check mode | ansible.builtin.debug | True |
+| Storage optional boot ¦ Require root-owned mode and ownership for existing artifacts | ansible.builtin.assert | True |
+| Storage optional boot ¦ Inspect optional boot service state before retirement | ansible.builtin.command | True |
+| Storage optional boot ¦ Require optional boot service idle and unqueued before retirement | ansible.builtin.assert | True |
 | Storage optional boot ¦ Disable and stop only the optional boot timer unit | ansible.builtin.systemd_service | True |
-| Storage optional boot ¦ Remove managed optional boot units and configuration | ansible.builtin.file | False |
-| Storage optional boot ¦ Reload systemd after removing optional boot unit files | ansible.builtin.systemd_service | True |
+| Storage optional boot ¦ Inspect optional boot service state after stopping the timer | ansible.builtin.command | True |
+| Storage optional boot ¦ Require optional boot service idle and unqueued after timer stop | ansible.builtin.assert | True |
+| Storage optional boot ¦ Remove verified optional boot artifacts non-recursively | ansible.builtin.command | True |
+| Storage optional boot ¦ Reload systemd after unlinking optional boot unit files | ansible.builtin.systemd_service | True |
 
 #### File: tasks/storage_optional_boot_validate.yml
 
