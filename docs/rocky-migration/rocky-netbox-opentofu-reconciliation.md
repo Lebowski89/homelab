@@ -7,7 +7,9 @@ state, Proxmox VM configuration, VM100/VM104, cloud-init media, snapshots or
 DNS records. The separately approved Gate B provider output-only update and
 workstation/Adminer operations completed on 29 December 2026; see the live
 completion record below and [Rocky source infrastructure retirement](rocky-source-retirement.md).
-Gates C through F remain unapproved. Apply any provider-side change only after
+Gate C completed on 29 December 2026 (see the Gate C completion record and
+[Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md));
+Gates D through F remain unapproved. Apply any provider-side change only after
 separate explicit authorization and a reviewed dry run (`tofu plan`) with
 preserved rollback material.
 
@@ -28,10 +30,10 @@ Proxmox, NetBox or provider APIs.
 | Rocky NetBox `container_host_appdata_root` | Repository private input sample and accepted NetBox/private state use `/mnt/firecuda/appdata` | Accepted runtime and 28 December generated inventory return `/mnt/firecuda/appdata` | Preserve the accepted value and revalidate generated inventory before any future provider plan. |
 | Rocky NetBox `container_host_data_root` | Repository private input sample and accepted state use `/mnt/matrix/data` | Accepted runtime and 28 December generated inventory return `/mnt/matrix/data` | Preserve the accepted value together with the appdata root. |
 | Rocky native tags | `terraform/netbox/locals.tf` declares `technitium_native` in addition to keepalived, DNS and container tags | 28 December inventory has `tags_technitium_native` on dns03 and Rocky | Preserve Rocky's native tag assignment; reconcile any provider drift only through a reviewed plan and verify `skynet limit rocky check technitium-native` selects it. |
-| Controller/Swarm tag ownership | Rocky has `service_controller`; the controller tag is removed from mgt. Legacy source tags remain pending cleanup | 28 December inventory has `tags_service_controller` only on Rocky; `tags_swarm` on mgt and Unraid, manager on mgt and worker on Unraid; legacy haproxy/dns/keepalived tags remain on source/peer hosts | Preserve legacy identities until their managed cleanup is complete; review Swarm worker/manager and other legacy tag removal only in the later approved cleanup. |
+| Controller/Swarm tag ownership | Rocky has `service_controller`; the controller tag is removed from mgt. Legacy source tags remain pending cleanup | 29 December inventory has `tags_service_controller` only on Rocky; `tags_keepalived` on dns03, Plex and Rocky only (mgt `keepalived` removed by Gate C/PR #851); `tags_swarm` still on mgt and Unraid, manager on mgt and worker on Unraid; legacy haproxy/dns/swarm tags remain on source hosts | Preserve remaining legacy identities until later approved cleanup; review Swarm worker/manager and other legacy tag removal only in approved cleanup. |
 | Legacy Technitium primary | The `technitium:technitium_primary` Podman target is disabled. Native DNS and the containerised secondary retain their existing placement. | Rocky provides native DNS; Fedora Plex runs the active containerised secondary. The legacy primary declaration/source state are retained for rollback. | Follow the explicit rollback configuration below; selecting or limiting a source host alone does not change placement or runtime configuration. |
 | Fedora platform | NetBox declares `fedora-server-45` and assigns it to `plex`; the existing platform was adopted into state | Fedora Plex is active with the accepted read-only Rocky NFS mount and DNS/VRRP/monitoring/backup functions | Preserve the Fedora platform and Plex assignment; do not apply a plan that would create or replace it. |
-| DNS records | `terraform/technitium/internal-dns` defaults target Rocky (`technitium_server_host = "rocky"`, `traefik_host = "rocky"`) | Rocky holds native DNS/listeners and accepted VIPs; 29 December verified all 45 managed application A records resolve to `.46` through both VIPs and the primary; local Technitium state still contains stale `.48` records and lacks matching live record IDs | Do not apply the current provider plan (45 creates); reconcile state/provider representation through a separately approved private workflow after fresh DNS backup/restore proof. No live DNS record change is currently required for those 45 answers. |
+| DNS records | `terraform/technitium/internal-dns` defaults target Rocky (`technitium_server_host = "rocky"`, `traefik_host = "rocky"`) | Rocky holds native DNS/listeners and accepted VIPs; 29 December verified all 45 managed application A records resolve to `.46` through both VIPs and all peers; Gate C reconciled authoritative state by `state rm` + import of the same 45 addresses from live `.46` records | Full-refresh plan is 46/46 no-op resources with no output changes; state lineage/serial and `Tofu`/cluster tokens preserved; no live DNS record mutation occurred. |
 | NetBox remote state | `enable_netbox_remote_state = false` in the recorded private Proxmox context | No live provider contact during reconciliation | Re-enable only for an authorised read-only plan with an approved snapshot path and no state writes. |
 
 ### Legacy DNS rollback configuration
@@ -257,38 +259,40 @@ workstation/Adminer provider steps after the 28 December preparation review.
    runner was active with HTTP 200 connectivity. No Gate C DNS/VRRP change,
    provider resource change or source shutdown was performed.
 
-### Remaining Gate C preparation findings
+### Gate C completion findings (29 December 2026)
 
 - Protected Technitium API connectivity was verified through loopback-only SSH
   tunnels (no firewall exposure). The installed provider `0.4.0` matches A
-  records in `Read` by `domain` + `ip_address`; the state's old `.48` entries no
-  longer match live `.46` records, so normal refresh produced 45 creates.
-  In an isolated private copy, removing only the 45 stale state instances and
-  importing the same addresses from the live `.46` records produced identical
-  identities, TTL 300, zone and fields; outputs derived `.46` with no tunnel
-  address; and a full-refresh plan was 46/46 no-op resources with no output
-  changes. Authoritative state remains untouched pending approval; do not apply
-  the pre-reconciliation create/update plans. The exact authoritative-state
-  procedure, reviewed single-device NetBox `keepalived` tag plan, Technitium
-  cluster/stale-token findings and refreshed pre-execution baseline are in
+  records in `Read` by `domain` + `ip_address`; the old `.48` state identities
+  no longer matched live `.46` records, producing 45 creates under normal
+  refresh. Authoritative reconciliation removed only the 45 stale state
+  instances and imported the same 45 addresses from the live `.46` records:
+  lineage preserved, serial 34 → 80, 45 records/unchanged zone, derived `.46`
+  outputs with no tunnel address, and a full-refresh 46/46 no-op resource plan
+  with four no-op outputs. Live records/TTL/SOA remained unchanged and the
+  temporary override/tunnel were removed.
+- NetBox PR #851 merged as `436c873b`; the reviewed single-device provider
+  update removed only `keepalived` from mgt, preserved all other tags, and
+  generated inventory now has `tags_keepalived = dns03, plex, rocky`.
+- Gate C DNS/VRRP withdrawal, firewalld cleanup, mgt Keepalived disable and
+  final acceptance are recorded in
   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
+  The `HomePage` API token remains referenced by the migrated Homepage widget
+  and was retained rather than revoked.
 
 ### Remaining acceptance requirements
 
 - **Adminer authenticated database acceptance:** the scoped firewall/rootless
-  caller path and qualified TCP handshake are now applied and verified. An
+  caller path and qualified TCP handshake are applied and verified. An
   authenticated read-only query using operator-supplied database credentials
   remains a separate operator acceptance check; no database credentials or
   privileges were changed. Do not broaden firewall/database access.
-- **Gate C DNS/VRRP withdrawal:** backup/restore evidence and the exact
-  withdrawal/rollback plan are prepared, but no DNS, Keepalived, firewalld or
-  NetBox `keepalived` tag change has been executed. See
-  [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
+- **Gate D dormant Swarm/legacy mgt withdrawal:** plan prepared but not
+  executed; see [Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md).
 - **Other accepted gates:** post-Gate-A reboot validation, authenticated IRC
-  sessions, UniFi update-policy management, Gate D dormant Swarm/service
-  withdrawal, Gate E legacy inventory cleanup and Gate F VM104 shutdown remain
-  pending separate approvals. Keep legacy mgt recovery access/records until
-  those gates complete.
+  sessions, UniFi update-policy management, Gate E legacy inventory cleanup
+  and Gate F VM104 shutdown remain pending separate approvals. Keep legacy mgt
+  recovery access/records and recovery artifacts until those gates complete.
 
 ## Rollback and safety boundary
 

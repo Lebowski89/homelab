@@ -14,14 +14,15 @@ transitions, accepted UniFi/controller evidence, clearing the abandoned
 reservation and the approved Gate B output-only/workstation/Adminer operations
 recorded below.
 
-**29 December closeout status: NO-GO for retiring VM104/VM100 yet; Gate A
-complete; Gate B complete; Gate C preparation complete; Gate C execution
-awaits explicit approval.** PR #848 (accepted pins, deferred UniFi
-update-policy handling and managed firewall proofs) merged as `a8dc8066`; PR
-#849 (legacy worker decoupling and source preparation) merged as `89c7f0f5`;
-PR #850 (Rocky controller and Adminer provider preparation) merged as
-`8e7a6c52`. Draft PR #827 carries this retirement runbook and updates the
-closeout documents with Gate B completion and Gate C preparation. A read-only
+**29 December closeout status: NO-GO for retiring VM104/VM100 yet; Gate A,
+Gate B and Gate C complete; Gate D withdrawal plan prepared but not executed.**
+PR #848 (accepted pins, deferred UniFi update-policy handling and managed
+firewall proofs) merged as `a8dc8066`; PR #849 (legacy worker decoupling and
+source preparation) merged as `89c7f0f5`; PR #850 (Rocky controller and
+Adminer provider preparation) merged as `8e7a6c52`; PR #851 (mgt `keepalived`
+tag removal) merged as `436c873b`. Draft PR #827 carries this retirement
+runbook and carries Gate B completion, Gate C completion and the Gate D
+withdrawal plan. A read-only
 refresh at **2026-12-28 21:46 AEDT** confirmed the accepted boot, backup,
 firewall, Molecule and application states below remained in place. The approved
 **Gate A** retirement completed on **28 December 2026 at 22:28 AEDT**: the
@@ -53,15 +54,26 @@ unchanged DB auth/privileges. Gate B acceptance checks passed for firewall
 compliance, application health, DNS/VRRP answers, monitoring (only the expected
 sleeping-workstation target down), NFS, PostgreSQL streaming, backup timers and
 fresh restore validation, Forgejo runner connectivity and firewall regression.
-**Gate C preparation** then refreshed protected DNS backup/restore evidence,
-resolved Technitium API access through a temporary loopback SSH tunnel,
-inventoried remaining `.48` consumers and produced the exact withdrawal and
-rollback plan. No Gate C or later-gate live mutation, DNS zone change, VRRP
-change, provider resource change, reboot, source-VM change, disk/snapshot
-removal or source shutdown occurred. Remaining live mutations still require
-separate explicit approvals: Gate C (DNS/VRRP/peer withdrawal), Gate D (legacy
-Swarm/service withdrawal), Gate E (final inventory cleanup), Gate F (final
-VM104 shutdown), and any post-Gate-A reboot validation.
+**Gate C completed on 29 December 2026:** authoritative Technitium state was
+reconciled by removing only the 45 stale record instances and importing the
+same 45 addresses from the live `.46` records (lineage preserved, serial 34 →
+80, full-refresh 46/46 no-op resources/four no-op outputs, no live DNS change);
+PR #851 merged as `436c873b` and the reviewed NetBox update removed only the
+mgt `keepalived` tag, leaving `tags_keepalived` on dns03/Plex/Rocky; Rocky,
+Plex and dns03 Keepalived configs/VRRP rules and obsolete `.48` firewall
+allowances were withdrawn one peer at a time with VIP/DNS verification after
+each change (Rocky `.53`, Plex `.54`, dns03 standby); mgt Keepalived was
+disabled with config preserved; the migrated Homepage widget still references
+the `HomePage` API token so it was retained rather than revoked; final
+acceptance passed for all 45 records/TTL 300/SOA 148 through both VIPs and all
+three peers, unchanged certificate/SPKI baselines, VRRP/health scripts,
+firewall compliance, monitoring and nine HTTPS application endpoints. Gate C
+made no source-VM shutdown, disk/snapshot removal, reboot, Patroni HBA, Swarm
+or monitoring cleanup mutation. Gate D plan is prepared in
+[Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md) but not
+executed; remaining live mutations still require separate explicit approvals:
+Gate D (legacy Swarm/service withdrawal), Gate E (final inventory cleanup),
+Gate F (final VM104 shutdown), and any post-Gate-A reboot validation.
 
 ## Application moves
 
@@ -309,24 +321,33 @@ permission to remove live NetBox identities early.
   caller with unchanged DB auth/privileges. Full acceptance evidence and
   rollback artifacts are captured privately and summarized in
   [Rocky NetBox and OpenTofu reconciliation](rocky-netbox-opentofu-reconciliation.md).
-  Gate C preparation then refreshed protected restore evidence (latest
-  recovery point sampled-restored successfully; native-config export verified),
-  resolved loopback-only Technitium API/provider connectivity, identified the
-  provider `SameKey` IP-state mismatch that made live `.46` records render as 45
-  creates, and proved the supported `state rm` + import reconciliation in an
-  isolated private copy: 45 exact addresses/domains/TTL 300/zone preserved,
-  derived `.46` outputs with no tunnel address, full-refresh no-op plan with
-  46/46 no-op resources, and unchanged live SOA/answers. Authoritative state
-  remains untouched pending approval. Prepared the reviewed NetBox plan (one
-  device update removing only the `keepalived` tag from mgt and one
-  `hosts_by_tag` output), verified cluster membership through the supported
-  Technitium API (only dns01 `.46`, dns02 `.59`, dns03 `.81`; no mgt node;
-  stale `HomePage` API token last seen from `.48`), captured scoped rollback
-  configs and refreshed the pre-execution baseline (VIPs, 45 records through
-  all peers, fresh restore, working replacement Proxmox token). The exact
-  withdrawal procedure is in
+  **Gate C completed on 29 December 2026:** authoritative Technitium state
+  reconciliation removed only the 45 stale record instances and imported the
+  same 45 resource addresses from the existing live `.46` records (lineage
+  preserved, serial 34 → 80, 45 records/TTL 300/zone preserved, no tunnel
+  address in state, full-refresh 46/46 no-op resources and four no-op outputs,
+  live SOA 148 and all 45 answers unchanged). PR #851 merged as `436c873b`;
+  the reviewed NetBox plan changed only `netbox_device.hosts["mgt"]`, removing
+  only `keepalived` and preserving all other tags; generated inventory
+  confirmed `tags_keepalived` is dns03, Plex and Rocky only. Rocky, Plex and
+  dns03 were withdrawn from mgt `.48` one peer at a time with configuration
+  validation and verified VIP/authoritative DNS continuity; Rocky owns `.53`,
+  Plex owns `.54`, dns03 remains standby. Obsolete `.48` firewall allowances
+  were removed from Rocky (VRRP + 53443), Plex (VRRP + 9100 + active
+  `skn-host-dc36070e` 53443 policy) and confirmed absent on dns03; managed
+  Rocky firewall policy/helper remain unchanged and compliant. Inactive mgt
+  Keepalived was disabled while its configuration was preserved. The migrated
+  Homepage Technitium widget still references the `HomePage` API token at
+  `192.168.80.46:5380`, so that token was retained and documented for later
+  reconciliation (not revoked); `Tofu` and cluster `skynet` tokens remain
+  intact. Final acceptance passed for all 45 records through both VIPs and all
+  three peers (TTL 300, SOA 148), unchanged TLS fingerprint/SPKI baselines,
+  VRRP/health scripts, firewall compliance, monitoring (77/78 up, only expected
+  sleeping blacktop) and all nine sampled HTTPS application endpoints HTTP
+  200. The complete record is in
   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
-  No Gate C mutation or authoritative state mutation was executed.
+  **Gate D plan is prepared but not executed** in
+  [Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md).
 - **Repository management-dependency cleanup:** `opentofu_primary_manager`
   now resolves from inventory-discovered `services_controller_host` and the role
   uses canonical `opentofu_controller_host` with legacy override compatibility;
@@ -343,56 +364,56 @@ permission to remove live NetBox identities early.
 
 ### DNS, VIPs and VRRP
 
-- Rocky native `dns.service` and `keepalived.service` remain active on Rocky,
-  dns03 and Plex. On 29 December all 45 managed application A records resolved
-  to `192.168.80.46` with TTL 300 and SOA serial 148 through both VIPs
-  `.53`/`.54` and directly through Rocky `.46`, Plex `.59` and dns03 `.81` (45/45
-  each). Rocky owns `.53`; Plex owns `.54`; dns03 is active standby with no VIP;
-  mgt Keepalived is inactive with no VIP and no port 53. The repository
-  Technitium defaults target Rocky, while local state still contains old `.48`
-  values. The provider `0.4.0` `Read` matches A records by IP identity, so old
-  `.48` state entries appear absent and the default plan proposes 45 creates.
-- Technitium OpenTofu reconciliation is proven in an isolated private copy
-  without authoritative state or live DNS mutation: removing only the 45 stale
-  state instances and importing the same 45 addresses from the existing live
-  `.46` records restores state with identical values/TTL 300/zone, derived `.46`
-  outputs, no tunnel address in state/outputs, and a full-refresh 46/46 no-op
-  plan. Authoritative state remains untouched pending approval; never apply the
-  45-create plan or a live DNS update plan.
-- Gate C backup/recovery proof is refreshed: the latest protected `rocky-apps`
-  recovery point (`2026-12-28T18:40:39Z`) was sampled-restored successfully on
-  Plex at `2026-12-29T02:39:40Z`; an isolated restore of its native-config export
-  verified 174 `etc/dns/*` entries, 2 `etc/keepalived/*` entries, 167 DNS config
-  files, 7 zone files and non-empty DNS certificate/config/Keepalived files.
-  Private scoped rollback captures for Rocky, dns03, Plex and mgt match current
-  Keepalived files hash-for-hash.
-- Technitium supported API reports cluster nodes only `dns01.skynet` `.46`
-  (Primary), `dns02.skynet` `.59` (Secondary) and `dns03.skynet` `.81`
-  (Secondary); no `mgt`/`.48` node exists. `/api/admin/sessions/list` shows the
-  valid `Tofu` token, cluster `skynet` token and one stale `HomePage` API token
-  with lastSeenRemoteAddress `192.168.80.48` on all three nodes. Gate C will
-  delete only that stale token through the supported sessions API and verify
-  the active tokens remain; never hand-edit `auth.config`.
-- The reviewed NetBox keepalived-tag plan in an isolated copy removes only the
-  `keepalived` tag from `mgt`: `0 to add, 1 to change, 0 to destroy`; only
-  `netbox_device.hosts["mgt"]` updates (11 other tags retained) and
-  `hosts_by_tag.keepalived` loses only mgt. Prepared private rollback/plans and
-  the exact Gate C sequence are in
+- Gate C completed on 29 December 2026: Rocky owns `.53`, Plex owns `.54`,
+  dns03 is enabled/active standby with no VIP, and mgt Keepalived is
+  disabled/inactive with no VIP or port 53. Rocky/Plex/dns03 Keepalived configs
+  contain no `.48` peer; Rocky/Plex/dns03 health scripts pass. All 45 managed
+  application A records resolve to `192.168.80.46` with TTL 300 and SOA serial
+  148 through both VIPs and directly through Rocky `.46`, Plex `.59` and dns03
+  `.81` (45/45 each). Cert fingerprints/SPKI hashes match pre-change baseline.
+- Authoritative Technitium state reconciliation removed only the 45 stale
+  `.48` record instances and imported the same 45 addresses from live `.46`
+  records: lineage preserved, serial 34 → 80, 45 records/TTL 300/zone preserved,
+  derived `.46` outputs, no tunnel address in state/outputs, and full-refresh
+  46/46 resource no-op plan with four output no-ops. Live DNS remained unchanged;
+  temporary tunnel/provider override were removed. No pre-reconciliation create
+  or update plan was applied.
+- Gate C backup/recovery proof: latest protected `rocky-apps` recovery point
+  (`2026-12-28T18:40:39Z`) was sampled-restored successfully at
+  `2026-12-29T02:39:40Z`; isolated native-config export restore verified 174
+  `etc/dns/*`, 2 `etc/keepalived/*`, 167 DNS config files, 7 zone files and
+  key files non-empty. Private scoped rollback captures for Rocky, dns03, Plex
+  and mgt match preserved Keepalived files; mgt config hash preserved.
+- Technitium supported API reports only `dns01.skynet` `.46` (Primary),
+  `dns02.skynet` `.59` (Secondary) and `dns03.skynet` `.81` (Secondary), all
+  connected; no mgt/.48 node. Sessions show `Tofu`, cluster `skynet`, and the
+  `HomePage` API token. The migrated Homepage Technitium widget still references
+  the `HomePage` token at `http://192.168.80.46:5380`, so it was retained (not
+  revoked) and documented for later reconciliation; `Tofu`/`skynet` intact.
+- PR #851 merged (`436c873b`); reviewed NetBox apply changed only
+  `netbox_device.hosts["mgt"]` removing only `keepalived` (`0 add, 1 change,
+  0 destroy`) and generated inventory has `tags_keepalived` = dns03, Plex,
+  Rocky. Obsolete `.48` firewall allowances removed from Rocky (VRRP + 53443)
+  and Plex (VRRP + 9100 + active `skn-host-dc36070e` 53443 policy); dns03 has
+  none; managed Rocky firewall policy/helper unchanged and compliant.
+- Remaining `.48`/legacy consumers outside Gate C are NetBox mgt device/tags,
+  Prometheus mgt targets, Patroni `.48/32` HBA trust, mgt legacy rootless
+  HAProxy listeners 5432/18405, dormant Swarm manager config, and retained
+  HomePage API token; replacement Proxmox token verified API 200 without
+  rotation. Full Gate C evidence is in
   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
-  Remaining `.48` consumers/trust paths also include Rocky `.48` VRRP/53443 and
-  Plex `.48` VRRP/9100/53443 host-listener policy, NetBox mgt device/inventory
-  tags, Prometheus mgt targets, Patroni `.48/32` HBA trust, legacy mgt HAProxy
-  listeners 5432/18405 and dormant Swarm manager config. Replacement Proxmox
-  token already verified read-only API HTTP 200 without rotation.
-- The exact bounded Gate C withdrawal plan and scoped rollback procedure are in
-  [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
-  No Gate C mutation or authoritative state mutation has been executed. Do not
-  transfer both VIPs together, overwrite zones, edit binary Technitium config,
-  alter Patroni HBA, restart PostgreSQL/Patroni, retire Swarm/source artifacts,
-  shut down VM104/VM100 or remove recovery material in Gate C.
 
 ### Dormant Swarm and legacy mgt services
 
+- **Gate D exact withdrawal plan is prepared and not executed** in
+  [Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md). The 29
+  December read-only refresh confirmed mgt remains sole ready Swarm manager
+  with 26 services/23 stacks (all zero running containers or replicas), legacy
+  rootless `podman-haproxy` UID 1011 `haproxy.service` listening on `.48:5432`
+  and `.48:18405`, failed rootful `alloy-mgt.service` (exit 137), and no
+  established connections on those HAProxy listeners. Plan scope and rollback
+  captures are recorded there; no Swarm, HAProxy, `alloy-mgt` or legacy mgt
+  service mutation was executed during Gate C.
 - The 28 December source audit and 21:46 internal dependency refresh confirmed
   mgt is the sole ready Swarm manager, 26 services exist, zero containers or
   active replicas run, `blackbox-exporter` and `technitium-secondary` remain
@@ -536,43 +557,46 @@ controller/writer.
    unexpectedly rotated Proxmox token was recovered safely into private inputs;
    Adminer's exact scoped protected PostgreSQL firewall caller was applied and
    verified with no DB auth/privilege change. Full evidence, rollback artifacts,
-   acceptance checks and the Gate C preparation findings are recorded in
+   acceptance checks and the Gate C completion evidence are recorded in
    [Rocky NetBox and OpenTofu reconciliation](rocky-netbox-opentofu-reconciliation.md)
    and [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
    No provider resource apply, replacement, destruct, VM recreation, disk/PCI
    change, DNS change, Fedora creation or source-VM change occurred. Keep legacy
    inventory identities until cleanup.
-4. **Approval Gate C — DNS, VRRP and mgt peer withdrawal (preparation complete;
-   execution awaits explicit approval).** Pre-execution baseline refreshed:
-   Rocky owns `.53`, Plex owns `.54`, dns03 is standby; all 45 records resolve
-   `.46` TTL 300/SOA 148 through both VIPs and Rocky/Plex/dns03 (45/45 each);
-   latest protected recovery point `2026-12-28T18:40:39Z` sampled-restored
-   successfully at `2026-12-29T02:39:40Z` with native-config restore verifying
-   174 `etc/dns/*` entries, 2 Keepalived entries, 167 DNS files and 7 zones;
-   replacement Proxmox token authenticates read-only HTTP 200 without rotation;
-   rollback Keepalived captures match current files. The provider `0.4.0`
-   `SameKey` IP identity explains the 45 creates; isolated `state rm` + import of
-   the same 45 addresses from live `.46` records produced identical identities/
-   TTL 300/zone, `.46` outputs, no tunnel address in state, and a full-refresh
-   46/46 no-op plan. Authoritative state remains untouched. Supported Technitium
-   API confirms only dns01 `.46`/dns02 `.59`/dns03 `.81` cluster members and one
-   stale `HomePage` API token last seen from `.48`; prepared NetBox plan updates
-   only mgt's `keepalived` tag removal (`0 add, 1 change, 0 destroy`). All other
-   `.48` consumers remain inventoried for Gate C or later gates. The exact
-   bounded plan and scoped rollback in
-   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md)
-   covers the authoritative state procedure, stale-token deletion, Plex policy
-   reconciliation, NetBox tag removal, per-peer Keepalived updates, scoped
-   firewalld removal and full verification. No Gate C mutation or authoritative
-   state mutation is authorized or executed by this preparation record.
-5. **Approval Gate D — dormant Swarm and legacy mgt service withdrawal.** With
-   recovery captures and zero-client/no-`.48` database evidence, retire only
-   the dormant Swarm metadata/workloads and legacy rootless HAProxy listeners or
-   failed `alloy-mgt.service` through supported paths, preserving fail-closed
-   guards and recovery data. Verify Rocky active services, Fedora Plex `.59`
-   functions, DNS/VRRP, monitoring, backup timers and NFS remain healthy. Roll
-   back by restoring the recorded definition/unit/config and re-verifying before
-   any further action.
+4. **Approval Gate C — DNS, VRRP and mgt peer withdrawal (complete,
+   29 December 2026).** Authoritative Technitium state reconciliation completed
+   via `state rm` + import of the same 45 record addresses from live `.46`
+   records: lineage preserved, serial 34 → 80, 45 records/TTL 300/zone unchanged,
+   derived `.46` outputs, no tunnel address in state, final full-refresh plan
+   46/46 resource no-ops and four no-op outputs; live SOA 148 and all 45 answers
+   unchanged; override/tunnel removed. PR #851 merged (`436c873b`) and its
+   reviewed single-device NetBox plan removed only `keepalived` from mgt;
+   generated inventory confirmed `tags_keepalived` = dns03/Plex/Rocky. Rocky,
+   Plex and dns03 Keepalived configs were updated one peer at a time to remove
+   `.48`; obsolete `.48` firewall rules were removed from Rocky and Plex (and
+   confirmed absent on dns03); Plex `skn-host-dc36070e` active policy was
+   reconciled to remove `.48 -> 53443/tcp`; mgt Keepalived was disabled and its
+   configuration preserved. The migrated Homepage widget still references the
+   `HomePage` API token, so it was retained rather than revoked. Final acceptance
+   passed: Rocky `.53`/Plex `.54`, dns03 standby; all 45 `.46` TTL 300/SOA 148
+   through both VIPs and all three peers; certificate/SPKI baselines unchanged;
+   health scripts pass; managed firewall compliant and unchanged; monitoring
+   77/78 up (only expected sleeping blacktop); nine sampled HTTPS app endpoints
+   HTTP 200; `Tofu`/`skynet`/`HomePage` sessions preserved. Full record:
+   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
+5. **Approval Gate D — dormant Swarm and legacy mgt service withdrawal
+   (plan prepared; execution awaits explicit approval).** The exact plan in
+   [Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md) covers
+   private `/var/lib/docker/swarm`, config/drop-in and unit captures; zero-task
+   and zero-`.48`-database-client preflight; removal of all 23 dormant stacks /
+   26 services and their configs/secrets/networks while preserving volumes;
+   Swarm leave; scoped retirement of the legacy rootless `podman-haproxy`
+   `haproxy.service` Quadlet/listeners on `.48:5432`/`:18405` and failed rootful
+   `alloy-mgt.service`; verification of Rocky active provider/apps/DNS/VRRP/
+   monitoring/backups/NFS; and scoped rollback. Native `alloy.service`/
+   `node_exporter.service`, monitoring target cleanup, Patroni HBA `.48`, legacy
+   NetBox tags/inventory and VM104 shutdown remain separate later approvals.
+   No Gate D mutation has been executed.
 6. **Approval Gate E — final legacy inventory cleanup.** After managed cleanup
    is complete and all callers/mappings are accounted for, obtain separate
    approval to remove obsolete legacy tags/roles (including the Unraid storage
@@ -592,12 +616,12 @@ controller/writer.
    state/procedure; physical deletion, disk disposal, snapshot removal or USB
    retirement requires yet another explicit decision.
 
-**Final GO/NO-GO:** Gate A and Gate B are complete, and Gate C preparation is
-complete for operator review. **NO-GO to execute Gate C DNS/VRRP/peer withdrawal,
-apply any Gate C provider/state change, retire Swarm/legacy protection or shut
-down VM104/VM100 now.** All remaining live mutations require the explicit
-approvals named above and must not be interpreted as completed by repository
-validation or preparation evidence.
+**Final GO/NO-GO:** Gate A, Gate B and Gate C are complete; Gate D plan is
+prepared for operator review. **NO-GO to execute Gate D Swarm/legacy mgt service
+withdrawal, retire Patroni HBA or monitoring protection, remove legacy NetBox
+inventory, or shut down VM104/VM100 now.** All remaining live mutations require
+the explicit approvals named above and must not be interpreted as completed by
+repository validation or preparation evidence.
 
 ## Final mgt-to-Rocky naming reconciliation (managed post-shutdown cleanup)
 

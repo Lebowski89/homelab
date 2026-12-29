@@ -1,16 +1,21 @@
 # Rocky DNS, Keepalived and Technitium reconciliation
 
-This runbook records the accepted native DNS state, the 29 December 2026
-Gate C preparation evidence and the exact proposed Gate C withdrawal/rollback
-plan for Rocky VM9100. It does not change live DNS synchronization, zones,
-certificates, VIP ownership, NetBox/OpenTofu state or firewall rules. No Gate C
-mutation has been executed; the source DNS hosts and fallback artifacts remain
-intact until separate approval.
+This runbook records the accepted native DNS state, the Gate C preparation
+evidence, the exact withdrawal procedure and the **Gate C completion record
+(29 December 2026)** for Rocky VM9100. Gate C is complete: authoritative
+Technitium state was reconciled without DNS record mutation, the obsolete mgt
+`keepalived` tag was removed through reviewed NetBox management after PR #851
+merged, active peers were withdrawn from mgt one at a time with verification,
+the obsolete `.48` firewall allowances were removed, and inactive mgt
+Keepalived was disabled with rollback data preserved. Gate D remains
+unexecuted.
 
 ## Observed live state
 
 Read-only checks on Rocky on 2026-12-24, refreshed on 2026-12-28, and extended
-across all three DNS peers for Gate C preparation on 2026-12-29, found:
+across all three DNS peers for Gate C preparation on 2026-12-29, found the
+following pre-withdrawal state (the final post-Gate-C verified state is in the
+completion record below):
 
 - `dns.service` runs the native Technitium RPM portable application from
   `/opt/technitium/dns/DnsServerApp.dll /etc/dns` as `dns-server`, with the
@@ -226,14 +231,15 @@ and blacktop operator/peer paths intact. Verify any future change with both
 runtime and permanent firewalld queries; do not use firewalld Direct rules or
 flowtables.
 
-## Exact proposed Gate C withdrawal and rollback plan (not executed)
+## Gate C withdrawal procedure and completion record
 
-No step below has been executed. Gate C requires separate explicit approval.
-Never transfer both VIPs together, restart PostgreSQL/Patroni, edit binary
-Technitium config files by hand, overwrite live zones, print private key
-material, shut down VM104/VM100, or remove source disks/snapshots/recovery
-points. Use the private pre-Gate-C captures (`rollback-captures`) and fresh
-backup/recovery evidence recorded above.
+The procedure below was executed under explicit Gate C approval on 29 December
+2026; the completion record follows the steps. Gate D remains unexecuted and
+requires separate approval. Never transfer both VIPs together, restart
+PostgreSQL/Patroni, edit binary Technitium config files by hand, overwrite live
+zones, print private key material, shut down VM104/VM100, or remove source
+disks/snapshots/recovery points. Use the private pre-Gate-C captures
+(`rollback-captures`) and fresh backup/recovery evidence recorded above.
 
 ### 1. Preflight and rollback baseline
 
@@ -270,13 +276,14 @@ backup/recovery evidence recorded above.
   copies until verification completes.
 - Through the authenticated Technitium admin/API (loopback-only tunnels), the
   cluster state is confirmed as only dns01/`.46` (Primary), dns02/`.59`
-  (Secondary) and dns03/`.81` (Secondary). Delete only the stale `HomePage` API
-  token whose lastSeenRemoteAddress is `192.168.80.48` using the supported
-  `/api/admin/sessions/delete?partialToken=...` endpoint (partial token read
-  from sessions/list; same partial token across the cluster), and verify on all
-  three nodes that only the valid `Tofu` and cluster `skynet` tokens remain.
-  Never hand-edit `/etc/dns/auth.config`; preserve `/etc/dns` backups and do not
-  delete the valid `Tofu` or cluster tokens.
+  (Secondary) and dns03/`.81` (Secondary). The `HomePage` API token was
+  investigated before any revocation: the migrated Homepage Technitium widget
+  (`services.yaml` lines 203–204) still references the `HomePage` token key
+  against `http://192.168.80.46:5380` (the current key value matches the
+  `HomePage` partial token and not the `Tofu`/`skynet` token matches). It is
+  **retained** as still referenced and documented for later reconciliation;
+  the valid `Tofu` and cluster `skynet` tokens and `/etc/dns/auth.config` were
+  not modified.
 - Reconcile the Plex Technitium secondary host-listener declaration using the
   supported service path after reviewing `skynet check technitium`: the
   declaration already omits mgt, and the approved deploy should remove the
@@ -364,6 +371,66 @@ backup/recovery evidence recorded above.
   approved provider/backup workflow; never overwrite live zones blindly. Keep
   source VM104, mgt legacy service listeners and all recovery points intact
   until the ordered later gates authorize cleanup.
+
+### Gate C completion record (29 December 2026)
+
+- **Authoritative Technitium state reconciliation completed:** exclusive state
+  locking and private pre-change state/backup copies were captured; lineage
+  remained `c0ccfae7-1c38-ee13-6efa-6220d2bda455` and serial advanced 34 → 80.
+  The 45 stale record instances were removed and the same 45 resource
+  addresses were imported from the live `.46` records using a temporary
+  loopback-only tunnel and private untracked provider override. Validation
+  confirmed 45 records with identical domains/types/TTL 300/zone/non-IP
+  fields, unchanged zone, derived `.46` outputs, no tunnel address in state,
+  and a full-refresh plan with 46/46 resource no-ops and four no-op outputs.
+  Live records/TTL/SOA serial 148 were unchanged; override and tunnel were
+  removed and the authoritative state remains no-op.
+- **NetBox membership completed:** PR #851 merged as `436c873b`; the reviewed
+  plan changed only `netbox_device.hosts["mgt"]` (`0 add, 1 change, 0 destroy`),
+  removing only `keepalived` while retaining the other 11 tags; post-apply plan
+  was a no-op. Generated inventory confirmed `tags_keepalived` contains only
+  `dns03`, `plex`, and `rocky`.
+- **Keepalived/VRRP withdrawal completed peer-by-peer:**
+  - Rocky: supported native `skynet limit rocky deploy keepalived` updated the
+    config, retired `.48` runtime/permanent owned VRRP rules, updated ownership
+    metadata and restarted Keepalived; managed firewall policy/helper hashes
+    stayed equal to pre-capture.
+  - Plex: because the host's Python 3.15 is incompatible with the current
+    Ansible module runtime, the equivalent scoped change was applied with
+    config validation (`keepalived --config-test --use-file`), captured
+    rollback, removal of `.48` from both peer lists, removal of the owned `.48`
+    VRRP runtime/permanent rules and the unowned stale `.48 -> 9100/tcp` rule,
+    metadata update retaining the four valid peer rules, and Keepalived
+    restart. The installed `skynet-host-listeners` supported helper applied the
+    desired `technitium-secondary` listener plan and removed `.48 -> 53443/tcp`
+    from active `skn-host-dc36070e` without restarting the service.
+  - dns03: validated scoped Keepalived config change removed `.48` from both
+    peer lists and restarted Keepalived; no `.48` nft/ufw rule exists.
+  - Rocky's explicit `.48 -> 53443/tcp` rich rule was removed in runtime and
+    permanent firewalld; no `.48` rich rules remain on Rocky or Plex.
+  - Each restart briefly moved a VIP to the surviving peer and converged back
+    to Rocky `.53` / Plex `.54`; both VIPs and all 45 authoritative answers
+    remained served throughout.
+- **mgt fallback:** `keepalived.service` was disabled (`enabled -> disabled`,
+  already inactive) with its configuration preserved hash-for-hash; no DNS VIP,
+  no port 53 listener, and rollback capture retained.
+- **Homepage token decision:** the migrated Homepage Technitium widget still
+  references the `HomePage` API token at `http://192.168.80.46:5380`; the key
+  matches the `HomePage` partial token. It is therefore retained and
+  documented for later reconciliation, not revoked; `Tofu` and cluster `skynet`
+  tokens remain intact.
+- **Final acceptance:** all 45 `.46` records with TTL 300 and SOA serial 148
+  resolved through both VIPs and all three peers (45/45 each); cluster TLS
+  certificate fingerprints and SPKI hashes matched the pre-Gate-C baseline for
+  all three peers; Keepalived remained enabled/active on Rocky/Plex/dns03,
+  health scripts passed on all three, mgt remained disabled/inactive; managed
+  firewall check returned `compliant: true`, families `[4, 6]`, `pending: []`,
+  `rules_compliant: true`; monitoring showed 78 active targets/77 up with only
+  the expected sleeping blacktop target down; all nine sampled HTTPS
+  application endpoints returned HTTP 200; supported Technitium API still
+  reported only dns01/dns02/dns03 connected with `Tofu`, `skynet` and retained
+  `HomePage` sessions. No rollback was required; all private backup/rollback
+  artifacts remain preserved.
 
 ## Certificate, zone and recovery scope
 
