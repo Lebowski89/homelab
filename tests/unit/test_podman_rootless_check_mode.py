@@ -1649,3 +1649,77 @@ def test_drift_rewrites_quadlets_with_host_zfs_startup_guards(tmp_path, mode):
     assert "Image=registry.example.invalid/synthetic:1.0" in rendered
     assert "ExecStartPre=/usr/local/bin/skynet-require-zfs firecuda/appdata /opt /opt" in rendered
     assert ("RequiresMountsFor=/opt" in rendered) == (mode == "rootful")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("setting", "account_exists", "uid", "ordered_units", "success"),
+    [
+        (True, True, "24137", ["user@24137.service"], True),
+        (True, True, "24137", [], False),
+        (True, False, "24137", ["user@24137.service"], True),
+        (True, False, None, ["user@24137.service"], False),
+        (False, True, "24137", [], True),
+        ("true", True, "24137", ["user@24137.service"], False),
+    ],
+)
+def test_managed_storage_boot_ordering_fails_closed_before_rootless_account_mutation(
+    tmp_path, setting, account_exists, uid, ordered_units, success
+):
+    execution_path = REPO_ROOT / "ansible/roles/podman_services/tasks/sub_tasks/execution.yml"
+    tasks = yaml.safe_load(execution_path.read_text())
+    task_names = [task["name"] for task in tasks]
+    validation_tasks = [
+        task
+        for task in tasks
+        if task["name"]
+        in (
+            "Execution | Validate managed storage boot ordering setting",
+            "Execution | Require rootless account ordering after managed storage boot",
+        )
+    ]
+    assert len(validation_tasks) == 2
+    for task in validation_tasks:
+        assert {"deploy", "update", "recreate", "bootstrap"} <= set(task["tags"])
+    assert (
+        task_names.index("Execution | Check selected rootless account")
+        < task_names.index("Execution | Validate managed storage boot ordering setting")
+        < task_names.index("Execution | Require rootless account ordering after managed storage boot")
+        < task_names.index("Execution | Ensure execution state directory exists")
+        < task_names.index("Execution | Create dedicated rootless primary group")
+    )
+
+    execution = {"mode": "rootless", "host_user": "podman-synthetic"}
+    if uid is not None:
+        execution["host_id"] = int(uid)
+    facts = {"getent_passwd": {}, "getent_group": {}}
+    if account_exists:
+        facts["getent_passwd"]["podman-synthetic"] = [
+            "x",
+            str(uid),
+            str(uid),
+            "",
+            "/var/lib/podman-synthetic",
+            "/sbin/nologin",
+        ]
+        facts["getent_group"]["podman-synthetic"] = ["x", str(uid), ""]
+    result = run_local_playbook(
+        tmp_path,
+        [
+            {
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "vars": {
+                    "ansible_facts": facts,
+                    "podman_services_execution": execution,
+                    "podman_services_common_action": "deploy",
+                    "system_storage_boot_enabled": setting,
+                    "system_storage_boot_before_units": ordered_units,
+                },
+                "tasks": validation_tasks,
+            }
+        ],
+        check_mode=False,
+    )
+    assert (result.returncode == 0) is success, result.stdout + result.stderr

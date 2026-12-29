@@ -70,6 +70,7 @@ thelounge:
     execution:
       mode: rootless
       host_user: podman-thelounge
+      host_id: 24140
       userns:
         mode: keep-id
         uid: "{{ hostvars[services_controller_host].container_host_puid }}"

@@ -141,6 +141,7 @@ prometheus:
     execution:
       mode: rootless
       host_user: podman-prometheus
+      host_id: 1013
       userns:
         mode: keep-id
         uid: "{{ hostvars[services_controller_host].container_host_puid }}"

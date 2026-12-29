@@ -121,6 +121,7 @@ vaultwarden:
     execution:
       mode: rootless
       host_user: podman-vaultwarden
+      host_id: 1018
       userns:
         mode: keep-id
         uid: "{{ hostvars[services_controller_host].container_host_puid }}"

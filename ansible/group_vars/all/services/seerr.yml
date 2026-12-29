@@ -93,6 +93,7 @@ seerr:
     execution:
       mode: rootless
       host_user: podman-seerr
+      host_id: 1015
       userns:
         mode: keep-id
         uid: "{{ hostvars[services_controller_host].container_host_puid }}"

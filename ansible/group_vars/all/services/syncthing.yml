@@ -59,6 +59,7 @@ syncthing:
     execution:
       mode: rootless
       host_user: podman-syncthing
+      host_id: 24139
       userns:
         mode: keep-id
         uid: "{{ hostvars[services_controller_host].container_host_puid }}"

@@ -105,6 +105,7 @@ authelia:
         execution:
           mode: rootless
           host_user: podman-authelia-redis
+          host_id: 1006
           userns:
             mode: keep-id
             uid: "0"
@@ -270,6 +271,7 @@ authelia:
         execution:
           mode: rootless
           host_user: podman-authelia
+          host_id: 1007
           userns:
             mode: keep-id
             uid: "{{ hostvars[services_controller_host].container_host_puid }}"

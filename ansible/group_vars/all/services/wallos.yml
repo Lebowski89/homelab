@@ -84,6 +84,7 @@ wallos:
     execution:
       mode: rootless
       host_user: podman-wallos
+      host_id: 24138
       userns:
         mode: keep-id
         uid: "82"

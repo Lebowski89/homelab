@@ -346,6 +346,49 @@
     fail_key: false
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+- name: Execution | Validate managed storage boot ordering setting
+  when:
+    - not ansible_check_mode
+    - podman_services_execution.mode == 'rootless'
+    - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+    - system_storage_boot_enabled is defined
+  ansible.builtin.assert:
+    that:
+      - system_storage_boot_enabled is boolean
+    fail_msg: >-
+      system_storage_boot_enabled must be a boolean before ordering rootless
+      accounts after managed storage boot.
+  tags: [deploy, update, recreate, bootstrap]
+
+- name: Execution | Require rootless account ordering after managed storage boot
+  when:
+    - not ansible_check_mode
+    - podman_services_execution.mode == 'rootless'
+    - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
+    - system_storage_boot_enabled is defined
+    - system_storage_boot_enabled is boolean
+    - system_storage_boot_enabled
+  vars:
+    podman_services_storage_boot_order_uid: >-
+      {{
+        ansible_facts.getent_passwd[podman_services_execution.host_user][1]
+        if ansible_facts.getent_passwd.get(podman_services_execution.host_user) is not none
+        else podman_services_execution.host_id | default('')
+      }}
+  ansible.builtin.assert:
+    that:
+      - system_storage_boot_before_units is sequence
+      - system_storage_boot_before_units is not string
+      - system_storage_boot_before_units is not mapping
+      - podman_services_storage_boot_order_uid | string | length > 0
+      - ('user@' ~ podman_services_storage_boot_order_uid ~ '.service') in system_storage_boot_before_units
+    fail_msg: >-
+      Rootless account {{ podman_services_execution.host_user }} (UID
+      {{ podman_services_storage_boot_order_uid | default('undeclared') }})
+      must be ordered by system_storage_boot_before_units before its service
+      can start.
+  tags: [deploy, update, recreate, bootstrap]
+
 - name: Execution | Check selected rootless primary group
   when:
     - not ansible_check_mode

@@ -107,6 +107,7 @@ autobrr:
     execution:
       mode: rootless
       host_user: podman-autobrr
+      host_id: 24142
       userns:
         mode: keep-id
         uid: "{{ hostvars[services_controller_host].container_host_puid }}"

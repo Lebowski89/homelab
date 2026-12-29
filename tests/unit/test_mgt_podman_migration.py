@@ -277,6 +277,7 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
     variables = context() | {"services_controller_host": "rocky", "inventory_hostname": "rocky"}
     variables["local_ip"] = variables["hostvars"]["rocky"]["local_ip"]
     held, rootful_networks, automatic = set(), set(), set()
+    rootless_accounts, rootless_uids = {}, {}
     items = [
         entry
         for entry in catalog_items(services, "rocky")
@@ -286,6 +287,13 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
         cfg = resolve(CATALOG.service_catalog_merge_target(services[entry["name"]], entry.get("target")), variables)
         service = PODMAN.podman_service_normalize(cfg, entry["name"], guards[0]["path"], guards)
         execution = service["execution"]
+        if execution["mode"] == "rootless":
+            assert "host_id" in execution, f"{entry['name']} rootless execution must declare an explicit host_id for boot ordering"
+            assert rootless_accounts.setdefault(execution["host_user"], execution["host_id"]) == execution["host_id"]
+            assert rootless_uids.setdefault(execution["host_id"], execution["host_user"]) == execution["host_user"]
+            assert f"user@{execution['host_id']}.service" in ordered_units, (
+                f"{entry['name']} user@{execution['host_id']}.service is missing from Rocky system_storage_boot_before_units"
+            )
         templates = ["container.container.j2"]
         if service["network"] and not service["network"]["external"]:
             templates.append("network.network.j2")
@@ -309,10 +317,6 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
                 assert "After=skynet-storage-boot.service" in quadlet
             else:
                 assert "skynet-storage-boot.service" not in quadlet
-                # Accounts without an explicit host_id retain their existing
-                # allocations; their real IDs must be checked before reboot.
-                if "host_id" in execution:
-                    assert f"user@{execution['host_id']}.service" in ordered_units
                 if template == "container.container.j2":
                     if "WantedBy=default.target" in quadlet:
                         automatic.add(service["unit_name"])
@@ -320,6 +324,8 @@ def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
                         held.add(service["unit_name"])
     assert not held
     assert {"sportarr", "unpackerr"} <= automatic
+    for uid in range(24137, 24144):
+        assert f"user@{uid}.service" in ordered_units
     for tags, run_all in [(["update"], True), (["update", "arrs", "torrents"], False)]:
         selected = CATALOG.service_catalog_select(items, tags, run_all=run_all, action="update")["selected"]
         assert {"sportarr", "unpackerr"} <= {entry["name"] for entry in selected}

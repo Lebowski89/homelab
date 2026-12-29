@@ -134,6 +134,13 @@ system_storage_boot_before_units:
   - user@24134.service
   - user@24135.service
   - user@24136.service
+  - user@24137.service
+  - user@24138.service
+  - user@24139.service
+  - user@24140.service
+  - user@24141.service
+  - user@24142.service
+  - user@24143.service
 
 # Isolated receiver for Blacktop's Fedora-media protected mirror. It owns only
 # its approved FireCuda dataset and accepts only the dedicated Blacktop key.

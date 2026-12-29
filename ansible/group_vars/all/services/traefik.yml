@@ -191,6 +191,7 @@ traefik:
     execution:
       mode: rootless
       host_user: podman-traefik
+      host_id: 1026
       userns:
         mode: keep-id
         uid: "0"
