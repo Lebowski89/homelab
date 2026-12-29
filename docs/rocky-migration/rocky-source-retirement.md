@@ -309,13 +309,24 @@ permission to remove live NetBox identities early.
   caller with unchanged DB auth/privileges. Full acceptance evidence and
   rollback artifacts are captured privately and summarized in
   [Rocky NetBox and OpenTofu reconciliation](rocky-netbox-opentofu-reconciliation.md).
-  Gate C preparation then verified a fresh protected restore (including the
-  native `/etc/dns` and Keepalived export), resolved loopback-only Technitium
-  provider connectivity with a read-only plan (finding a create-only 45-record
-  plan that must not be applied), captured scoped rollback configs and produced
-  the exact withdrawal plan in
+  Gate C preparation then refreshed protected restore evidence (latest
+  recovery point sampled-restored successfully; native-config export verified),
+  resolved loopback-only Technitium API/provider connectivity, identified the
+  provider `SameKey` IP-state mismatch that made live `.46` records render as 45
+  creates, and proved the supported `state rm` + import reconciliation in an
+  isolated private copy: 45 exact addresses/domains/TTL 300/zone preserved,
+  derived `.46` outputs with no tunnel address, full-refresh no-op plan with
+  46/46 no-op resources, and unchanged live SOA/answers. Authoritative state
+  remains untouched pending approval. Prepared the reviewed NetBox plan (one
+  device update removing only the `keepalived` tag from mgt and one
+  `hosts_by_tag` output), verified cluster membership through the supported
+  Technitium API (only dns01 `.46`, dns02 `.59`, dns03 `.81`; no mgt node;
+  stale `HomePage` API token last seen from `.48`), captured scoped rollback
+  configs and refreshed the pre-execution baseline (VIPs, 45 records through
+  all peers, fresh restore, working replacement Proxmox token). The exact
+  withdrawal procedure is in
   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
-  No Gate C mutation was executed.
+  No Gate C mutation or authoritative state mutation was executed.
 - **Repository management-dependency cleanup:** `opentofu_primary_manager`
   now resolves from inventory-discovered `services_controller_host` and the role
   uses canonical `opentofu_controller_host` with legacy override compatibility;
@@ -334,40 +345,51 @@ permission to remove live NetBox identities early.
 
 - Rocky native `dns.service` and `keepalived.service` remain active on Rocky,
   dns03 and Plex. On 29 December all 45 managed application A records resolved
-  to Rocky `192.168.80.46` through both VIPs `.53`/`.54`, through Rocky
-  directly, and via `dns01.skynet`. Rocky owns `.53`; Plex owns `.54`; dns03 is
-  active standby with no VIP. The repository Technitium defaults already target
-  Rocky, while local Technitium state/outputs still contain stale `.48` values
-  and lacks matching live record identities. The three live Technitium cluster
-  configs contain `.46/.59/.81` and no `.48`; binary zone/auth files contain
-  packed `.48` bytes requiring API/admin review, not hand-editing.
-- Gate C backup/recovery proof is refreshed: the protected `rocky-apps` recovery
-  point was sampled-restored successfully on Plex on 2026-12-29 04:28 AEDT, and
-  an isolated restore of `exports/rocky-native-config.tar` verified 159
-  `etc/dns/*` entries, 2 `etc/keepalived/*` entries, 152 DNS config files, 7 zone
-  files and non-empty DNS certificate/config/Keepalived files. Private scoped
-  config/firewall rollback captures for Rocky, dns03, Plex and mgt were taken.
-- A temporary loopback-only SSH tunnel resolved protected Technitium API
-  connectivity with an authenticated read-only plan (state hash unchanged), but
-  the plan proposed the zone no-op plus 45 record **creates**, not in-place
-  `.48 -> .46` updates. Do not apply it; reconcile provider/state representation
-  in a separate approved private workflow while preserving the already-correct
-  live `.46` answers and backups.
-- Remaining `.48` consumers/trust paths are inventoried in
-  [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md):
-  Keepalived peer lists on Rocky/dns03/Plex plus the inactive enabled mgt
-  Keepalived config; Rocky firewalld `.48` VRRP/53443 rules; Plex firewalld
-  `.48` VRRP/9100 rules and active `skn-host-dc36070e` `.48` 53443 policy
-  (declaration already omits mgt); NetBox mgt record/inventory tags; Prometheus
-  mgt node-exporter/blackbox targets; Patroni `.48/32` HBA trust; legacy mgt
-  rootless HAProxy listeners 5432/18405; and dormant Swarm manager config. mgt
-  keepalived is enabled but inactive, mgt has no DNS service and port 53 is
-  refused, so no active mgt DNS fallback is running.
+  to `192.168.80.46` with TTL 300 and SOA serial 148 through both VIPs
+  `.53`/`.54` and directly through Rocky `.46`, Plex `.59` and dns03 `.81` (45/45
+  each). Rocky owns `.53`; Plex owns `.54`; dns03 is active standby with no VIP;
+  mgt Keepalived is inactive with no VIP and no port 53. The repository
+  Technitium defaults target Rocky, while local state still contains old `.48`
+  values. The provider `0.4.0` `Read` matches A records by IP identity, so old
+  `.48` state entries appear absent and the default plan proposes 45 creates.
+- Technitium OpenTofu reconciliation is proven in an isolated private copy
+  without authoritative state or live DNS mutation: removing only the 45 stale
+  state instances and importing the same 45 addresses from the existing live
+  `.46` records restores state with identical values/TTL 300/zone, derived `.46`
+  outputs, no tunnel address in state/outputs, and a full-refresh 46/46 no-op
+  plan. Authoritative state remains untouched pending approval; never apply the
+  45-create plan or a live DNS update plan.
+- Gate C backup/recovery proof is refreshed: the latest protected `rocky-apps`
+  recovery point (`2026-12-28T18:40:39Z`) was sampled-restored successfully on
+  Plex at `2026-12-29T02:39:40Z`; an isolated restore of its native-config export
+  verified 174 `etc/dns/*` entries, 2 `etc/keepalived/*` entries, 167 DNS config
+  files, 7 zone files and non-empty DNS certificate/config/Keepalived files.
+  Private scoped rollback captures for Rocky, dns03, Plex and mgt match current
+  Keepalived files hash-for-hash.
+- Technitium supported API reports cluster nodes only `dns01.skynet` `.46`
+  (Primary), `dns02.skynet` `.59` (Secondary) and `dns03.skynet` `.81`
+  (Secondary); no `mgt`/`.48` node exists. `/api/admin/sessions/list` shows the
+  valid `Tofu` token, cluster `skynet` token and one stale `HomePage` API token
+  with lastSeenRemoteAddress `192.168.80.48` on all three nodes. Gate C will
+  delete only that stale token through the supported sessions API and verify
+  the active tokens remain; never hand-edit `auth.config`.
+- The reviewed NetBox keepalived-tag plan in an isolated copy removes only the
+  `keepalived` tag from `mgt`: `0 to add, 1 to change, 0 to destroy`; only
+  `netbox_device.hosts["mgt"]` updates (11 other tags retained) and
+  `hosts_by_tag.keepalived` loses only mgt. Prepared private rollback/plans and
+  the exact Gate C sequence are in
+  [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
+  Remaining `.48` consumers/trust paths also include Rocky `.48` VRRP/53443 and
+  Plex `.48` VRRP/9100/53443 host-listener policy, NetBox mgt device/inventory
+  tags, Prometheus mgt targets, Patroni `.48/32` HBA trust, legacy mgt HAProxy
+  listeners 5432/18405 and dormant Swarm manager config. Replacement Proxmox
+  token already verified read-only API HTTP 200 without rotation.
 - The exact bounded Gate C withdrawal plan and scoped rollback procedure are in
   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
-  Do not transfer both VIPs together, overwrite zones, edit binary Technitium
-  config, restart PostgreSQL/Patroni, alter HBA trust, retire Swarm/source
-  artifacts, shut down VM104/VM100 or remove recovery material in Gate C.
+  No Gate C mutation or authoritative state mutation has been executed. Do not
+  transfer both VIPs together, overwrite zones, edit binary Technitium config,
+  alter Patroni HBA, restart PostgreSQL/Patroni, retire Swarm/source artifacts,
+  shut down VM104/VM100 or remove recovery material in Gate C.
 
 ### Dormant Swarm and legacy mgt services
 
@@ -521,24 +543,28 @@ controller/writer.
    change, DNS change, Fedora creation or source-VM change occurred. Keep legacy
    inventory identities until cleanup.
 4. **Approval Gate C — DNS, VRRP and mgt peer withdrawal (preparation complete;
-   execution awaits explicit approval).** Fresh protected-repository restore
-   validation and isolated native-config restore prove the 28 December recovery
-   point includes `/etc/dns` (159 entries, 152 files, 7 zones) and Keepalived;
-   loopback-only Technitium provider connectivity was verified without exposing
-   port 5380; the read-only provider plan found the zone no-op plus 45 record
-   creates and **must not be applied**. All remaining `.48` consumers are
-   inventoried: Keepalived peers/config on Rocky/dns03/Plex plus enabled-but-
-   inactive mgt; Rocky `.48` VRRP/53443 firewalld rules; Plex `.48` VRRP/9100
-   rules and active `skn-host-dc36070e` `.48` 53443 policy; NetBox mgt record/
-   inventory tags; Prometheus mgt targets; Patroni `.48/32` HBA trust; legacy
-   mgt HAProxy listeners; dormant Swarm manager config; and stale local
-   Technitium state. The exact bounded plan in
+   execution awaits explicit approval).** Pre-execution baseline refreshed:
+   Rocky owns `.53`, Plex owns `.54`, dns03 is standby; all 45 records resolve
+   `.46` TTL 300/SOA 148 through both VIPs and Rocky/Plex/dns03 (45/45 each);
+   latest protected recovery point `2026-12-28T18:40:39Z` sampled-restored
+   successfully at `2026-12-29T02:39:40Z` with native-config restore verifying
+   174 `etc/dns/*` entries, 2 Keepalived entries, 167 DNS files and 7 zones;
+   replacement Proxmox token authenticates read-only HTTP 200 without rotation;
+   rollback Keepalived captures match current files. The provider `0.4.0`
+   `SameKey` IP identity explains the 45 creates; isolated `state rm` + import of
+   the same 45 addresses from live `.46` records produced identical identities/
+   TTL 300/zone, `.46` outputs, no tunnel address in state, and a full-refresh
+   46/46 no-op plan. Authoritative state remains untouched. Supported Technitium
+   API confirms only dns01 `.46`/dns02 `.59`/dns03 `.81` cluster members and one
+   stale `HomePage` API token last seen from `.48`; prepared NetBox plan updates
+   only mgt's `keepalived` tag removal (`0 add, 1 change, 0 destroy`). All other
+   `.48` consumers remain inventoried for Gate C or later gates. The exact
+   bounded plan and scoped rollback in
    [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md)
-   covers private state reconciliation, Technitium/Plex-policy reconciliation,
-   NetBox `keepalived` tag removal, per-peer Keepalived updates verified one at a
-   time, scoped firewalld removal, both-VIP/answer/cert/health/firewall checks
-   and scoped rollback from private captures. No Gate C mutation is authorized
-   by this preparation record.
+   covers the authoritative state procedure, stale-token deletion, Plex policy
+   reconciliation, NetBox tag removal, per-peer Keepalived updates, scoped
+   firewalld removal and full verification. No Gate C mutation or authoritative
+   state mutation is authorized or executed by this preparation record.
 5. **Approval Gate D — dormant Swarm and legacy mgt service withdrawal.** With
    recovery captures and zero-client/no-`.48` database evidence, retire only
    the dormant Swarm metadata/workloads and legacy rootless HAProxy listeners or

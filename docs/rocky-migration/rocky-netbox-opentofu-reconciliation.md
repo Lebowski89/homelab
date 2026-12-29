@@ -259,13 +259,18 @@ workstation/Adminer provider steps after the 28 December preparation review.
 
 ### Remaining Gate C preparation findings
 
-- Protected Technitium API connectivity was verified through a temporary
-  loopback-only SSH tunnel (no firewall exposure). The authenticated read-only
-  OpenTofu plan kept state unchanged and showed the zone no-op plus 45 record
-  **creates**, not in-place updates; live DNS already serves all 45 records at
-  `.46`. Do not apply that plan; Gate C requires an approved private state/
-  provider reconciliation first, plus fresh backup/restore evidence and the
-  exact peer/firewall withdrawal plan in
+- Protected Technitium API connectivity was verified through loopback-only SSH
+  tunnels (no firewall exposure). The installed provider `0.4.0` matches A
+  records in `Read` by `domain` + `ip_address`; the state's old `.48` entries no
+  longer match live `.46` records, so normal refresh produced 45 creates.
+  In an isolated private copy, removing only the 45 stale state instances and
+  importing the same addresses from the live `.46` records produced identical
+  identities, TTL 300, zone and fields; outputs derived `.46` with no tunnel
+  address; and a full-refresh plan was 46/46 no-op resources with no output
+  changes. Authoritative state remains untouched pending approval; do not apply
+  the pre-reconciliation create/update plans. The exact authoritative-state
+  procedure, reviewed single-device NetBox `keepalived` tag plan, Technitium
+  cluster/stale-token findings and refreshed pre-execution baseline are in
   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
 
 ### Remaining acceptance requirements

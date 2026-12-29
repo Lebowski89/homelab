@@ -113,6 +113,97 @@ across all three DNS peers for Gate C preparation on 2026-12-29, found:
   configuration; and stale local Technitium state. Database HBA and legacy
   Swarm/source cleanup remain outside Gate C.
 
+### Technitium OpenTofu state investigation and isolated reconciliation (29 December 2026)
+
+**Root cause of the 45 proposed creates.** The installed
+`kevynb/technitium` provider is `0.4.0`. Its `technitium_record.Read`
+implementation looks for a live record matching the state via `SameKey`, which
+for A records compares `type`, `domain` **and** `ip_address`. The authoritative
+state still contains the 45 A records from the old `.48` primary, while the live
+records already have the same names and TTL 300 at `.46`. Normal refresh cannot
+match the old `.48` key, removes each record from state, and the plan then
+proposes 45 **creates**. `tofu plan -refresh=false` showed the 45 in-place
+`ip_address` updates instead, confirming no live record change is required.
+
+**Isolated-copy reconciliation result.** In a private copy of the Technitium
+root and NetBox state, using a temporary private-only provider URL override to
+a loopback SSH tunnel (provider endpoint override does not change
+`local.technitium_server` or state outputs), the stale 45 record instances were
+removed from the copy state with `tofu state rm` and re-imported into the same
+`technitium_record.service_a["<name>"]` addresses using the provider's supported
+import format `int.nosugarmaxtaste.com:<name>:A:192.168.80.46`. Import performs
+read-only provider reads. Result:
+
+- 45 records before and after, same resource addresses, domains, types, TTL
+  300, zone and all non-IP fields; only state IP identity corrected to the
+  existing live `.46` value. `technitium_zone.internal` remained equal.
+- Outputs became `technitium_server=http://192.168.80.46:5380`,
+  `traefik_ipv4=192.168.80.46`, `zone_name=int.nosugarmaxtaste.com`.
+- No temporary tunnel address exists in the candidate state or outputs.
+- A full-refresh plan through the tunnel returned `No changes. Your
+  infrastructure matches the configuration.` with 46/46 no-op resources and
+  four no-op outputs.
+- Live DNS remained unchanged: SOA serial 148 and all 45 records `.46`, TTL 300.
+
+**Exact authoritative-state reconciliation procedure for approval (not
+executed).** After explicit approval and with backup/restore freshness
+reconfirmed: back up and hash the authoritative
+`terraform/technitium/internal-dns/terraform.tfstate` plus `.backup`; start a
+temporary loopback-only SSH tunnel `127.0.0.1:15380 -> 127.0.0.1:5380`; in the
+authoritative root create a temporary untracked mode-0600 provider URL override
+using only `http://127.0.0.1:15380` and `var.technitium_api_token` (never commit
+it, never expose port 5380 on LAN); verify `tofu state list`; remove only the 45
+stale record instances with `tofu state rm`; import the same 45 addresses with
+`tofu import 'technitium_record.service_a["<name>"]'
+'int.nosugarmaxtaste.com:<name>:A:192.168.80.46'`; verify state JSON has 45
+records/unchanged zone/no `127.0.0.1` string and derived `.46` outputs; require
+a full-refresh `tofu plan` with all 46 resources and all outputs no-op; verify
+SOA serial/45 answers/TTL unchanged; remove the override, close the tunnel and
+retain hashes/evidence. On any failure restore the captured authoritative state,
+remove the override/tunnel and do not proceed. Never apply either the
+pre-reconciliation 45-create or 45-update plan.
+
+### Technitium API membership, stale authentication and baseline refresh
+
+- **Cluster membership through supported API:** `/api/admin/cluster/state`
+  queried through loopback tunnels on Rocky, Plex and dns03 reports the same
+  three nodes: `dns01.skynet` (`192.168.80.46`, Primary/Self on Rocky),
+  `dns02.skynet` (`192.168.80.59`, Secondary/Self on Plex), and `dns03.skynet`
+  (`192.168.80.81`, Secondary/Self on dns03), all Connected to their peers. No
+  `mgt` or `.48` node exists in the cluster.
+- **Stale authentication entry:** `/api/admin/sessions/list` on all three nodes
+  shows the current `Tofu` API token, the active `skynet` cluster API token,
+  and a stale `HomePage` API token whose lastSeenRemoteAddress is
+  `192.168.80.48` (last seen October 2026; same partial token across cluster).
+  Gate C execution should delete only that stale `HomePage` token through the
+  supported `/api/admin/sessions/delete?partialToken=...` endpoint using the
+  partial token returned by the API (never hand-edit `auth.config`), then
+  verify on all three nodes that only the valid `Tofu` and `skynet` tokens
+  remain. Keep `Tofu` and cluster tokens intact.
+- **Reviewed NetBox keepalived-tag plan (not applied):** an isolated netbox root
+  copy with only the `mgt` `base_hosts` tag `"keepalived"` removed produces a
+  plan with `0 to add, 1 to change, 0 to destroy`: only
+  `netbox_device.hosts["mgt"]` updates, removing only `keepalived` while
+  retaining all 11 other tags, and `hosts_by_tag.keepalived` loses `mgt` while
+  retaining dns03/Plex/Rocky. NetBox state hash was unchanged by the plan.
+  Authoritative execution requires the reviewed tracked `locals.tf` one-line
+  removal plus the separately approved provider plan/apply; do not touch other
+  mgt tags/device attributes in Gate C. Rollback re-adds the tag from the
+  captured baseline.
+- **Pre-execution acceptance baseline (29 December 2026 02:38–02:41 UTC):**
+  Rocky owns VIP `.53`, Plex owns VIP `.54`, dns03 is active standby with no
+  VIP; mgt Keepalived is inactive with no VIP and no port 53. All 45 managed A
+  records resolve to `.46` with TTL 300 and SOA serial 148 through both VIPs and
+  directly through Rocky `.46`, Plex `.59` and dns03 `.81` (45/45 each). The
+  latest protected recovery point is `2026-12-28T18:40:39Z`, mirrored
+  successfully; the sampled restore validation was re-run successfully at
+  `2026-12-29T02:39:40Z`, and isolated restore of its native-config export
+  verified 174 `etc/dns/*` entries, 2 Keepalived entries, 167 DNS config files,
+  7 zone files and all key DNS/certificate/Keepalived files non-empty. The
+  replacement Proxmox token authenticates read-only API HTTP 200 without
+  rotation. Rollback Keepalived-config captures still match current Rocky,
+  dns03, Plex and mgt files hash-for-hash.
+
 ## Explicit operator-managed DNS/cluster firewall policy
 
 The current native host-listener contract cannot verify a native process
@@ -164,22 +255,28 @@ backup/recovery evidence recorded above.
 
 ### 2. Technitium DNS/state reconciliation
 
-- Resolve the OpenTofu state/provider mismatch in an isolated private copy
-  first. The current plan is create-only (45 records) because local state lacks
-  matching live record identities; do not apply it. Use a reviewed state/import
-  reconciliation against the existing live `.46` records and require either a
-  no-op or exact in-place change plan that creates no duplicates.
-- Do not change live A-record data unless the reviewed plan proves the exact
-  intended record operation; all 45 live records already answer `.46`. If a
-  provider record operation is later approved, keep the captured local state,
-  backups, and rollback copy, and stop on any create/replace/destroy of
-  unrelated records.
-- Through the authenticated Technitium admin/API (loopback-only tunnel if
-  needed), verify the cluster node list contains only dns01/`.46`,
-  dns02/`.59`, dns03/`.81`; if mgt/.48 appears as a peer or stale API/auth entry,
-  remove only that entry through the supported API/admin workflow. Inspect the
-  packed `.48` bytes in `/etc/dns/auth.config` via the API; never hand-edit
-  binary config. Preserve `/etc/dns` backups.
+- Executing the authoritative Technitium state reconciliation requires explicit
+  approval; follow the exact procedure in
+  [Technitium OpenTofu state investigation and isolated reconciliation](#technitium-opentofu-state-investigation-and-isolated-reconciliation-29-december-2026):
+  back up/hash authoritative state, use a temporary loopback-only tunnel and
+  untracked private provider URL override, `tofu state rm` only the 45 stale
+  record instances, `tofu import` the same 45 resource addresses from the live
+  `.46` records using `int.nosugarmaxtaste.com:<name>:A:192.168.80.46`, validate
+  state contents/outputs/no tunnel address, require a full-refresh no-op plan
+  with 46/46 no-op resources and all outputs no-op, and verify live SOA/answers
+  unchanged. Do not apply the pre-reconciliation create-only or update plan.
+- Do not create, modify or delete any live DNS record in Gate C; all 45 live A
+  records already answer `.46`. Preserve authoritative state/backup and rollback
+  copies until verification completes.
+- Through the authenticated Technitium admin/API (loopback-only tunnels), the
+  cluster state is confirmed as only dns01/`.46` (Primary), dns02/`.59`
+  (Secondary) and dns03/`.81` (Secondary). Delete only the stale `HomePage` API
+  token whose lastSeenRemoteAddress is `192.168.80.48` using the supported
+  `/api/admin/sessions/delete?partialToken=...` endpoint (partial token read
+  from sessions/list; same partial token across the cluster), and verify on all
+  three nodes that only the valid `Tofu` and cluster `skynet` tokens remain.
+  Never hand-edit `/etc/dns/auth.config`; preserve `/etc/dns` backups and do not
+  delete the valid `Tofu` or cluster tokens.
 - Reconcile the Plex Technitium secondary host-listener declaration using the
   supported service path after reviewing `skynet check technitium`: the
   declaration already omits mgt, and the approved deploy should remove the
@@ -189,11 +286,15 @@ backup/recovery evidence recorded above.
 
 ### 3. NetBox peer membership and Keepalived withdrawal
 
-- In a reviewed NetBox provider change, remove only the `keepalived` tag from
-  the retained `mgt` device (keep the device, VM104 fallback record, other
-  legacy tags and closed source history). Capture the pre-change device state.
-  Regenerate inventory and confirm `tags_keepalived` contains dns03, Plex and
-  Rocky only. Rollback re-adds the tag.
+- In the reviewed NetBox management change for approval, remove only the
+  `keepalived` entry from the `mgt` tag list in `terraform/netbox/locals.tf`
+  and run the reviewed `terraform/netbox` plan/apply. The prepared isolated
+  plan changes only `netbox_device.hosts["mgt"]` (`0 to add, 1 to change,
+  0 to destroy`) and `hosts_by_tag.keepalived` loses only `mgt`; all other 11
+  mgt tags, device attributes and records remain unchanged. Regenerate
+  inventory and confirm `tags_keepalived` contains dns03, Plex and Rocky only.
+  Rollback re-adds the tag from the captured baseline. Do not change other mgt
+  tags, device description or inventory records in Gate C.
 - Update the three active peers one host at a time, verifying both VIPs and
   authoritative answers after each: remove `192.168.80.48` from both
   `DNS_VIP_A` and `DNS_VIP_B` `unicast_peer` blocks on Rocky, Plex and dns03.
@@ -211,14 +312,20 @@ backup/recovery evidence recorded above.
 
 - On Rocky, remove the two explicit operator-managed rules for source
   `192.168.80.48/32`: TCP 53443 accept and VRRP protocol 112 accept, in both
-  runtime and permanent configurations (or via the supported Keepalived
-  ownership reconciliation for the VRRP rule plus scoped removal for 53443).
-  Retain dns03, Plex and blacktop Technitium rules.
+  runtime and permanent configurations. Prefer supported Keepalived ownership
+  reconciliation for the VRRP rule; remove the 53443 rule with the exact rich
+  rule `rule family="ipv4" source address="192.168.80.48/32" port port="53443"
+  protocol="tcp" accept` using both `firewall-cmd --remove-rich-rule=...` and
+  `firewall-cmd --permanent --remove-rich-rule=...`, then verify both
+  `--list-rich-rules` and `--permanent --list-rich-rules`. Retain dns03, Plex
+  and blacktop Technitium rules.
 - On Plex, retire the owned `.48` VRRP rule through Keepalived reconciliation;
-  remove the unowned stale `.48 -> 9100/tcp` rule in both runtime and permanent
-  firewalld with a captured rollback copy. Reconcile the active
-  `skn-host-dc36070e` policy to remove `.48 -> 53443/tcp` as above. Retain the
-  `.46` Node Exporter and DNS/VIP policies.
+  remove the unowned stale `.48 -> 9100/tcp` rule with exact rich rule
+  `rule family="ipv4" source address="192.168.80.48/32" port port="9100"
+  protocol="tcp" accept` in both runtime and permanent firewalld with a
+  captured rollback copy. Reconcile the active `skn-host-dc36070e` policy to
+  remove `.48 -> 53443/tcp` through the approved Technitium secondary service
+  path as above. Retain the `.46` Node Exporter and DNS/VIP policies.
 - On dns03, verify no `.48` nft/ufw rule exists (no firewall command change
   expected). Preserve all runtime/permanent lists and policy XML privately.
 
