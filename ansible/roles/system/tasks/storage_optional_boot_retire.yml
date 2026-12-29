@@ -18,15 +18,10 @@
     follow: false
   register: system_storage_optional_boot_config_file
 
-- name: Storage optional boot | Preview disabled optional boot retirement in check mode
-  when:
-    - ansible_check_mode
-    - >-
-      system_storage_optional_boot_timer_file.stat.exists or
-      system_storage_optional_boot_service_file.stat.exists or
-      system_storage_optional_boot_config_file.stat.exists
+- name: Storage optional boot | Validate and retire managed optional boot artifacts
+  when: system_storage_optional_boot_existing_paths | length > 0
   vars:
-    system_storage_optional_boot_present_paths: >-
+    system_storage_optional_boot_existing_paths: >-
       {{ [
         ('/etc/systemd/system/' ~ system_storage_optional_boot_timer_name)
           if system_storage_optional_boot_timer_file.stat.exists else none,
@@ -35,45 +30,206 @@
         system_storage_optional_boot_config_path
           if system_storage_optional_boot_config_file.stat.exists else none
       ] | select | list }}
-  ansible.builtin.debug:
-    msg: >-
-      Would disable and stop optional boot timer
-      {{ '/etc/systemd/system/' ~ system_storage_optional_boot_timer_name }}
-      if present and remove
-      {{ system_storage_optional_boot_present_paths | join(', ') }}.
-      No service stop, pool export, dataset unmount, ZFS property change or
-      active consumer disruption would occur.
-
-- name: Storage optional boot | Retire disabled optional boot automation
-  when:
-    - not ansible_check_mode
-    - >-
-      system_storage_optional_boot_timer_file.stat.exists or
-      system_storage_optional_boot_service_file.stat.exists or
-      system_storage_optional_boot_config_file.stat.exists
+    system_storage_optional_boot_artifact_entries:
+      - path: "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}"
+        stat: "{{ system_storage_optional_boot_timer_file.stat }}"
+      - path: "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}"
+        stat: "{{ system_storage_optional_boot_service_file.stat }}"
+      - path: "{{ system_storage_optional_boot_config_path }}"
+        stat: "{{ system_storage_optional_boot_config_file.stat }}"
   block:
-    - name: Storage optional boot | Disable and stop only the optional boot timer unit
+    - name: Storage optional boot | Require existing optional boot artifacts to be regular files
+      when: system_storage_optional_boot_artifact.stat.exists
+      ansible.builtin.assert:
+        that:
+          - system_storage_optional_boot_artifact.stat.isreg | default(false)
+          - not (system_storage_optional_boot_artifact.stat.islnk | default(false))
+          - not (system_storage_optional_boot_artifact.stat.isdir | default(false))
+        fail_msg: >-
+          Existing optional storage boot artifact {{ system_storage_optional_boot_artifact.path }}
+          is not a regular file; refusing retirement.
+      loop: "{{ system_storage_optional_boot_artifact_entries }}"
+      loop_control:
+        loop_var: system_storage_optional_boot_artifact
+        label: "{{ system_storage_optional_boot_artifact.path }}"
+
+    - name: Storage optional boot | Slurp optional boot timer unit file when present
       when: system_storage_optional_boot_timer_file.stat.exists
+      ansible.builtin.slurp:
+        src: "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}"
+      register: system_storage_optional_boot_timer_slurp
+
+    - name: Storage optional boot | Slurp optional boot service unit file when present
+      when: system_storage_optional_boot_service_file.stat.exists
+      ansible.builtin.slurp:
+        src: "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}"
+      register: system_storage_optional_boot_service_slurp
+
+    - name: Storage optional boot | Slurp optional boot configuration file when present
+      when: system_storage_optional_boot_config_file.stat.exists
+      ansible.builtin.slurp:
+        src: "{{ system_storage_optional_boot_config_path }}"
+      register: system_storage_optional_boot_config_slurp
+
+    - name: Storage optional boot | Verify optional boot timer content markers
+      when: system_storage_optional_boot_timer_file.stat.exists
+      ansible.builtin.assert:
+        that:
+          - >-
+            'Description=Trigger optional ZFS pool import and mount check after boot'
+            in (system_storage_optional_boot_timer_slurp.content | b64decode)
+          - >-
+            ('Unit=' ~ system_storage_optional_boot_unit_name)
+            in (system_storage_optional_boot_timer_slurp.content | b64decode)
+          - >-
+            'WantedBy=timers.target'
+            in (system_storage_optional_boot_timer_slurp.content | b64decode)
+        fail_msg: Existing optional boot timer file does not contain reviewed role markers.
+
+    - name: Storage optional boot | Verify optional boot service content markers
+      when: system_storage_optional_boot_service_file.stat.exists
+      ansible.builtin.assert:
+        that:
+          - >-
+            'Description=Import optional daily-use Rocky ZFS pools and mount reviewed datasets'
+            in (system_storage_optional_boot_service_slurp.content | b64decode)
+          - >-
+            ('ExecStart=' ~ system_storage_boot_helper_path ~ ' ' ~ system_storage_optional_boot_config_path)
+            in (system_storage_optional_boot_service_slurp.content | b64decode)
+          - "'[Install]' not in (system_storage_optional_boot_service_slurp.content | b64decode)"
+        fail_msg: Existing optional boot service file does not contain reviewed role markers.
+
+    - name: Storage optional boot | Verify optional boot configuration content markers
+      when: system_storage_optional_boot_config_file.stat.exists
+      vars:
+        system_storage_optional_boot_config_decoded: >-
+          {{ system_storage_optional_boot_config_slurp.content | b64decode | from_json }}
+      ansible.builtin.assert:
+        that:
+          - system_storage_optional_boot_config_decoded is mapping
+          - system_storage_optional_boot_config_decoded.get('scope') == 'optional'
+          - "'pools' in system_storage_optional_boot_config_decoded"
+          - "'mounts' in system_storage_optional_boot_config_decoded"
+          - >-
+            system_storage_optional_boot_config_decoded.keys()
+            | difference(['scope', 'pools', 'mounts', 'device_wait_seconds']) | length == 0
+        fail_msg: Existing optional boot configuration is not a reviewed optional-scope mapping.
+
+    - name: Storage optional boot | Preview validated disabled optional boot retirement in check mode
+      when: ansible_check_mode
+      ansible.builtin.debug:
+        msg: >-
+          Would disable and stop optional boot timer
+          {{ '/etc/systemd/system/' ~ system_storage_optional_boot_timer_name }}
+          if present and unlink only validated role-owned regular files
+          {{ system_storage_optional_boot_existing_paths | join(', ') }}.
+          No service stop, pool export, dataset unmount, ZFS property change or
+          active consumer disruption would occur.
+
+    - name: Storage optional boot | Require root-owned mode and ownership for existing artifacts
+      when:
+        - not ansible_check_mode
+        - system_storage_optional_boot_artifact.stat.exists
+      ansible.builtin.assert:
+        that:
+          - system_storage_optional_boot_artifact.stat.uid | default(-1) == 0
+          - system_storage_optional_boot_artifact.stat.gid | default(-1) == 0
+          - not (system_storage_optional_boot_artifact.stat.wgrp | default(true))
+          - not (system_storage_optional_boot_artifact.stat.woth | default(true))
+        fail_msg: >-
+          Optional boot artifact {{ system_storage_optional_boot_artifact.path }} must be
+          root-owned with non-group/world-writable mode before retirement.
+      loop: "{{ system_storage_optional_boot_artifact_entries }}"
+      loop_control:
+        loop_var: system_storage_optional_boot_artifact
+        label: "{{ system_storage_optional_boot_artifact.path }}"
+
+    - name: Storage optional boot | Inspect optional boot service state before retirement
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState
+          - --property=SubState
+          - --property=LoadState
+          - --property=Job
+          - "{{ system_storage_optional_boot_unit_name }}"
+      register: system_storage_optional_boot_pre_retire_state
+      changed_when: false
+      failed_when: false
+
+    - name: Storage optional boot | Require optional boot service idle and unqueued before retirement
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - system_storage_optional_boot_pre_retire_state.rc == 0
+          - >-
+            (system_storage_optional_boot_pre_retire_state.stdout
+             | system_storage_optional_boot_unit_idle).safe_to_retire
+        fail_msg: >-
+          Optional boot service is executing, queued or unreadable; refusing retirement.
+
+    - name: Storage optional boot | Disable and stop only the optional boot timer unit
+      when:
+        - not ansible_check_mode
+        - system_storage_optional_boot_timer_file.stat.exists
       ansible.builtin.systemd_service:
         name: "{{ system_storage_optional_boot_timer_name }}"
         enabled: false
         state: stopped
 
-    - name: Storage optional boot | Remove managed optional boot units and configuration
-      ansible.builtin.file:
-        path: "{{ system_storage_optional_boot_removed_path }}"
-        state: absent
-      loop:
-        - "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}"
-        - "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}"
-        - "{{ system_storage_optional_boot_config_path }}"
+    - name: Storage optional boot | Inspect optional boot service state after stopping the timer
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState
+          - --property=SubState
+          - --property=LoadState
+          - --property=Job
+          - "{{ system_storage_optional_boot_unit_name }}"
+      register: system_storage_optional_boot_post_retire_state
+      changed_when: false
+      failed_when: false
+
+    - name: Storage optional boot | Require optional boot service idle and unqueued after timer stop
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - system_storage_optional_boot_post_retire_state.rc == 0
+          - >-
+            (system_storage_optional_boot_post_retire_state.stdout
+             | system_storage_optional_boot_unit_idle).safe_to_retire
+        fail_msg: >-
+          Optional boot service started or remained queued after timer stop; refusing retirement.
+
+    - name: Storage optional boot | Remove verified optional boot artifacts non-recursively
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv:
+          - unlink
+          - --
+          - "{{ system_storage_optional_boot_removed_path }}"
+      changed_when: true
+      loop: "{{ system_storage_optional_boot_existing_paths }}"
       loop_control:
         loop_var: system_storage_optional_boot_removed_path
         label: "{{ system_storage_optional_boot_removed_path }}"
 
-    - name: Storage optional boot | Reload systemd after removing optional boot unit files
-      when: >-
-        system_storage_optional_boot_timer_file.stat.exists or
-        system_storage_optional_boot_service_file.stat.exists
+    - name: Storage optional boot | Reload systemd after unlinking optional boot unit files
+      when:
+        - not ansible_check_mode
+        - >-
+          system_storage_optional_boot_timer_file.stat.exists or
+          system_storage_optional_boot_service_file.stat.exists
       ansible.builtin.systemd_service:
         daemon_reload: true
+  rescue:
+    - name: Storage optional boot | Report fail-closed optional boot retirement abort
+      ansible.builtin.fail:
+        msg: >-
+          Optional storage boot retirement failed closed; no pools, mounted datasets or
+          active consumers were altered. Inspect the preceding task error and verified
+          artifacts before retrying.

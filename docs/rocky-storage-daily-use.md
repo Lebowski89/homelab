@@ -238,13 +238,13 @@ Rollback preserves data and avoids destructive pool operations:
   where a stale consumer `Wants=`/`Requires=` dependency could reactivate
   optional pool import. Use the fail-closed disable/rollback procedure instead:
   set `system_storage_optional_boot_enabled: false` in the reviewed role
-  declaration (the role validates safe destinations, disables and stops only
-  the timer when present, removes the `.timer`, `.service` and optional config
-  files, and runs `systemctl daemon-reload`), or perform those exact steps
-  manually. Do this without stopping `skynet-storage-optional-boot.service`,
-  without exporting or unmounting datasets, without changing ZFS properties,
-  and without disrupting active consumers unless explicitly approved by the
-  operator.
+  declaration (the role validates safe destinations), or perform those exact
+  steps manually. Automated retirement verifies root-owned regular files and
+  role-owned content markers, confirms the optional helper is neither executing
+  nor queued via `systemctl show`, disables and stops only the timer, removes
+  only verified role-owned regular files non-recursively (never deleting
+  directories, symlinks, or unrelated files), and reloads systemd without stopping `skynet-storage-optional-boot.service`.
+  It does so without exporting or unmounting datasets, changing ZFS properties, or disrupting active consumers unless explicitly approved by the operator.
 - To return from `C4` to `C1`, first stop all optional-storage writers, then
   declare `read_only: true` on the pool and on every mount for that pool. The
   helper fails closed if the already-imported pool is still writable, so

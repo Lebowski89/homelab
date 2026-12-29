@@ -73,6 +73,31 @@ def system_storage_receiver_unit_state(show_output):
     }
 
 
+def system_storage_optional_boot_unit_idle(show_output):
+    """Parse systemctl show output and report whether both idle and unqueued."""
+    if not isinstance(show_output, str):
+        raise AnsibleFilterError("systemctl show output must be text")
+    properties = {}
+    for raw_line in show_output.splitlines():
+        if "=" not in raw_line:
+            continue
+        key, value = raw_line.split("=", 1)
+        properties[key.strip()] = value.strip()
+    active = properties.get("ActiveState")
+    if not active:
+        raise AnsibleFilterError("systemctl show output did not include ActiveState")
+    sub = properties.get("SubState", "")
+    job = properties.get("Job", "")
+    safe_to_retire = job in {"", "0"} and (active in {"inactive", "failed"} or (active == "active" and sub == "exited"))
+    return {
+        "active_state": active,
+        "sub_state": sub,
+        "load_state": properties.get("LoadState", ""),
+        "job": job,
+        "safe_to_retire": safe_to_retire,
+    }
+
+
 class FilterModule:
     """Expose restricted receiver lifecycle helpers to the system role."""
 
@@ -80,4 +105,5 @@ class FilterModule:
         return {
             "system_storage_receiver_cleanup": system_storage_receiver_cleanup,
             "system_storage_receiver_unit_state": system_storage_receiver_unit_state,
+            "system_storage_optional_boot_unit_idle": system_storage_optional_boot_unit_idle,
         }

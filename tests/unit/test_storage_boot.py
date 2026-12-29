@@ -2,6 +2,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -1381,7 +1382,8 @@ def run_offline_ansible(tmp_path, variables, task_files, *, check):
         )
     )
     config = tmp_path / "ansible.cfg"
-    config.write_text("[defaults]\nstdout_callback = default\n")
+    filter_plugins = REPO_ROOT / "ansible/roles/system/filter_plugins"
+    config.write_text(f"[defaults]\nstdout_callback = default\nfilter_plugins = {filter_plugins}\n")
     for directory in ("ansible-home", "ansible-local", "ansible-remote"):
         (tmp_path / directory).mkdir(exist_ok=True)
     env = {
@@ -1591,17 +1593,42 @@ def test_storage_boot_core_real_ansible_rejects_unsafe_destinations(tmp_path, ca
 
 def retire_boot_ansible_vars(tmp_path):
     return {
+        "system_storage_boot_helper_path": str(tmp_path / "helpers" / "skynet-storage-boot"),
         "system_storage_optional_boot_config_path": str(tmp_path / "etc" / "skynet-storage-optional-boot.json"),
         "system_storage_optional_boot_unit_name": "skynet-test-optional-retire.service",
         "system_storage_optional_boot_timer_name": "skynet-test-optional-retire.timer",
     }
 
 
+def valid_optional_retire_config_json():
+    return json.dumps(
+        {
+            "scope": "optional",
+            "pools": [
+                {
+                    "name": "skynet",
+                    "guid": "11112222333344445555",
+                    "devices": ["/dev/disk/by-id/wwn-0x9999000000000001-part1"],
+                }
+            ],
+            "mounts": [
+                {
+                    "dataset": "skynet/skynetz1",
+                    "mountpoint": "/mnt/skynet/skynetz1",
+                    "read_only": True,
+                }
+            ],
+            "device_wait_seconds": 0,
+        }
+    )
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
-def test_storage_optional_boot_retire_real_ansible_fresh_host_is_noop(tmp_path):
+@pytest.mark.parametrize("check", [False, True])
+def test_storage_optional_boot_retire_real_ansible_fresh_host_is_noop(tmp_path, check):
     variables = retire_boot_ansible_vars(tmp_path)
-    result = run_offline_ansible(tmp_path, variables, [ROLE_TASKS / "storage_optional_boot_retire.yml"], check=False)
+    result = run_offline_ansible(tmp_path, variables, [ROLE_TASKS / "storage_optional_boot_retire.yml"], check=check)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "changed=0" in output
@@ -1614,7 +1641,7 @@ def test_storage_optional_boot_retire_real_ansible_check_mode_previews_without_m
     variables = retire_boot_ansible_vars(tmp_path)
     config_path = Path(variables["system_storage_optional_boot_config_path"])
     config_path.parent.mkdir(parents=True)
-    config_path.write_text('{"scope": "optional"}\n')
+    config_path.write_text(valid_optional_retire_config_json())
     before = config_path.read_text()
     result = run_offline_ansible(
         tmp_path,
@@ -1625,7 +1652,82 @@ def test_storage_optional_boot_retire_real_ansible_check_mode_previews_without_m
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "Would disable and stop optional boot timer" in output
+    assert "validated role-owned regular files" in output
     assert str(config_path) in output
+    assert config_path.read_text() == before
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("case", ["directory", "symlink", "plain_text", "core_json"])
+def test_storage_optional_boot_retire_real_ansible_rejects_ambiguous_config_paths(tmp_path, case, check):
+    variables = retire_boot_ansible_vars(tmp_path)
+    config_path = Path(variables["system_storage_optional_boot_config_path"])
+    config_path.parent.mkdir(parents=True)
+    sentinel = None
+    target = None
+    if case == "directory":
+        config_path.mkdir()
+        sentinel = config_path / "sentinel.txt"
+        sentinel.write_text("synthetic sentinel contents\n")
+    elif case == "symlink":
+        target = tmp_path / "sentinel-target.txt"
+        target.write_text("synthetic symlink target contents\n")
+        config_path.symlink_to(target)
+    elif case == "plain_text":
+        config_path.write_text("unrelated regular file contents\n")
+    elif case == "core_json":
+        config_path.write_text(json.dumps({"scope": "core", "pools": [], "mounts": []}))
+    else:
+        raise AssertionError(f"unhandled case: {case}")
+
+    result = run_offline_ansible(
+        tmp_path,
+        variables,
+        [ROLE_TASKS / "storage_optional_boot_retire.yml"],
+        check=check,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    if case == "directory":
+        assert config_path.is_dir()
+        assert sentinel is not None and sentinel.read_text() == "synthetic sentinel contents\n"
+        assert "not a regular file" in output
+    elif case == "symlink":
+        assert config_path.is_symlink()
+        assert target is not None and target.read_text() == "synthetic symlink target contents\n"
+        assert "not a regular file" in output
+    elif case == "plain_text":
+        assert config_path.is_file()
+        assert config_path.read_text() == "unrelated regular file contents\n"
+    else:
+        assert config_path.is_file()
+        assert json.loads(config_path.read_text()) == {"scope": "core", "pools": [], "mounts": []}
+        assert "not a reviewed optional-scope mapping" in output
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.skipif(os.geteuid() == 0, reason="requires a non-root pytest user")
+def test_storage_optional_boot_retire_real_ansible_rejects_non_root_config_before_systemctl(tmp_path):
+    variables = retire_boot_ansible_vars(tmp_path)
+    config_path = Path(variables["system_storage_optional_boot_config_path"])
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(valid_optional_retire_config_json())
+    before = config_path.read_text()
+    result = run_offline_ansible(
+        tmp_path,
+        variables,
+        [ROLE_TASKS / "storage_optional_boot_retire.yml"],
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "root-owned" in output
+    assert "Inspect optional boot service state before retirement" not in output
+    assert "Remove verified optional boot artifacts non-recursively" not in output
+    assert config_path.is_file()
     assert config_path.read_text() == before
 
 
@@ -1641,6 +1743,11 @@ def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
     retire_tasks = list(flatten(yaml.safe_load(retire_source)))
     assert "zpool" not in retire_source
     assert "zfs" not in retire_source
+    assert re.search(r"\brm\b", retire_source) is None
+    assert not any("ansible.builtin.file" in task for task in retire_tasks)
+    blocks = [task for task in retire_tasks if "block" in task]
+    assert len(blocks) == 1
+    assert all(isinstance(task.get("rescue"), list) and task["rescue"] for task in retire_tasks if "block" in task)
     stats = [task for task in retire_tasks if "ansible.builtin.stat" in task]
     assert len(stats) == 3
     assert all(task["ansible.builtin.stat"]["follow"] is False for task in stats)
@@ -1649,42 +1756,117 @@ def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
         "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}",
         "{{ system_storage_optional_boot_config_path }}",
     }
-    preview = next(task for task in retire_tasks if "ansible.builtin.debug" in task)
-    assert "ansible_check_mode" in str(preview["when"])
-    assert "Would disable and stop optional boot timer" in preview["ansible.builtin.debug"]["msg"]
-    block_task = next(task for task in retire_tasks if "block" in task)
-    assert "not ansible_check_mode" in str(block_task["when"])
-    nested = list(flatten(block_task["block"]))
-    timer_disable = next(
-        task
-        for task in nested
-        if "ansible.builtin.systemd_service" in task and task["ansible.builtin.systemd_service"].get("enabled") is False
-    )
-    assert timer_disable["ansible.builtin.systemd_service"]["name"] == "{{ system_storage_optional_boot_timer_name }}"
-    assert timer_disable["ansible.builtin.systemd_service"]["state"] == "stopped"
-    assert "system_storage_optional_boot_timer_file.stat.exists" in str(timer_disable["when"])
-    removal = next(task for task in nested if "ansible.builtin.file" in task)
-    assert removal["ansible.builtin.file"]["state"] == "absent"
-    assert set(removal["loop"]) == {
+    slurps = [task for task in retire_tasks if "ansible.builtin.slurp" in task]
+    assert len(slurps) == 3
+    assert {task["ansible.builtin.slurp"]["src"] for task in slurps} == {
         "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}",
         "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}",
         "{{ system_storage_optional_boot_config_path }}",
     }
-    assert removal["loop_control"]["loop_var"] == "system_storage_optional_boot_removed_path"
-    daemon_reload = next(
+    regular_assert = next(
+        task for task in retire_tasks if "Require existing optional boot artifacts to be regular files" in task.get("name", "")
+    )
+    regular_that = " ".join(regular_assert["ansible.builtin.assert"]["that"])
+    assert "stat.isreg | default(false)" in regular_that
+    assert "stat.islnk | default(false)" in regular_that
+    assert "stat.isdir | default(false)" in regular_that
+    timer_markers = next(task for task in retire_tasks if "Verify optional boot timer content markers" in task.get("name", ""))
+    timer_that = " ".join(timer_markers["ansible.builtin.assert"]["that"])
+    assert "Description=Trigger optional ZFS pool import and mount check after boot" in timer_that
+    assert "('Unit=' ~ system_storage_optional_boot_unit_name)" in timer_that
+    assert "WantedBy=timers.target" in timer_that
+    service_markers = next(task for task in retire_tasks if "Verify optional boot service content markers" in task.get("name", ""))
+    service_that = " ".join(service_markers["ansible.builtin.assert"]["that"])
+    assert "Description=Import optional daily-use Rocky ZFS pools and mount reviewed datasets" in service_that
+    assert "ExecStart=" in service_that
+    assert "system_storage_boot_helper_path" in service_that
+    assert "system_storage_optional_boot_config_path" in service_that
+    assert "'[Install]' not in" in service_that
+    config_markers = next(task for task in retire_tasks if "Verify optional boot configuration content markers" in task.get("name", ""))
+    config_that = " ".join(config_markers["ansible.builtin.assert"]["that"])
+    assert "is mapping" in config_that
+    assert "get('scope') == 'optional'" in config_that
+    assert "'pools' in system_storage_optional_boot_config_decoded" in config_that
+    assert "'mounts' in system_storage_optional_boot_config_decoded" in config_that
+    assert "difference(['scope', 'pools', 'mounts', 'device_wait_seconds'])" in config_that
+    preview = next(task for task in retire_tasks if "ansible.builtin.debug" in task)
+    assert "ansible_check_mode" in str(preview["when"])
+    assert "Would disable and stop optional boot timer" in preview["ansible.builtin.debug"]["msg"]
+    block_task = blocks[0]
+    assert block_task["when"] == "system_storage_optional_boot_existing_paths | length > 0"
+    existing_paths_var = block_task["vars"]["system_storage_optional_boot_existing_paths"]
+    assert "system_storage_optional_boot_timer_file.stat.exists" in existing_paths_var
+    assert "system_storage_optional_boot_service_file.stat.exists" in existing_paths_var
+    assert "system_storage_optional_boot_config_file.stat.exists" in existing_paths_var
+    nested = list(flatten(block_task["block"]))
+    root_assert = next(task for task in nested if "Require root-owned mode and ownership for existing artifacts" in task.get("name", ""))
+    root_that = " ".join(root_assert["ansible.builtin.assert"]["that"])
+    assert "stat.uid | default(-1) == 0" in root_that
+    assert "stat.gid | default(-1) == 0" in root_that
+    assert "stat.wgrp | default(true)" in root_that
+    assert "stat.woth | default(true)" in root_that
+    systemd_tasks = [task for task in nested if "ansible.builtin.systemd_service" in task]
+    timer_disable = next(task for task in systemd_tasks if task["ansible.builtin.systemd_service"].get("enabled") is False)
+    assert timer_disable["ansible.builtin.systemd_service"]["name"] == "{{ system_storage_optional_boot_timer_name }}"
+    assert timer_disable["ansible.builtin.systemd_service"]["state"] == "stopped"
+    assert "system_storage_optional_boot_timer_file.stat.exists" in str(timer_disable["when"])
+    commands = [task for task in nested if "ansible.builtin.command" in task]
+    show_commands = [task for task in commands if task["ansible.builtin.command"]["argv"][:2] == ["systemctl", "show"]]
+    assert len(show_commands) == 2
+    for command in show_commands:
+        assert command["ansible.builtin.command"]["argv"] == [
+            "systemctl",
+            "show",
+            "--property=ActiveState",
+            "--property=SubState",
+            "--property=LoadState",
+            "--property=Job",
+            "{{ system_storage_optional_boot_unit_name }}",
+        ]
+        assert command["changed_when"] is False
+        assert command["failed_when"] is False
+    pre_show, post_show = show_commands
+    idle_asserts = [
         task
         for task in nested
-        if "ansible.builtin.systemd_service" in task and task["ansible.builtin.systemd_service"].get("daemon_reload") is True
-    )
+        if "ansible.builtin.assert" in task and "system_storage_optional_boot_unit_idle" in str(task["ansible.builtin.assert"]["that"])
+    ]
+    assert len(idle_asserts) == 2
+    pre_idle = next(task for task in idle_asserts if "pre_retire_state" in str(task))
+    post_idle = next(task for task in idle_asserts if "post_retire_state" in str(task))
+    assert "system_storage_optional_boot_pre_retire_state.rc == 0" in str(pre_idle)
+    assert "system_storage_optional_boot_post_retire_state.rc == 0" in str(post_idle)
+    unlink_task = next(task for task in commands if task["ansible.builtin.command"]["argv"][:2] == ["unlink", "--"])
+    assert unlink_task["ansible.builtin.command"]["argv"] == [
+        "unlink",
+        "--",
+        "{{ system_storage_optional_boot_removed_path }}",
+    ]
+    assert unlink_task["changed_when"] is True
+    assert unlink_task["loop"] == "{{ system_storage_optional_boot_existing_paths }}"
+    assert unlink_task["loop_control"]["loop_var"] == "system_storage_optional_boot_removed_path"
+    daemon_reload = next(task for task in systemd_tasks if task["ansible.builtin.systemd_service"].get("daemon_reload") is True)
     assert "system_storage_optional_boot_timer_file.stat.exists" in str(daemon_reload["when"])
     assert "system_storage_optional_boot_service_file.stat.exists" in str(daemon_reload["when"])
-    systemd_tasks = [task for task in nested if "ansible.builtin.systemd_service" in task]
     assert not any(
         task["ansible.builtin.systemd_service"].get("name") == "{{ system_storage_optional_boot_unit_name }}" for task in systemd_tasks
     )
-    assert not any(
-        module in task for task in retire_tasks for module in ("ansible.builtin.command", "ansible.builtin.shell", "ansible.builtin.script")
-    )
+    assert not any(module in task for task in retire_tasks for module in ("ansible.builtin.shell", "ansible.builtin.script"))
+    normal_tasks = [root_assert, pre_show, pre_idle, timer_disable, post_show, post_idle, unlink_task, daemon_reload]
+    for task in normal_tasks:
+        assert "not ansible_check_mode" in str(task.get("when", "")), task.get("name")
+    nested_names = [task.get("name") for task in nested]
+    normal_indices = [nested_names.index(task["name"]) for task in normal_tasks]
+    assert normal_indices == sorted(normal_indices)
+    preview_index = nested_names.index(preview["name"])
+    root_index = normal_indices[0]
+    for validation_task in (regular_assert, *slurps, timer_markers, service_markers, config_markers):
+        assert nested_names.index(validation_task["name"]) < preview_index < root_index
+    rescue = block_task.get("rescue", [])
+    rescue_fail = next(task for task in rescue if "ansible.builtin.fail" in task)
+    rescue_msg = " ".join(rescue_fail["ansible.builtin.fail"]["msg"].split())
+    assert "Optional storage boot retirement failed closed" in rescue_msg
+    assert "no pools, mounted datasets or active consumers were altered" in rescue_msg
 
     main_tasks = yaml.safe_load((ROLE_TASKS / "main.yml").read_text())
     optional_install = next(
@@ -2036,6 +2218,36 @@ def test_receiver_unit_state_rejects_missing_systemd_state():
     module = load_system_storage_filter()
     with pytest.raises(Exception, match="ActiveState"):
         module.system_storage_receiver_unit_state("LoadState=not-found\n")
+
+
+@pytest.mark.parametrize(
+    ("output", "safe"),
+    [
+        ("ActiveState=active\nSubState=exited\nLoadState=loaded\nJob=\n", True),
+        ("ActiveState=active\nSubState=exited\nLoadState=loaded\nJob=0\n", True),
+        ("ActiveState=inactive\nSubState=dead\nLoadState=loaded\nJob=\n", True),
+        ("ActiveState=failed\nSubState=failed\nLoadState=loaded\nJob=\n", True),
+        ("ActiveState=activating\nSubState=start\nLoadState=loaded\nJob=start\n", False),
+        ("ActiveState=inactive\nSubState=dead\nLoadState=loaded\nJob=start\n", False),
+        ("ActiveState=active\nSubState=exited\nLoadState=loaded\nJob=start\n", False),
+        ("ActiveState=active\nSubState=running\nLoadState=loaded\nJob=\n", False),
+        ("ActiveState=reloading\nSubState=reload\nLoadState=loaded\nJob=\n", False),
+        ("ActiveState=deactivating\nSubState=stop\nLoadState=loaded\nJob=\n", False),
+    ],
+)
+def test_optional_boot_unit_idle_filter_reports_safe_only_for_idle_states(output, safe):
+    module = load_system_storage_filter()
+    state = module.system_storage_optional_boot_unit_idle(output)
+    assert set(state) == {"active_state", "sub_state", "load_state", "job", "safe_to_retire"}
+    assert state["safe_to_retire"] is safe
+
+
+def test_optional_boot_unit_idle_filter_rejects_invalid_or_incomplete_output():
+    module = load_system_storage_filter()
+    with pytest.raises(module.AnsibleFilterError, match="text"):
+        module.system_storage_optional_boot_unit_idle(123)
+    with pytest.raises(module.AnsibleFilterError, match="ActiveState"):
+        module.system_storage_optional_boot_unit_idle("LoadState=loaded\nJob=\n")
 
 
 def test_storage_nfs_unit_uses_boot_sequencer_or_restores_zfs_mount_fallback():
