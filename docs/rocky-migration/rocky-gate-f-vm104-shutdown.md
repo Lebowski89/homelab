@@ -1,9 +1,13 @@
 # Rocky Gate F — final VM104 shutdown procedure
 
-Status: **prepared only; Gate F is not executed.** VM104 (`mgt`,
-`192.168.80.48`) remains running and VM100 remains stopped/preserved. Gate F
-requires separate explicit operator approval after final post-Gate-E reboot
-acceptance; this procedure does not authorize deletion of any VM, disk,
+Status: **prepared only; Gate F is not executed — NO-GO after failed final
+reboot acceptance.** VM104 (`mgt`, `192.168.80.48`) remains running and VM100
+remains stopped/preserved. The final post-Gate-E reboot acceptance executed on
+29 December 2026 failed (seven rootless apps failed storage-guard ordering and
+`radarr-4k`/`whisparr` failed database startup ordering; timers remain paused),
+so Gate F prerequisite 1 is not satisfied. Gate F requires separate explicit
+operator approval after remediation and a passing repeat of final post-Gate-E
+reboot acceptance; this procedure does not authorize deletion of any VM, disk,
 snapshot, recovery repository, USB device or source record.
 
 ## Current Gate E readiness basis

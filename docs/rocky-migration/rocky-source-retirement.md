@@ -15,8 +15,9 @@ reservation and the approved Gate B output-only/workstation/Adminer operations
 recorded below.
 
 **29 December closeout status: NO-GO for retiring VM104/VM100 yet; Gate A,
-Gate B, Gate C, Gate D and Gate E complete; Gate F and final Rocky reboot
-acceptance are prepared only and not executed.** PR #848 (accepted pins,
+Gate B, Gate C, Gate D and Gate E complete; final Rocky reboot acceptance was
+executed on 29 December 2026 and FAILED; Gate F remains prepared only and not
+executed.** PR #848 (accepted pins,
 deferred UniFi update-policy handling and managed firewall proofs) merged as
 `a8dc8066`; PR #849 (legacy worker decoupling and source preparation) merged as
 `89c7f0f5`; PR #850 (Rocky controller and Adminer provider preparation) merged
@@ -103,13 +104,25 @@ all applications, DNS/VRRP, monitoring, NFS, Forgejo and controller checks
 passed. Full record is
 [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md).
 The Unraid `.20/32` rule and retained `haproxy` tag were assessed and remain
-unchanged; a scoped separate removal recommendation is recorded there. The
-final reboot acceptance and Gate F shutdown procedure are prepared only in
-[Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
-and [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md);
-neither was executed. Remaining live mutations require separate explicit
-approval for the final reboot, Gate F VM104 shutdown, and any separately
-approved Unraid `.20`/`haproxy` cleanup.
+unchanged; a scoped separate removal recommendation is recorded there.
+**Final post-Gate-E reboot acceptance was executed on 29 December 2026 and
+FAILED — NO-GO for Gate F.** One guest reboot of Rocky VM9100 completed managed
+storage/firewall/PostgreSQL/DNS/NFS/monitoring/UniFi/Forgejo/controller and
+source-boundary checks, but seven retained rootless applications (`adminer`,
+`autobrr`, `homepage`, `syncthing`, `thelounge`, `wallos`, `znc`) failed closed
+before storage boot because `user@24137..24143.service` are missing from
+`system_storage_boot_before_units`, and `radarr-4k`/`whisparr` entered
+non-recoverable database startup failure when started before the rootless
+PostgreSQL HAProxy provider marked its backend UP. Paused backup timers remain
+disabled pending separately approved remediation and a passing repeat
+acceptance; no pool/dataset/snapshot/source VM/recovery artifact was changed and
+VM104 remains running. The procedure and failure evidence are recorded in
+[Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md);
+Gate F remains prepared only in
+[Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md) and was
+not executed. Remaining live mutations require separate explicit approval for
+the remediation/repeat reboot acceptance, Gate F VM104 shutdown, and any
+separately approved Unraid `.20`/`haproxy` cleanup.
 
 ## Application moves
 
@@ -679,16 +692,21 @@ controller/writer.
    Forgejo, firewall and controller tooling acceptance passed. Unraid `.20/32`
    rule and retained `haproxy` tag remain for separate approval; no reboot or
    VM104 shutdown occurred.
-7. **Final Rocky reboot acceptance (prepared only; separate approval).** Follow
-   [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
-   in a separately approved maintenance window. It covers the Gate A–E
-   persistent boot ordering, storage/pool/snapshot preservation, firewall and
-   application health, Prometheus/Alertmanager, PostgreSQL/HBA, DNS/VRRP, NFS,
-   recovery timers, Forgejo and controller tooling. Do not reboot Rocky from
-   this record.
+7. **Final Rocky reboot acceptance (executed 29 December 2026; FAILED —
+   NO-GO).** One controlled guest reboot was executed under
+   [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
+   Storage/boot, firewall ordering, PostgreSQL/HBA, DNS/VRRP, NFS, monitoring,
+   UniFi, Forgejo and source boundaries passed, but seven retained rootless apps
+   failed closed before storage boot (`user@24137..24143.service` missing from
+   `system_storage_boot_before_units`) and `radarr-4k`/`whisparr` failed
+   database startup before the rootless HAProxy backend was UP. No manual
+   service start, failed-unit clearing or source/recovery mutation was
+   performed; timers remain paused. Require separate approved remediation,
+   regression coverage and repeat acceptance before considering Gate F.
 8. **Approval Gate F — final VM104 shutdown (procedure prepared only; not
-   executed).** Obtain separate explicit approval after final reboot acceptance
-   and current health/recovery checks, following
+   executed).** Gate F remains **NO-GO** until the final reboot acceptance is
+   remediated and passes under separate explicit approval and current
+   health/recovery checks, following
    [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). It
    remains a clean Proxmox guest shutdown of VM104 only, keeping VM100 stopped
    and preserving VM/disk/snapshot/recovery/USB/record artifacts; no deletion or
@@ -696,12 +714,13 @@ controller/writer.
    replacement acceptance are recorded in that procedure.
 
 **Final GO/NO-GO:** Gate A, Gate B, Gate C, Gate D and Gate E are complete;
-final Rocky reboot acceptance and Gate F VM104 shutdown are prepared only and
-require separate explicit approvals. **NO-GO to reboot Rocky, shut down
-VM104/VM100, remove the Unraid `.20` HBA/`haproxy` tag, delete source VMs/disks/
-snapshots/recovery artifacts, or execute the naming migration now.** All
-remaining live mutations require explicit approval and must not be interpreted
-as completed by repository validation or preparation evidence.
+final Rocky reboot acceptance was executed on 29 December 2026 and failed;
+Gate F VM104 shutdown remains prepared only. **NO-GO to shut down VM104/VM100,
+remove the Unraid `.20` HBA/`haproxy` tag, delete source VMs/disks/snapshots/
+recovery artifacts, or execute the naming migration now.** Preserve the running
+VM104, paused timers, failed boot evidence and all recovery material; obtain
+separate explicit approval for boot-ordering remediation, a repeat reboot
+acceptance, and then Gate F.
 
 ## Final mgt-to-Rocky naming reconciliation (prepared follow-up)
 

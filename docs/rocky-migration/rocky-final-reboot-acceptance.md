@@ -1,8 +1,62 @@
 # Rocky final post-Gate-E reboot acceptance
 
-Status: **prepared only; not executed.** This is the final reboot acceptance
-procedure after Gate A–E. It requires separate explicit operator approval and a
-maintenance window. Do not reboot Rocky from this preparation record.
+Status: **executed 29 December 2026; FAILED — NO-GO for Gate F.** The single
+approved guest reboot was performed; storage/boot, firewall ordering,
+PostgreSQL/HBA, DNS/VRRP, NFS, monitoring, UniFi, Forgejo and source-boundary
+checks passed, but nine retained rootless applications were not healthy and
+paused backup timers were not restored. This remains the controlled procedure
+for a future separately approved repeat after remediation. Do not execute Gate F
+or reboot Rocky again from this record.
+
+## Execution result — 29 December 2026 (FAILED)
+
+The approved maintenance window executed one `sudo systemctl reboot` of Rocky
+VM9100 at 16:56:28 AEDT (05:56:28 UTC); the host returned with a new boot id and
+`systemctl is-system-running=running` without manual service starts. VM100 stayed
+stopped/preserved and VM104 stayed running. Managed storage boot completed
+`active`/`exited` with `Result=success`; only `firecuda` and `matrix` imported,
+all approved mounts/modes and five pre-cutover snapshots were present, masked
+upstream ZFS units stayed masked and `/etc/zfs/zpool.cache` stayed empty.
+Firewall policy check was compliant/unchanged, all six `user@1021..1026`
+managers retained the managed firewall dependency, retired guard units/drop-ins/
+tables stayed absent, PostgreSQL/Patroni PIDs were unchanged with `.48` absent
+and `.20`/`.59`/`.46` preserved, DNS/VRRP returned 45/45 TTL 300/SOA 148 with
+Rocky `.53` and Plex `.54`, NFS was readable, Prometheus had 76 active targets
+all up (Blacktop awake with its recovered exporter), 66 healthy rules and
+Alertmanager ready, UniFi listeners and both adopted U6+ APs reconnected,
+Forgejo runner and controller tooling were usable, and VM100/VM104/NetBox
+records were unchanged.
+
+Final acceptance failed on retained rootless application availability:
+
+- `adminer`, `autobrr`, `homepage`, `syncthing`, `thelounge`, `wallos` and `znc`
+  did not start. Their `<app>-network.service` guard failed closed at 05:59:16
+  UTC with `/mnt/firecuda/appdata must be on ZFS dataset firecuda mounted at
+  /mnt/firecuda` before `skynet-storage-boot.service` completed at 05:59:23 UTC.
+  The seven `user@24137..24143.service` managers are absent from
+  `system_storage_boot_before_units` in `ansible/host_vars/rocky.yml` and thus
+  from `skynet-storage-boot.service` `Before=`. The guard succeeds now that the
+  mount is present; no failed unit was cleared and no service was started
+  manually.
+- `radarr-4k` and `whisparr` failed application database initialization at
+  05:59:33/05:59:35 UTC, returning HTTP 502 and firing `BlackboxProbeFailed`.
+  Their containers started before rootless `haproxy.service` finished starting
+  (05:59:30 UTC) and before the PostgreSQL backend was marked UP (05:59:35 UTC);
+  both applications entered non-recoverable startup failure while their
+  containers still report healthy. They were not manually restarted.
+- Pre-existing rootless `podman.service` failures and the legacy
+  `phase1-mount-check.service` failure in `podman-p1-guard` were observed and
+  not cleared.
+
+Preflight investigation resolved the `fedora-media` stale/verification alerts:
+Blacktop `prometheus-node-exporter.service` had failed on 26 December with
+`bind: cannot assign requested address`; after reset-failed/start, metrics
+resumed and the three alert rules became inactive. Backup jobs had succeeded and
+no recovery point was altered. Backup/mirror/restore/PostgreSQL timers were
+paused for the window and remain disabled/inactive because acceptance failed;
+restoration is deferred until a separately approved remediation and passing
+repeat acceptance. Full private evidence is retained outside Git. Gate F was not
+executed; VM104 remains running.
 
 The storage, boot-unit, pool and snapshot checks in
 [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) remain the detailed
