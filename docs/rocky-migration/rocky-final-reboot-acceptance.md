@@ -3,10 +3,14 @@
 Status: **executed 29 December 2026; FAILED — NO-GO for Gate F.** The single
 approved guest reboot was performed; storage/boot, firewall ordering,
 PostgreSQL/HBA, DNS/VRRP, NFS, monitoring, UniFi, Forgejo and source-boundary
-checks passed, but nine retained rootless applications were not healthy and
-paused backup timers were not restored. This remains the controlled procedure
-for a future separately approved repeat after remediation. Do not execute Gate F
-or reboot Rocky again from this record.
+checks passed, but nine retained rootless applications were not healthy.
+Operational recovery completed later the same day through existing managed
+units, fresh recovery evidence was generated and all previously enabled backup,
+replication, restore-validation and maintenance timers were restored. The
+failed reboot has not been repeated and the two repository causes remain
+pending focused fixes, separate deployment approval and a passing repeat. This
+remains the controlled procedure for that future repeat after remediation. Do
+not execute Gate F or reboot Rocky again from this record.
 
 ## Execution result — 29 December 2026 (FAILED)
 
@@ -37,13 +41,15 @@ Final acceptance failed on retained rootless application availability:
   `system_storage_boot_before_units` in `ansible/host_vars/rocky.yml` and thus
   from `skynet-storage-boot.service` `Before=`. The guard succeeds now that the
   mount is present; no failed unit was cleared and no service was started
-  manually.
+  manually during acceptance capture.
 - `radarr-4k` and `whisparr` failed application database initialization at
   05:59:33/05:59:35 UTC, returning HTTP 502 and firing `BlackboxProbeFailed`.
   Their containers started before rootless `haproxy.service` finished starting
   (05:59:30 UTC) and before the PostgreSQL backend was marked UP (05:59:35 UTC);
   both applications entered non-recoverable startup failure while their
-  containers still report healthy. They were not manually restarted.
+  containers still report healthy. They were not manually restarted during
+  acceptance capture; operational recovery restarted them later through their
+  existing managed units.
 - Pre-existing rootless `podman.service` failures and the legacy
   `phase1-mount-check.service` failure in `podman-p1-guard` were observed and
   not cleared.
@@ -53,10 +59,55 @@ Blacktop `prometheus-node-exporter.service` had failed on 26 December with
 `bind: cannot assign requested address`; after reset-failed/start, metrics
 resumed and the three alert rules became inactive. Backup jobs had succeeded and
 no recovery point was altered. Backup/mirror/restore/PostgreSQL timers were
-paused for the window and remain disabled/inactive because acceptance failed;
-restoration is deferred until a separately approved remediation and passing
-repeat acceptance. Full private evidence is retained outside Git. Gate F was not
-executed; VM104 remains running.
+paused for the window and left disabled when acceptance failed. Operational
+recovery later restored every previously enabled timer after fresh recovery
+evidence was verified (below); no timer remains paused. Full private evidence
+is retained outside Git. Gate F was not executed; VM104 remains running.
+
+## Operational recovery — 29 December 2026
+
+Recovery was performed only after preserving the failed boot evidence. It used
+existing managed user units and existing containers/images; no image was
+changed, no container was unnecessarily recreated, no pre-existing unrelated
+failed unit was cleared, and no source, storage, snapshot or recovery artifact
+was mutated. Full evidence remains private outside Git.
+
+- **Applications:** `skynet-storage-boot.service` was verified
+  `active`/`exited` with `Result=success` and `ExecMainStatus=0`; both mount
+  guards returned success and firewall policy was compliant with no pending
+  entries. After that completed, the seven existing user-manager app units
+  (`adminer`, `autobrr`, `homepage`, `syncthing`, `thelounge`, `wallos`, `znc`)
+  started successfully with their existing data and images and returned
+  HTTP 200, or a redirect to Authelia followed by 200. Rootless `haproxy` was
+  active/running on `192.168.80.46:5432` and `:18405`, backend
+  `pg_primary`/server `pg96` was UP and Patroni leader `pg96` was healthy.
+  `radarr-4k` and `whisparr` were restarted through their existing managed
+  units after the provider was healthy; both completed database startup,
+  listened, answered HTTP 200 and reported healthy. All nine applications were
+  recovered with their existing data.
+- **Fresh recovery evidence and timers:** Non-destructive publish, mirror,
+  upload and restore-validation timers were restored first, producing fresh
+  successful Rocky applications publish -> Plex mirror -> sampled restore
+  validation, Fedora-media Plex publish -> Blacktop mirror -> restore
+  validation, pg96 logical backup -> remote upload, and pg95 isolated restore
+  validation covering 42 databases. After that evidence passed, the three
+  destructive maintenance timers (`app-state-backup@rocky-apps-maintain.timer`,
+  `app-state-backup-maintain.timer` and
+  `postgres-logical-backup-remote-maintenance.timer`) were restored. Every
+  previously enabled timer is enabled, active and waiting with a future
+  next-elapse; no maintenance catch-up service ran. Recovery point identifiers
+  remain in private evidence only.
+- **Post-recovery verification:** No `BlackboxProbeFailed` or other
+  reboot-related alert remained; only the pre-existing suppressed
+  `HostDiskSpaceHigh` warnings for `rocky` and `plex` were present. The
+  pre-existing rootless `podman.service` and legacy `phase1-mount-check.service`
+  failures remain outside this recovery. No production reboot was repeated and
+  no live Ansible deployment was performed.
+- **Remediation status:** Focused repository fixes and regression coverage for
+  rootless storage-boot ordering and PostgreSQL startup readiness are prepared
+  separately from this record. They have not been deployed live and no repeat
+  reboot acceptance has occurred; Gate F remains **NO-GO** until separate
+  approval for deployment and a passing repeat.
 
 The storage, boot-unit, pool and snapshot checks in
 [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) remain the detailed
@@ -94,6 +145,14 @@ artifacts throughout.
    firewall check and hashes, Prometheus targets/rules, PostgreSQL cluster/HBA,
    DNS/VIP answers, backup receipts and timers. Never access or import `skynet`
    or `skynetz1`.
+7. Before scheduling a repeat after remediation, verify under separate approvals
+   that the focused fixes are merged and deployed through supported managed
+   paths: Rocky rootless storage-dependent accounts have explicit `host_id`
+   values and ordered `user@<uid>.service` entries (including
+   `user@24137..24143.service`) with deployment-time fail-closed validation, and
+   every applicable rootless PostgreSQL service renders the bounded provider
+   protocol-readiness guard (including Infisical). Confirm the failed boot
+   evidence and preserved recovery/source artifacts are still intact.
 
 ## Reboot window
 

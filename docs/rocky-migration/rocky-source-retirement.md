@@ -16,8 +16,11 @@ recorded below.
 
 **29 December closeout status: NO-GO for retiring VM104/VM100 yet; Gate A,
 Gate B, Gate C, Gate D and Gate E complete; final Rocky reboot acceptance was
-executed on 29 December 2026 and FAILED; Gate F remains prepared only and not
-executed.** PR #848 (accepted pins,
+executed on 29 December 2026 and FAILED; operational recovery restored all
+nine affected applications and every previously enabled timer with fresh
+recovery evidence; repository startup fixes are pending separate focused PRs
+and deployment; Gate F remains prepared only and not executed.** PR #848
+(accepted pins,
 deferred UniFi update-policy handling and managed firewall proofs) merged as
 `a8dc8066`; PR #849 (legacy worker decoupling and source preparation) merged as
 `89c7f0f5`; PR #850 (Rocky controller and Adminer provider preparation) merged
@@ -113,16 +116,27 @@ source-boundary checks, but seven retained rootless applications (`adminer`,
 before storage boot because `user@24137..24143.service` are missing from
 `system_storage_boot_before_units`, and `radarr-4k`/`whisparr` entered
 non-recoverable database startup failure when started before the rootless
-PostgreSQL HAProxy provider marked its backend UP. Paused backup timers remain
-disabled pending separately approved remediation and a passing repeat
-acceptance; no pool/dataset/snapshot/source VM/recovery artifact was changed and
-VM104 remains running. The procedure and failure evidence are recorded in
-[Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md);
+PostgreSQL HAProxy provider marked its backend UP. After preserving the failure
+evidence, operational recovery through existing managed units restored all
+seven storage-guard-blocked applications and restarted `radarr-4k`/`whisparr`
+after the provider backend was healthy; all nine applications answered HTTP 200
+with existing data and images. Fresh Rocky applications/Plex mirror and restore
+validation, Fedora-media Plex publish/Blacktop mirror and restore validation,
+and pg96 logical backup/remote upload plus pg95 isolated restore validation (42
+databases) passed. All previously enabled non-destructive timers, and then the
+three destructive maintenance timers after fresh evidence was verified, were
+restored enabled/active/waiting with future next-elapse and no catch-up service
+run. No pool/dataset/snapshot/source VM/recovery artifact was changed, no
+production reboot was repeated, no live Ansible deployment occurred, and VM104
+remains running. Focused repository fixes for storage-boot ordering and
+PostgreSQL startup readiness are pending separate PRs and separate deployment
+approval; the procedure, failure evidence and recovery record are in
+[Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
 Gate F remains prepared only in
 [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md) and was
 not executed. Remaining live mutations require separate explicit approval for
-the remediation/repeat reboot acceptance, Gate F VM104 shutdown, and any
-separately approved Unraid `.20`/`haproxy` cleanup.
+deployment of the merged fixes, a repeat reboot acceptance, Gate F VM104
+shutdown, and any separately approved Unraid `.20`/`haproxy` cleanup.
 
 ## Application moves
 
@@ -160,7 +174,7 @@ state-owning root, and the existing Fedora platform was adopted first to preserv
 the Plex assignment. The 28 December inventory confirmed both accepted roots.
 Preserve the legacy fallback configuration for rollback.
 
-## Verified closeout evidence (28 December 2026)
+## Verified closeout evidence (28–29 December 2026)
 
 - **Boot and VM state.** The 26 December controlled VM9100 reboot acceptance
   passed: `skynet-storage-boot.service` completed `active`/`exited` with
@@ -187,6 +201,24 @@ Preserve the legacy fallback configuration for rollback.
   zero pending uploads, and the backup/upload timers remain active. On pg95 the
   full restore validation passed on 27 December at 18:12 AEDT with 42 databases.
   Keep repository identifiers and recovery point IDs in private evidence only.
+- **29 December operational recovery.** After the failed final reboot
+  acceptance and with the failure evidence preserved, existing managed units
+  recovered the seven storage-guard-blocked applications (`adminer`,
+  `autobrr`, `homepage`, `syncthing`, `thelounge`, `wallos`, `znc`) after
+  `skynet-storage-boot.service` completed successfully, and restarted
+  `radarr-4k`/`whisparr` after rootless `haproxy` reported `pg_primary`/`pg96`
+  UP with healthy Patroni leader `pg96`. All nine applications loaded existing
+  data with unchanged images and answered HTTP 200 (or Authelia redirect to
+  200). Fresh Rocky applications publish/mirror/restore, Fedora-media
+  publish/Blacktop mirror/restore, pg96 logical backup/remote upload and pg95
+  restore validation (42 databases) completed successfully. Every previously
+  enabled backup, replication, restore-validation and maintenance timer was
+  restored enabled/active/waiting with future next-elapse and no catch-up
+  maintenance service ran; only pre-existing suppressed `HostDiskSpaceHigh`
+  warnings for rocky/plex remained in Alertmanager. No production reboot,
+  live Ansible deployment, image change or source/storage/recovery mutation
+  occurred. Focused repository fixes for rootless storage-boot ordering and
+  PostgreSQL startup readiness remain pending separate PRs and deployment.
 - **Managed PostgreSQL provider.** Rocky runs the accepted rootless
   `haproxy:mgt` provider under `podman-haproxy` UID 1001 with the accepted digest,
   read-only config/image, private `192.168.80.46:5432` and `:18405`
@@ -294,14 +326,18 @@ Preserve the legacy fallback configuration for rollback.
   dependency and ordering checks show all six `user@1021..1026` managers retain
   only the repository-managed `Requires=`/`After=` relationship to
   `skynet-mgt-firewall.service`, the managed unit retains `Before=` for all six,
-  and no custom guard unit, legacy drop-in or table remains. Actual boot-time
-  convergence after Gate A–E must be confirmed in a separately approved Rocky
-  reboot following
+  and no custom guard unit, legacy drop-in or table remains. The actual boot
+  attempted on 29 December failed on seven rootless storage-guard ordering
+  failures and two PostgreSQL provider startup races; failure evidence and the
+  subsequent managed-unit recovery are recorded in
   [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
   (baseline details in [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md)).
-  After that passes, Gate F VM104 shutdown remains a separate explicit approval
-  following [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md).
-  Do not reboot Rocky or stop VM104 from this closeout record.
+  Actual boot-time convergence after remediation must be confirmed in a
+  separately approved repeat after focused fixes are merged and deployed
+  through supported paths. After that passes, Gate F VM104 shutdown remains a
+  separate explicit approval following
+  [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). Do
+  not reboot Rocky or stop VM104 from this closeout record.
 
 ## Provider and inventory reconciliation plan (no live mutation)
 
@@ -699,10 +735,15 @@ controller/writer.
    UniFi, Forgejo and source boundaries passed, but seven retained rootless apps
    failed closed before storage boot (`user@24137..24143.service` missing from
    `system_storage_boot_before_units`) and `radarr-4k`/`whisparr` failed
-   database startup before the rootless HAProxy backend was UP. No manual
-   service start, failed-unit clearing or source/recovery mutation was
-   performed; timers remain paused. Require separate approved remediation,
-   regression coverage and repeat acceptance before considering Gate F.
+   database startup before the rootless HAProxy backend was UP. Operational
+   recovery subsequently used existing managed units to restore all nine
+   applications and every previously enabled timer after fresh backup,
+   replication, upload and restore-validation evidence passed; no failed-unit
+   clearing, image change or source/storage/recovery mutation was performed.
+   Focused repository fixes and regression coverage for storage-boot ordering
+   and PostgreSQL startup readiness remain pending separate PRs and deployment.
+   Require separate approved deployment and repeat acceptance before
+   considering Gate F.
 8. **Approval Gate F — final VM104 shutdown (procedure prepared only; not
    executed).** Gate F remains **NO-GO** until the final reboot acceptance is
    remediated and passes under separate explicit approval and current
@@ -715,12 +756,13 @@ controller/writer.
 
 **Final GO/NO-GO:** Gate A, Gate B, Gate C, Gate D and Gate E are complete;
 final Rocky reboot acceptance was executed on 29 December 2026 and failed;
-Gate F VM104 shutdown remains prepared only. **NO-GO to shut down VM104/VM100,
-remove the Unraid `.20` HBA/`haproxy` tag, delete source VMs/disks/snapshots/
-recovery artifacts, or execute the naming migration now.** Preserve the running
-VM104, paused timers, failed boot evidence and all recovery material; obtain
-separate explicit approval for boot-ordering remediation, a repeat reboot
-acceptance, and then Gate F.
+operational recovery restored all affected applications and timers with fresh
+recovery evidence; Gate F VM104 shutdown remains prepared only. **NO-GO to shut
+down VM104/VM100, remove the Unraid `.20` HBA/`haproxy` tag, delete source
+VMs/disks/snapshots/recovery artifacts, or execute the naming migration now.**
+Preserve the running VM104, failed boot evidence, restored recovery evidence
+and all recovery material; obtain separate explicit approval for deployment of
+the focused startup fixes, a repeat reboot acceptance, and then Gate F.
 
 ## Final mgt-to-Rocky naming reconciliation (prepared follow-up)
 

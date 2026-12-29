@@ -4,11 +4,15 @@ Status: **prepared only; Gate F is not executed — NO-GO after failed final
 reboot acceptance.** VM104 (`mgt`, `192.168.80.48`) remains running and VM100
 remains stopped/preserved. The final post-Gate-E reboot acceptance executed on
 29 December 2026 failed (seven rootless apps failed storage-guard ordering and
-`radarr-4k`/`whisparr` failed database startup ordering; timers remain paused),
-so Gate F prerequisite 1 is not satisfied. Gate F requires separate explicit
-operator approval after remediation and a passing repeat of final post-Gate-E
-reboot acceptance; this procedure does not authorize deletion of any VM, disk,
-snapshot, recovery repository, USB device or source record.
+`radarr-4k`/`whisparr` failed database startup ordering). Operational recovery
+later that day restored all nine applications and every previously enabled
+timer with fresh backup/replication/restore-validation evidence, but the failed
+reboot was not repeated and the focused repository startup fixes are not yet
+deployed, so Gate F prerequisite 1 is not satisfied. Gate F requires separate
+explicit operator approval after those fixes are deployed and a passing repeat
+of final post-Gate-E reboot acceptance; this procedure does not authorize
+deletion of any VM, disk, snapshot, recovery repository, USB device or source
+record.
 
 ## Current Gate E readiness basis
 
@@ -41,7 +45,10 @@ Gate E completed on 29 December 2026 with:
 1. Final post-Gate-E Rocky reboot acceptance passed under
    [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
    with no unresolved failure, and no migration/OpenTofu operation/backup job
-   is running.
+   is running. The 29 December operational recovery does not satisfy this
+   precondition; a separately approved repeat after the focused storage-ordering
+   and PostgreSQL-readiness fixes are merged and deployed through supported
+   managed paths must pass first.
 2. Reconfirm immediately before shutdown:
    - all accepted applications, PostgreSQL, DNS/VRRP (`.53`/`.54`, 45 records
      TTL 300/SOA 148), NFS, Forgejo runner, monitoring (76 targets, 75 up with
