@@ -10,7 +10,13 @@
          | podman_service_normalize(
              podman_services_bootstrap_definition.name,
              podman_services_bootstrap_appdata_root,
-             podman_services_host_zfs_paths | default([])
+             podman_services_host_zfs_paths | default([]),
+             (podman_services_bootstrap_definition.postgres | default({})
+              | podman_postgres_startup_target(
+                  inventory_hostname,
+                  hostvars,
+                  ((podman_services_bootstrap_definition.get('deploy') or {}).get('execution') or {}).get('mode', 'rootful')
+                ))
            ) }}
   vars:
     podman_services_bootstrap_appdata_root: >-

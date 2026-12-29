@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/24 |
+| Readme update        | 2026/12/29 |
 
 
 
@@ -209,14 +209,19 @@
 | [infisical_podman_services.1.healthcheck.**retries**](defaults/main.yml#L222)   | int | `5` |    
 | [infisical_podman_services.1.healthcheck.**start_period**](defaults/main.yml#L223)   | str | `30s` |    
 | [infisical_podman_services.1.**notify_healthy**](defaults/main.yml#L224)   | bool | `True` |    
-| [infisical_podman_services.1.**ports**](defaults/main.yml#L225)   | dict | `{}` |    
-| [infisical_podman_services.1.ports.**lookup**](defaults/main.yml#L226)   | dict | `{}` |    
-| [infisical_podman_services.1.ports.lookup.**host_ip**](defaults/main.yml#L227)   | str | `{{ local_ip }}` |    
-| [infisical_podman_services.1.ports.lookup.**published**](defaults/main.yml#L228)   | str | `{{ infisical_port }}` |    
-| [infisical_podman_services.1.ports.lookup.**target**](defaults/main.yml#L229)   | int | `8080` |    
-| [infisical_podman_secret_targets](defaults/main.yml#L230)   | dict | `{}` |    
-| [infisical_redis_backend_port](defaults/main.yml#L231)   | int | `16381` |    
-| [infisical_postgres_host](defaults/main.yml#L232)   | str | `{{ local_ip }}` |    
+| [infisical_podman_services.1.**postgres**](defaults/main.yml#L225)   | dict | `{}` |    
+| [infisical_podman_services.1.postgres.**enable**](defaults/main.yml#L226)   | bool | `False` |    
+| [infisical_podman_services.1.postgres.**startup_readiness**](defaults/main.yml#L227)   | bool | `True` |    
+| [infisical_podman_services.1.postgres.**host**](defaults/main.yml#L228)   | str | `{{ infisical_postgres_host }}` |    
+| [infisical_podman_services.1.postgres.**port**](defaults/main.yml#L229)   | str | `{{ infisical_postgres_port ¦ int }}` |    
+| [infisical_podman_services.1.**ports**](defaults/main.yml#L230)   | dict | `{}` |    
+| [infisical_podman_services.1.ports.**lookup**](defaults/main.yml#L231)   | dict | `{}` |    
+| [infisical_podman_services.1.ports.lookup.**host_ip**](defaults/main.yml#L232)   | str | `{{ local_ip }}` |    
+| [infisical_podman_services.1.ports.lookup.**published**](defaults/main.yml#L233)   | str | `{{ infisical_port }}` |    
+| [infisical_podman_services.1.ports.lookup.**target**](defaults/main.yml#L234)   | int | `8080` |    
+| [infisical_podman_secret_targets](defaults/main.yml#L235)   | dict | `{}` |    
+| [infisical_redis_backend_port](defaults/main.yml#L236)   | int | `16381` |    
+| [infisical_postgres_host](defaults/main.yml#L237)   | str | `{{ local_ip }}` |    
 
 
 
