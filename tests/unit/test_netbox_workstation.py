@@ -39,7 +39,7 @@ def hcl_scalar(block: str, name: str):
 
 
 def hcl_list(block: str, name: str) -> list[str]:
-    match = re.search(rf"(?ms)^\s*{re.escape(name)}\s*=\s*(\[.*?^\s*\])", block)
+    match = re.search(rf"(?ms)^\s*{re.escape(name)}\s*=\s*(\[\]|\[.*?^\s*\])", block)
     assert match is not None, name
     return literal_eval(match.group(1))
 
@@ -118,3 +118,23 @@ def test_proxmox_vm_name_guards_reserve_managed_hosts_without_legacy_production_
     assert accepted_name not in reserved
     assert required_reserved <= reserved
     assert "production mgt" not in validation.lower()
+
+
+def test_retired_source_hosts_keep_records_without_active_management_tags():
+    source = NETBOX_LOCALS_PATH.read_text()
+    base_hosts = hcl_block(source, "base_hosts")
+    mgt = hcl_block(base_hosts, "mgt")
+    unraid = hcl_block(base_hosts, "unraid")
+
+    assert hcl_scalar(mgt, "role_key") == "server"
+    assert hcl_list(mgt, "tags") == []
+    assert "Retained source VM104" in mgt
+    assert hcl_scalar(unraid, "role_key") == "server"
+    assert hcl_list(unraid, "tags") == ["haproxy"]
+    assert "Retained source VM100" in unraid
+    # Generic tag/role definitions remain available for rollback and future use.
+    netbox_tags = hcl_block(source, "netbox_tags")
+    for key in ("swarm", "swarm_manager", "swarm_worker", "haproxy", "node_exporter"):
+        assert f"    {key} = {{" in netbox_tags
+    device_roles = hcl_block(source, "device_roles")
+    assert "    storage = {" in device_roles

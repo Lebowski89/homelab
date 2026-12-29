@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ansible.errors import AnsibleFilterError
 from jinja2 import Environment, StrictUndefined, meta
 from jinja2.nativetypes import NativeEnvironment
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+LEGACY_SWARM_LABELS = yaml.safe_load((REPO_ROOT / "tests/fixtures/legacy_swarm_host_labels.yml").read_text())
 SERVICES_DIR = REPO_ROOT / "ansible/group_vars/all/services"
 PLAYBOOK_PATH = REPO_ROOT / "ansible/playbook.yml"
 DOCKER_INIT_PATH = REPO_ROOT / "ansible/roles/docker_services/tasks/sub_tasks/init.yml"
@@ -192,6 +194,59 @@ def test_legacy_workers_can_be_removed_without_entering_rocky_deploy_selection(s
     assert worker["resolved_hosts"] == ["unraid"]
 
 
+def test_empty_legacy_worker_and_swarm_groups_keep_active_catalog_deployable():
+    catalog_filters = load_module(
+        REPO_ROOT / "ansible/filter_plugins/service_catalog.py",
+        "service_catalog_empty_legacy_worker",
+    )
+    services = deepcopy(load_services())
+    variables = {
+        "services_controller_host": "rocky",
+        "services_storage_host": "rocky",
+        "services_legacy_worker_host": "",
+        "services_plex_host": "plex",
+    }
+    for service in services.values():
+        for cfg in [service, *service.get("targets", {}).values()]:
+            if "hosts" in cfg.get("deploy", {}):
+                cfg["deploy"]["hosts"] = render_structure(cfg["deploy"]["hosts"], variables)
+    inventory = {
+        "all": ["rocky", "plex", "dns03", "pg95", "pg96", "pg97", "blacktop", "molecule-controller"],
+        "tags_podman": ["rocky", "plex", "blacktop"],
+        "tags_node_exporter": ["rocky", "plex", "dns03", "pg95", "pg96", "pg97"],
+        "tags_keepalived": ["rocky", "plex", "dns03"],
+        "tags_technitium_native": ["rocky", "dns03"],
+        "tags_haproxy": ["rocky", "plex", "unraid"],
+    }
+    effective = catalog_filters.service_catalog_effective(
+        services,
+        "rocky",
+        inventory,
+        True,
+        ["docker", "podman", "native"],
+    )
+    worker_errors = {entry["name"] for entry in effective if entry.get("target") == "workers" and entry.get("placement_error")}
+    assert worker_errors == {"alloy", "haproxy"}
+
+    selected = catalog_filters.service_catalog_select(
+        effective,
+        ["deploy"],
+        run_all=True,
+        action="deploy",
+        dispatch_hosts=inventory["all"],
+    )
+    assert selected["selected"]
+    assert all(not item.get("placement_error") for item in selected["selected"])
+    for service in ("alloy", "haproxy"):
+        with pytest.raises(AnsibleFilterError, match="deploy.hosts"):
+            catalog_filters.service_catalog_select(
+                effective,
+                [f"{service}:workers"],
+                allow_disabled=True,
+                action="remove",
+            )
+
+
 def test_rocky_controller_selects_only_native_technitium_on_rocky():
     catalog_filters = load_module(
         REPO_ROOT / "ansible/filter_plugins/service_catalog.py",
@@ -367,7 +422,14 @@ def test_swarm_single_host_constraints_use_managed_inventory_labels():
         REPO_ROOT / "ansible/roles/docker_services/filter_plugins/docker_services_deploy.py", "repository_swarm_deploy"
     )
     services = load_services()
-    hostvars = {host: yaml.safe_load((REPO_ROOT / f"ansible/host_vars/{host}.yml").read_text()) for host in ["mgt", "unraid", "plex"]}
+    hostvars = {
+        host: (
+            LEGACY_SWARM_LABELS[host]
+            if host in {"mgt", "unraid"}
+            else yaml.safe_load((REPO_ROOT / "ansible/host_vars/plex.yml").read_text())
+        )
+        for host in ["mgt", "unraid", "plex"]
+    }
     # The current Swarm catalogue declares explicit constraints. Exercise the
     # supported fallback without retaining an active legacy deployment.
     services["worker-ui"] = {

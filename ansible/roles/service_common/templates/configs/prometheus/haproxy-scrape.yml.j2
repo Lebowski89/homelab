@@ -6,7 +6,7 @@
 {% if prometheus_haproxy_worker_scrape_enabled | default(false) %}
 {% if service_common_service.runtime == 'docker' %}
       - targets: ["haproxy:8405"]
-{% else %}
+{% elif prometheus_worker_metrics_address | default('', true) | trim | length > 0 %}
       - targets: ["{{ prometheus_worker_metrics_address }}"]
         labels:
           instance: "haproxy:8405"

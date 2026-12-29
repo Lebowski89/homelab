@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("preflight_fixture", ROOT / "tests/unit/test_service_firewall_lifecycle.py")
 F = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(F)
+LEGACY_SWARM_LABELS = yaml.safe_load((ROOT / "tests/fixtures/legacy_swarm_host_labels.yml").read_text())
 
 
 def legacy_docker_service(catalog, name):
@@ -528,9 +529,7 @@ def test_legacy_publication_inspection_handoff(tmp_path, inspection):
     for host, values in inventory_hosts.items():
         values["ansible_connection"] = "local"
         if host in {"mgt", "unraid"}:
-            values["docker_swarm_node_labels"] = yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())[
-                "docker_swarm_node_labels"
-            ]
+            values["docker_swarm_node_labels"] = LEGACY_SWARM_LABELS[host]["docker_swarm_node_labels"]
     inventory_hosts["blacktop"] = {"ansible_connection": "local"}
     inventory = tmp_path / "inventory.yml"
     inventory.write_text(
@@ -796,9 +795,7 @@ m.exit_json(changed=True)
         values.update(ansible_connection="local", ansible_python_interpreter=sys.executable)
         values.update(container_host_puid=str(os.getuid()), container_host_pgid=str(os.getgid()))
         if host in {"mgt", "unraid"}:
-            values["docker_swarm_node_labels"] = yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())[
-                "docker_swarm_node_labels"
-            ]
+            values["docker_swarm_node_labels"] = LEGACY_SWARM_LABELS[host]["docker_swarm_node_labels"]
     hosts["mgt"]["service_common_postgres_operator_context"] = False
     hosts["blacktop"] = {"ansible_connection": "local"}
     inventory = tmp_path / "inventory.yml"
