@@ -1,11 +1,17 @@
 # Rocky Gate D — dormant Swarm and legacy mgt service withdrawal plan
 
-Status: **prepared, not executed.** Gate D requires separate explicit operator
-approval. This plan uses a read-only capture made on 29 December 2026
-(`03:06`–`03:07` UTC). It does not remove source VM100/VM104, disks, snapshots,
-recovery repositories, volumes, images, source appdata or rollback artifacts.
+Status: **completed with acceptance checks passed on 29 December 2026.** The
+operator approved this Gate D scope after the read-only preparation capture and
+rollback prerequisites were reviewed. The preparation plan below is retained
+as the historical approved procedure; the execution record at the end records
+the completed withdrawal and acceptance evidence. It did not remove source
+VM100/VM104, disks, snapshots, recovery repositories, volumes, images, source
+appdata or rollback artifacts.
 
-## Read-only current state on mgt (`192.168.80.48`)
+## Pre-execution read-only state on mgt (`192.168.80.48`)
+
+The following was the pre-execution baseline captured on 29 December 2026 (the
+withdrawal recorded below has since changed this state):
 
 - Docker engine is active (`29.6.2`) and mgt is the sole ready Swarm manager:
   `LocalNodeState=active`, `ControlAvailable=true`, cluster ID
@@ -193,4 +199,107 @@ mgt rootless unit. Perform the scoped legacy-unit cleanup instead.
      metadata/volumes; do not start workloads or prune recovery data.
 - Record all commands, hashes, Before/After state and rollback actions
   privately; update PR #827/Gate D evidence only after successful verified
-  acceptance. No Gate D mutation is authorized by this preparation record.
+  acceptance.
+
+## Execution record (29 December 2026)
+
+Gate D was executed only on `mgt` after a refreshed read-only dependency
+preflight and rollback capture. All private evidence and rollback artifacts
+remain in the operator-only Gate D capture, outside Git; no secret value or
+secret-store lookup was written to the repository.
+
+### Preflight and rollback prerequisites
+
+- Refreshed DNS/VRRP, Rocky, Plex, PostgreSQL, monitoring, NFS and backup
+  timers were healthy before mutation. DNS checks returned 45/45 records, TTL
+  300 and SOA 148 through both VIPs and all three peers; Rocky `.53`, Plex `.54`
+  and dns03 standby were active. PostgreSQL was leader `pg96` with streaming
+  replicas `pg95`/`pg97`; `pg_stat_activity` found zero sessions from
+  `192.168.80.48` on every node. Mgt had zero containers and zero established
+  clients on legacy `.48:5432`/`:18405`.
+- `blackbox-exporter_blackbox-exporter` (`0/1`) and
+  `technitium-secondary_technitium-secondary` (`0/1`) were scaled to `0` before
+  archive/removal; all 26 services then showed `0/0`, with no desired tasks or
+  containers. The global `haproxy_haproxy` service remained `0/0` and its
+  constraints continued to exclude `mgt` and require a down legacy worker.
+- The pre-removal Swarm archive was captured with `docker.socket` and
+  `docker.service` stopped and runtime-masked, with no `dockerd` process. The
+  private mode-0600 archive contains `/var/lib/docker/swarm`,
+  `/var/lib/docker/network` and `/etc/docker` (15 regular files including
+  encrypted Raft snapshots/WAL, node certificates/keys and worker tasks
+  database). Gzip/tar integrity passed and every archived regular-file SHA-256
+  matched the source manifest before and after capture. `docker swarm
+  unlock-key` reported `no unlock key is set` because `AutoLockManagers=false`;
+  the encryption material is contained in the archived Swarm certificates and
+  encrypted Raft data, and no separate unlock key exists. The private recovery
+  prerequisites record the stopped-Docker restore order and preserved-volume
+  boundary; the pre-removal archive is kept separate from later Gate D
+  evidence. Docker was restarted, confirmed active with the original manager
+  state, all 26 services still `0/0`, zero containers and zero tasks.
+- A separate private rollback archive of the nine legacy service unit,
+  metadata, account/network definition and drop-in files was created and
+  SHA-256 verified before changing those services.
+
+### Withdrawal results
+
+- **Swarm:** all 23 stacks / 26 services were removed one at a time with
+  Docker CLI. `docker service ls` and `docker stack ls` were empty, zero
+  containers existed, 12 legacy configs and 102 legacy secret definitions were
+  removed through `docker config rm`/`docker secret rm` without reading values,
+  and no custom Swarm network remained. `docker swarm leave --force` completed
+  on `mgt` only; `LocalNodeState=inactive`, `ControlAvailable=false`, no
+  manager state remained and ports 2377/7946 had no Dockerd listeners. Docker
+  service/socket remain active and enabled. All eight Docker volumes remained
+  present with the same names; the Docker image list was empty before and
+  after; no prune was run.
+- **Legacy rootless HAProxy:** only the locked `podman-haproxy` user's
+  `haproxy.service` and `haproxy-network.service` were stopped. Listeners on
+  `.48:5432` and `.48:18405` dropped to zero, no container remained, the owned
+  `haproxy` Podman network was removed, and only generated
+  `haproxy.container`/`haproxy.network`, `/var/lib/podman-services/haproxy.yml`
+  were retired. Linger was disabled; the `podman-haproxy` account and
+  `/var/lib/podman-services/accounts/podman-haproxy.yml`, `/opt/haproxy` and
+  the 87 MiB home/rollback data were preserved. `skynet remove haproxy` was
+  not used because its current catalogue target is Rocky's active provider.
+- **Failed `alloy-mgt.service`:** stop/reset-failed and removal of only
+  `/etc/containers/systemd/alloy-mgt.{container,env}`,
+  `/etc/containers/systemd/mgt-services.network`, the `alloy-mgt.service.d`
+  drop-in directory and `/var/lib/podman-services/alloy-mgt.yml`, followed by
+  `daemon-reload`, left the unit `not-found`, no failed units, zero rootful
+  containers, no `mgt-services` network, no `:22345` listener and no old
+  service socket. The unused `mgt-services` network-backed Podman volume entry
+  was removed with that obsolete network; all three rootful Podman images and
+  `/opt/alloy` (62 MiB) were retained. Inactive rollback units
+  `technitium-primary.service` and `unifi.service` remain preserved.
+- **Preserved active/rollback services:** native `alloy.service` and
+  `node_exporter.service` remain active (`127.0.0.1:12345` and `*:9100`);
+  `keepalived.service` remains disabled/inactive; `/opt/technitium`,
+  `/opt/haproxy`, `/opt/alloy`, `/var/lib/podman-haproxy` and all images,
+  Docker volumes and source rollback artifacts remain in place. No production
+  reboot, PostgreSQL/Patroni restart, VM deletion, disk/snapshot removal, prune
+  or `skynet`/`skynetz1` access occurred.
+
+### Post-withdrawal acceptance (29 December 2026, 03:24 UTC)
+
+- **mgt:** Swarm `inactive`/manager `false`, zero containers, Docker service and
+  socket active, all eight Docker volumes present, no `.48:5432`, `.48:18405`,
+  `:2377`, `:7946` or `:22345` listeners, no `alloy-mgt` unit or failed units,
+  all preserved source paths and rootful/rootless accounts intact.
+- **Replacement path:** Rocky primary `.53`, Plex `.54`, dns03 standby; all
+  45 managed DNS records with TTL 300/SOA 148 through both VIPs and all three
+  peers; PostgreSQL leader `pg96` with streaming replicas `pg95`/`pg97` and zero
+  `.48` sessions; Rocky managed firewall check passed (`changed: false`,
+  `compliant: true`, families `[4, 6]`); Rocky rootless application units
+  (`netbox`, `netbox-postgres`, `haproxy`, `traefik`, `adminer`, `homepage`)
+  and native `dns`, `keepalived`, `nfs-server` active.
+- **Dependencies:** Prometheus 77/78 active targets up with only the expected
+  sleeping `blacktop` target down (82/83 up series); all nine sampled HTTPS
+  endpoints returned HTTP 200; Forgejo runner active and Forgejo health 200;
+  NFS export mounted read-only by Plex and readable; Rocky `rocky-apps`
+  publish and Plex mirror/restore service results successful; PostgreSQL
+  logical and remote-backup timers active with successful service results.
+- **Remaining scope:** native `alloy.service`/`node_exporter.service` and
+  Prometheus mgt targets, Patroni `.48` HBA entry, legacy NetBox tags/source
+  inventory and mgt naming remain for Gate E; Gate E is prepared only in
+  [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md). No
+  Gate E/F mutation, source shutdown or reboot was performed.
