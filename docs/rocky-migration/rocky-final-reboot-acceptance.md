@@ -2,16 +2,19 @@
 
 Status: **initial acceptance executed 29 December 2026 FAILED; approved
 controlled repeat executed 30 December 2026 AEDT (29 December 2026 13:40 UTC)
-PASSED — Gate F prerequisite satisfied, but Gate F is not executed and requires
-separate explicit approval.** The initial reboot and recovery remain recorded
-below. Focused storage-ordering and PostgreSQL-readiness fixes (PRs #853 and
-#854, merged as `7c28290b`) were deployed through managed paths, verified with
-fresh protected recovery cycles, and followed by one approved repeat reboot on
-30 December 2026 AEDT. The repeat passed storage/SELinux, firewall, DNS/VRRP,
-PostgreSQL, qBittorrent VPN, UniFi, NFS, application and monitoring checks;
-backup scheduling was restored safely afterwards. The compatibility fix for
-identity-only preflight is published separately as PR #855. Gate F remains a
-separate explicit approval; do not execute Gate F from this record alone.
+PASSED — Gate F prerequisite satisfied; Gate F subsequently executed and PASSED
+on 30 December 2026 AEDT (29 December 2026 14:01 UTC).** The initial reboot and
+recovery remain recorded below. Focused storage-ordering and PostgreSQL-readiness
+fixes (PRs #853 and #854, merged as `7c28290b`) were deployed through managed
+paths, verified with fresh protected recovery cycles, and followed by one
+approved repeat reboot on 30 December 2026 AEDT. The repeat passed
+storage/SELinux, firewall, DNS/VRRP, PostgreSQL, qBittorrent VPN, UniFi, NFS,
+application and monitoring checks; backup scheduling was restored safely
+afterwards. The compatibility fix for identity-only preflight is published
+separately as PR #855. Gate F cleanly stopped and preserved VM104 with VM100
+stopped/preserved and passed all post-shutdown acceptance checks; see
+[Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). Do not
+start VM104 or delete source artifacts from this record alone.
 
 ## Execution result — 29 December 2026 (FAILED)
 
@@ -63,7 +66,9 @@ no recovery point was altered. Backup/mirror/restore/PostgreSQL timers were
 paused for the window and left disabled when acceptance failed. Operational
 recovery later restored every previously enabled timer after fresh recovery
 evidence was verified (below); no timer remains paused. Full private evidence
-is retained outside Git. Gate F was not executed; VM104 remains running.
+is retained outside Git. Gate F was subsequently executed and passed; VM104 is
+stopped/preserved under
+[Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md).
 
 ## Operational recovery — 29 December 2026
 
@@ -225,10 +230,10 @@ clearing was performed during acceptance.
   publish/mirror/restore, PostgreSQL backup/upload/restore-validation with 42
   databases and zero pending uploads).
 
-This repeat satisfies Gate F prerequisite 1. Gate F VM104 shutdown remains
-unexecuted and requires its own explicit approval and pre-shutdown checks.
-Gate F is **GO for that separate approval process**; no source VM, disk,
-snapshot or recovery artifact was changed.
+This repeat satisfied Gate F prerequisite 1. Gate F was subsequently executed
+under separate explicit approval and passed; VM104 is stopped/preserved under
+[Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). No
+source VM, disk, snapshot or recovery artifact was changed.
 
 The storage, boot-unit, pool and snapshot checks in
 [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) remain the detailed
@@ -270,7 +275,8 @@ artifacts throughout.
    approved repeat reboot executed on 30 December 2026 AEDT passed all checks
    recorded above. The identity-only preflight compatibility fix is published as
    PR #855 and should be merged before another fresh-checkout deployment.
-   Gate F remains a separate explicit approval and VM104 remains running.
+   Gate F was subsequently executed under separate explicit approval and
+   passed; VM104 is stopped/preserved.
 
 ## Reboot window
 
@@ -327,14 +333,17 @@ Every check must pass before Gate F is considered eligible:
    recovery points; Forgejo runner is active/healthy; controller tooling
    (Rocky Proxmox client environment and workstation Skynet wrapper) remains
    usable.
-7. **Source boundary:** VM100 stays stopped/preserved and VM104 remains running
-   until separate Gate F approval; source disks, snapshots, recovery repos,
-   artifacts and NetBox device/IP records remain preserved. Restore any paused
-   maintenance timers only after acceptance and record the next-run receipt.
+7. **Source boundary:** VM100 stays stopped/preserved; VM104 remained running
+   only until Gate F approval and is now stopped/preserved under the completed
+   Gate F record. Source disks, snapshots, recovery repos, artifacts and NetBox
+   device/IP records remain preserved. Restore any paused maintenance timers
+   only after acceptance and record the next-run receipt.
 
 ## Stop and rollback
 
 If any post-reboot check fails, do not proceed to Gate F. Capture logs and
 state privately, preserve failed boot evidence, and use only the scoped rollback
 in the baseline reboot procedure. Do not delete pools, datasets, snapshots,
-source VMs or recovery material. Gate F remains a separate explicit approval.
+source VMs or recovery material. Gate F was separately approved and completed
+after the passing repeat; see
+[Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md).

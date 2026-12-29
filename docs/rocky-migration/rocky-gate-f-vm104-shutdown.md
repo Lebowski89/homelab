@@ -1,19 +1,20 @@
 # Rocky Gate F — final VM104 shutdown procedure
 
-Status: **prepared only; Gate F is not executed — GO for separate explicit Gate
-F approval after the controlled repeat reboot acceptance PASSED on 30 December
-2026 AEDT.** VM104 (`mgt`, `192.168.80.48`) remains running and VM100 remains
-stopped/preserved. The initial 29 December 2026 reboot acceptance failed;
-operational recovery, managed deployment of merged fixes `7c28290b`,
-pre-reboot verification, and an approved controlled repeat reboot on 30
-December 2026 AEDT followed. The repeat passed storage/SELinux, firewall,
-DNS/VRRP, PostgreSQL, qBittorrent VPN, UniFi, NFS, application, monitoring,
-rootless-ordering and automatic-start checks; backup scheduling was restored
-safely and fresh recovery evidence remains valid. The identity-only preflight
-compatibility correction is published as PR #855. Gate F prerequisite 1 is
-satisfied, but Gate F itself still requires separate explicit approval and
-current pre-shutdown checks; this procedure does not authorize deletion of any
-VM, disk, snapshot, recovery repository, USB device or source record.
+Status: **executed 30 December 2026 AEDT (29 December 2026 14:01 UTC) —
+PASSED; Gate F complete.** VM104 (`mgt`, `192.168.80.48`) was cleanly
+guest-shut down through the approved Proxmox path and is stopped/preserved;
+VM100 remains stopped/preserved. The approved controlled repeat reboot of 30
+December 2026 AEDT passed all prerequisite checks before the separately
+approved Gate F shutdown. All documented pre-shutdown, shutdown and
+post-shutdown checks passed: replacement services, PostgreSQL, DNS/VRRP, NFS,
+Forgejo runner, monitoring, edge connectivity, firewall compliance and fresh
+recovery evidence remained healthy without VM104. `onboot=0` was confirmed
+before and after shutdown without changing VM104 configuration; VM104/VM100
+configuration hashes, snapshot metadata, storage inventory, PCI/USB mappings,
+source recovery captures and NetBox records were preserved. Rollback retention
+started at shutdown and remains operator-defined; this record does not
+authorize deletion of any VM, disk, snapshot, recovery repository, USB device
+or source record, nor Unraid `.20`/`haproxy` cleanup or the naming migration.
 
 ## Current Gate E readiness basis
 
@@ -52,9 +53,10 @@ Gate E completed on 29 December 2026 with:
    fresh-checkout deployment.
 2. Reconfirm immediately before shutdown:
    - all accepted applications, PostgreSQL, DNS/VRRP (`.53`/`.54`, 45 records
-     TTL 300/SOA 148), NFS, Forgejo runner, monitoring (76 targets, 75 up with
-     only expected sleeping `blacktop` down), Alertmanager route and controller
-     tooling are healthy;
+     TTL 300/SOA 148), NFS, Forgejo runner, monitoring (76 active targets, all
+     healthy; only expected sleeping `blacktop` may be down, and was awake at
+     76/76 UP during execution), Alertmanager route and controller tooling are
+     healthy;
    - Prometheus has no mgt host targets, rules have no mgt/`.48` reference, mgt
      native agents remain disabled/inactive, and no Rocky/Plex/mgt monitoring
      connections exist;
@@ -91,6 +93,110 @@ Gate E completed on 29 December 2026 with:
    OpenTofu provider apply, snapshot removal, prune, or `skynet`/`skynetz1`
    access.
 
+## Execution record — 30 December 2026 AEDT (PASSED)
+
+### Pre-shutdown reconfirmation
+
+Before the approved shutdown window, private evidence captured at
+2026-12-29 14:00 UTC confirmed:
+
+- **Replacement services and edge:** the 19 core private/Plex endpoints returned
+  HTTP 200, including qBittorrent and UniFi; Plex mounted Rocky's read-only NFS
+  export at `/mnt/plex-media` and read retained content. Firewall policy reported
+  `compliant: true`, `rules_compliant: true`, no pending entries. Forgejo
+  runner/agent and controller tooling were healthy. The 43 managed rootless and
+  four rootful container states, qBittorrent VPN and additional retained routes
+  were explicitly enumerated again in the post-shutdown capture below.
+- **DNS/VRRP and PostgreSQL:** all 45 records returned `.46` with TTL 300/SOA 148
+  through both VIPs and all three peers; Rocky held `.53` and Plex held `.54`.
+  `pg96` remained leader with `pg95`/`pg97` streaming and zero lag; `.48` was
+  absent from bootstrap, live and dynamic HBA, `.20`/`.59` remained once and
+  `.46` 26 times on each node, HBA errors were zero, and `.48`/`.20` sessions
+  were zero.
+- **Monitoring and mgt boundary:** Prometheus had 76 active targets, all 76 UP
+  (Blacktop awake; no expected sleeping target was down), 66 healthy rules, no
+  mgt host targets and no mgt/`.48` references in rules or configuration; the
+  active Rocky `http.alloy-mgt-private` probe was up; Alertmanager was ready
+  with only the two pre-existing suppressed `HostDiskSpaceHigh` warnings. mgt
+  had no Docker containers, Swarm was inactive/false, native Alloy/Node
+  Exporter/Keepalived were disabled/inactive, legacy listeners were zero, only
+  Tailscale and Cockpit socket listeners remained, and no Rocky/Plex/PostgreSQL
+  connections to `.48` existed.
+- **Recovery and source inventory:** previously enabled backup timers were
+  enabled/active/waiting with next elapse at least 4h49m away, no
+  backup/restore/maintenance/prune unit was active, fresh recovery metrics were
+  approximately 26–34 minutes old (within the 36-hour target), PostgreSQL
+  restore validation reported success for 42 databases and pending uploads were
+  zero. VM104 was running with `onboot=0`; VM100 was stopped with `onboot=0`,
+  `protection=1`; no Proxmox task was running; source disk/snapshot/USB/PCI
+  mappings and recovery repositories were accounted for.
+
+### Graceful shutdown
+
+The approved Proxmox guest shutdown path (`status/shutdown`, normal ACPI/guest
+shutdown; no forced stop and no Proxmox host power-cycle) was issued at
+2026-12-29 14:01:21 UTC and returned HTTP 200 with a `qmshutdown` task that
+finished `OK`. VM104 reached `status=stopped`, `qmpstatus=stopped` at 14:01:27
+UTC with no PID; no running Proxmox tasks remained. Probes from the workstation
+showed SSH timeout, `192.168.80.48` ports `22/9090/5432/18405/9100/12345/2377/7946`
+unreachable and no ping response. `onboot` stayed `0`; VM104 configuration hash
+was unchanged; VM100 remained stopped/preserved.
+
+### Post-shutdown acceptance
+
+- **Replacement services:** Rocky `systemctl is-system-running=running` with no
+  failed system units; firewall remained compliant; all 43 managed rootless
+  managers were active and 43/43 managed rootless containers were running and
+  healthy where health checks are configured (same accepted images); all four
+  rootful containers remained running with unchanged images. The 19 core
+  private/Plex endpoints returned HTTP 200; additional retained routes including
+  Radarr-4K, Whisparr, Radarr, Sonarr, Lidarr, Bazarr, Prowlarr, Seerr, Sportarr,
+  Qui, upbrr, NZBHydra2, SABnzbd, OpenCloud and Stash returned HTTP 200.
+  qBittorrent retained `wg0` default route, fresh handshake and working web
+  endpoint; UniFi HTTPS returned 200. Plex read-only NFS mount remained readable;
+  Keepalived/VIPs `.53`/`.54` remained active; Forgejo runner/agent and
+  controller tooling remained healthy.
+- **DNS/PostgreSQL:** all 45 records passed through both VIPs and all three peers
+  with TTL 300/SOA 148. `pg96` remained leader with `pg95`/`pg97` streaming and
+  zero lag; `.48` remained absent from bootstrap/live/dynamic HBA and live
+  views, `.20`/`.59`=1 and `.46`=26 on each node, HBA errors zero, `.48`/`.20`
+  sessions zero.
+- **Monitoring and alerts:** Prometheus remained 76 active targets, 76 UP (no
+  non-UP; Blacktop awake), 66 healthy rules, no mgt host targets and no
+  mgt/`.48` references in rules/configuration; the active Rocky
+  `http.alloy-mgt-private` probe remained UP; Alertmanager remained ready with
+  only the two pre-existing suppressed `HostDiskSpaceHigh` warnings. No alert
+  was attributable to VM104 loss.
+- **Backup timers and recovery freshness:** all previously enabled relevant
+  timers remained enabled/active/waiting with future next-elapse; no
+  backup/maintenance/restore service was active or catching up and no
+  maintenance/prune ran. Fresh recovery metrics remained successful and within
+  the 36-hour target (Rocky publish/mirror/restore, Fedora-media
+  publish/mirror/restore, pg96 backup/upload and pg95 restore validation with 42
+  databases and zero pending uploads).
+- **Preservation:** before/after Proxmox comparison confirmed unchanged VM104
+  and VM100 configuration hashes, unchanged snapshot metadata (VM104 'current'
+  only changed its running flag from 1 to 0), unchanged storage content and
+  canonical PCI/USB mappings; VM100 stayed `onboot=0`/`protection=1` and VM104
+  stayed `onboot=0`. The five Rocky pre-cutover ZFS snapshots remained present.
+  The primary/protected application, PostgreSQL and Fedora recovery repository
+  sizes, config identities and snapshot sets were intact; source VM/USB encrypted
+  recovery artifacts retained their original mtimes and unchanged checksums.
+  NetBox `mgt`/`unraid` device and IP records remained present and unchanged.
+  No source VM, disk, snapshot, repository, USB mapping or record was deleted or
+  modified.
+
+### Retention
+
+- **Retention start:** 2026-12-29 14:01:27 UTC (30 December 2026 01:01:27 AEDT),
+  when VM104 stopped for Gate F.
+- **Retention period:** open-ended/operator-defined; Gate F sets no expiry date.
+- **Exit criteria:** sustained post-shutdown replacement health and fresh
+  successful backup/restore validation, no rollback need, and separate explicit
+  operator approval for any physical deletion, disk disposal, snapshot removal,
+  recovery-repository deletion or USB retirement. Unraid `.20`/`haproxy` cleanup
+  and the controller-neutral naming migration remain separately approved work.
+
 ## Post-shutdown acceptance
 
 Verify and capture privately that:
@@ -98,9 +204,10 @@ Verify and capture privately that:
 - replacement services remain healthy without VM104: Rocky/Plex PostgreSQL,
   DNS/VRRP and VIPs, all retained applications, NFS read-only mount, Forgejo
   runner, controller tooling and firewall compliance;
-- monitoring remains 76 active targets with 75 up and only expected sleeping
-  `blacktop` down; Alertmanager remains ready and the active Rocky
-  `alloy-mgt` probe stays up; no new alerts are attributable to VM104 loss;
+- monitoring remains 76 active targets with all healthy targets up and only
+  expected sleeping `blacktop` possibly down (76/76 UP during execution);
+  Alertmanager remains ready and the active Rocky `alloy-mgt` probe stays up;
+  no new alerts are attributable to VM104 loss;
 - PostgreSQL remains leader `pg96` with streaming replicas and zero lag;
   `.48` HBA remains absent and the other rules are intact; no mgt source
   sessions;

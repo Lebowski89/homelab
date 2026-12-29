@@ -14,21 +14,25 @@ transitions, accepted UniFi/controller evidence, clearing the abandoned
 reservation and the approved Gate B output-only/workstation/Adminer operations
 recorded below.
 
-**30 December closeout status: GO for the separate Gate F approval process; no
-VM104/VM100 retirement has been executed yet; Gate A, Gate B, Gate C, Gate D
-and Gate E complete; the initial 29 December reboot acceptance FAILED, was
-recovered, remediated and followed by an approved controlled repeat on
-30 December 2026 AEDT that PASSED all acceptance checks; backup scheduling and
-fresh recovery evidence were verified; Gate F remains prepared only and not
-executed.** PR #848
+**30 December closeout status: Gate A, Gate B, Gate C, Gate D, Gate E and Gate
+F complete; final migration acceptance PASSED. VM104 was cleanly guest-shut
+down under Gate F on 30 December 2026 AEDT (29 December 2026 14:01 UTC) with
+`onboot=0` and is stopped/preserved alongside stopped VM100. Replacement
+services, PostgreSQL, DNS/VRRP, NFS, Forgejo runner, monitoring, edge
+connectivity, firewall compliance, backup timers and fresh recovery evidence
+passed pre- and post-shutdown acceptance. No source VM, disk, snapshot,
+recovery repository, USB mapping or record was deleted or changed; rollback
+retention started at shutdown and remains operator-defined. Physical
+deletion/disposal, Unraid `.20`/`haproxy` cleanup and the naming migration still
+require separate explicit approval.** PR #848
 (accepted pins,
 deferred UniFi update-policy handling and managed firewall proofs) merged as
 `a8dc8066`; PR #849 (legacy worker decoupling and source preparation) merged as
 `89c7f0f5`; PR #850 (Rocky controller and Adminer provider preparation) merged
 as `8e7a6c52`; PR #851 (mgt `keepalived` tag removal) merged as `436c873b`;
-PR #852 (Gate E source inventory couplings) merged as `fcf52542`. Draft PR #827
-carries this retirement runbook with Gate B/C/D/E completion, final reboot
-acceptance and Gate F procedures. A read-only
+PR #852 (Gate E source inventory couplings) merged as `fcf52542`. PR #827
+carries this retirement runbook with Gate B/C/D/E/F completion and final
+reboot/Gate F acceptance records. A read-only
 refresh at **2026-12-28 21:46 AEDT** confirmed the accepted boot, backup,
 firewall, Molecule and application states below remained in place. The approved
 **Gate A** retirement completed on **28 December 2026 at 22:28 AEDT**: the
@@ -140,10 +144,19 @@ UP, and backup timers were restored with future next-elapse and no maintenance
 catch-up. The procedure, failure evidence, recovery record, deployment
 verification and repeat acceptance are in
 [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
-Gate F remains prepared only in
-[Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md) and was
-not executed; VM104 shutdown requires separate explicit approval and current
-pre-shutdown checks.
+**Gate F completed on 30 December 2026 AEDT (29 December 2026 14:01 UTC):** the
+approved Proxmox guest shutdown cleanly stopped only VM104; `onboot=0` was
+confirmed before and after, configuration/snapshot metadata/storage/USB and
+PCI mappings were unchanged, and VM100 remained stopped/preserved. Post-shutdown
+acceptance passed for all 43 managed rootless managers/containers, four rootful
+containers, private HTTP routes, qBittorrent VPN, UniFi, DNS/VRRP, read-only
+NFS, PostgreSQL leader/streaming/HBA/sessions, Forgejo runner, controller
+tooling, firewall compliance, 76/76 UP Prometheus targets (Blacktop awake), 66
+healthy rules and Alertmanager. Backup timers remained active/waiting with no
+catch-up maintenance/prune; fresh recovery metrics and PostgreSQL 42-database
+restore validation remained within the freshness target. No new alerts were
+attributable to VM104 loss. Full evidence and retention start/exit criteria are
+in [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md).
 
 ## Application moves
 
@@ -332,7 +345,7 @@ Preserve the legacy fallback configuration for rollback.
   unchanged pending a separate scoped approval to remove both while preserving
   the Unraid device/IP record. No source VM, disk, snapshot or recovery
   artifact was removed.
-- **Final reboot acceptance and Gate F (prepared only):** persistent systemd
+- **Final reboot acceptance and Gate F (complete):** persistent systemd
   dependency and ordering checks show all six `user@1021..1026` managers retain
   only the repository-managed `Requires=`/`After=` relationship to
   `skynet-mgt-firewall.service`, the managed unit retains `Before=` for all six,
@@ -346,10 +359,12 @@ Preserve the legacy fallback configuration for rollback.
   live pre-reboot verification passed; the approved controlled repeat reboot of
   30 December 2026 AEDT passed storage/SELinux, firewall, DNS/VRRP, PostgreSQL,
   qBittorrent VPN, UniFi, NFS, application and monitoring acceptance, with
-  backup timers restored safely. Gate F VM104 shutdown remains a separate
-  explicit approval following
-  [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). Do
-  not reboot Rocky or stop VM104 from this closeout record.
+  backup timers restored safely. Gate F was then executed under its separate
+  explicit approval: VM104 was gracefully stopped and preserved, VM100 stayed
+  stopped/preserved, and all post-shutdown acceptance checks passed as recorded
+  in [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md).
+  Do not start VM104, delete source artifacts or perform Unraid cleanup/naming
+  migration from this closeout record without the separate required approvals.
 
 ## Provider and inventory reconciliation plan (no live mutation)
 
@@ -754,28 +769,28 @@ controller/writer.
    evidence remained valid, and backup timers were restored with future
    next-elapse and no maintenance catch-up. Full evidence is in
    [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
-8. **Approval Gate F — final VM104 shutdown (procedure prepared only; not
-   executed).** Gate F prerequisite 1 is satisfied by the passing repeat
-   acceptance; **GO for the separate Gate F approval process**, but Gate F
-   itself is NOT executed. VM104 remains running and VM100 stopped/preserved;
-   Gate F requires explicit separate approval and current pre-shutdown checks
-   following
-   [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). It
-   remains a clean Proxmox guest shutdown of VM104 only, keeping VM100 stopped
-   and preserving VM/disk/snapshot/recovery/USB/record artifacts; no deletion or
-   physical disposal is authorized. Rollback, retention and post-shutdown
-   replacement acceptance are recorded in that procedure.
+8. **Gate F — final VM104 shutdown (executed 30 December 2026 AEDT; PASSED).**
+   Under separate explicit approval following the passing repeat acceptance and
+   pre-shutdown reconfirmation, VM104 was cleanly guest-shut down through the
+   Proxmox API and reached stopped state at 2026-12-29 14:01:27 UTC. `onboot=0`
+   was confirmed before and after without changing VM104 configuration; VM100
+   remained stopped/preserved. Post-shutdown acceptance passed all replacement
+   services, PostgreSQL, DNS/VRRP, NFS, Forgejo, monitoring, firewall, backup
+   timer/freshness and preservation checks, and no new alerts were attributable
+   to VM104 loss. Full evidence, retention start and exit criteria are in
+   [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md).
 
-**Final GO/NO-GO:** Gate A, Gate B, Gate C, Gate D and Gate E are complete;
-the initial final reboot acceptance failed but was recovered, remediated and
-followed by a passing approved controlled repeat reboot on 30 December 2026
-AEDT; operational and recovery evidence remain fresh and backup timers are
-restored. **GO to request the separate explicit Gate F VM104 shutdown
-approval; Gate F itself remains unexecuted. NO-GO to shut down VM104/VM100,
+**Final GO/NO-GO:** Gate A, Gate B, Gate C, Gate D, Gate E and Gate F are
+complete; the initial final reboot acceptance failed but was recovered,
+remediated and followed by a passing approved controlled repeat reboot on
+30 December 2026 AEDT; Gate F then cleanly stopped and preserved VM104 with
+VM100 stopped/preserved; operational and recovery evidence remain fresh and
+backup timers remain active. **Final migration acceptance PASSED. NO-GO to
 remove the Unraid `.20` HBA/`haproxy` tag, delete source VMs/disks/snapshots/
-recovery artifacts, or execute the naming migration without that separate
-approval.** Preserve the running VM104, failed boot evidence, recovery evidence
-and all recovery material.
+recovery artifacts, retire the USB media, or execute the naming migration
+without separate explicit approval.** Preserve stopped VM104/VM100, failed boot
+evidence, recovery evidence and all recovery material under the recorded
+retention period.
 
 ## Final mgt-to-Rocky naming reconciliation (prepared follow-up)
 
@@ -850,3 +865,14 @@ and protected copies still pass and that all applications, provider clients and
 monitoring are accounted for. Record the rollback retention period and exit
 criteria. Physical deletion, disk disposal, snapshot removal or USB retirement
 requires a separate explicit operator decision.
+
+**Gate F retention record:** rollback retention started when VM104 stopped at
+2026-12-29 14:01:27 UTC (30 December 2026 01:01:27 AEDT). The retention period is
+open-ended/operator-defined; Gate F sets no expiry date. Exit criteria require
+sustained post-shutdown replacement health and fresh successful backup/restore
+validation, no rollback need, and separate explicit operator approval before any
+physical deletion, disk disposal, snapshot removal, recovery-repository deletion
+or USB retirement. VM104 and VM100 definitions, disks, snapshots, recovery
+repositories, pre-cutover snapshots and source recovery captures remain
+preserved. Unraid `.20`/`haproxy` cleanup and the controller-neutral naming
+migration remain separate approved work.
