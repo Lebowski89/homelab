@@ -562,9 +562,10 @@ The managed `thelounge.network` bridge is private to this account's Podman
 store. The host-backed Traefik route and direct TCP/19000 exposure have the same
 firewall consideration as Adminer's direct backend.
 
-## mgt shared bridge and bootstrap
+## Controller shared bridge (`mgt-services` compatibility name) and bootstrap
 
-The `podman` role owns `/etc/containers/systemd/mgt-services.network` centrally.
+`mgt-services` is a retained Rocky compatibility name and does not denote the
+retired source VM. The `podman` role owns `/etc/containers/systemd/mgt-services.network` centrally.
 Its explicit `NetworkName=mgt-services` matches catalog attachments. Run
 `skynet install podman-network` (or `skynet raw --tags podman_network`) after
 installing the supported runtime. It has no application remove action. Rootful

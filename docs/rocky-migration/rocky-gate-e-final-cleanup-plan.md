@@ -1,10 +1,10 @@
 # Rocky Gate E — final source cleanup and VM104 shutdown prerequisites
 
-Status: **plan prepared only; not executed.** Gate E requires separate explicit
-operator approval. The baseline below was read from the repository/live
-acceptance evidence after Gate D completed on 29 December 2026. Gate E must not
-be combined with Gate F (VM104 shutdown), and neither gate authorises source
-VM/disk/snapshot deletion, a reboot or a PostgreSQL/Patroni restart.
+Status: **completed with acceptance checks passed on 29 December 2026.** The
+operator approved Gate E after the plan was reviewed; the execution record at
+the end records the scoped live results. The baseline and procedure below are
+retained as the historical approved plan. Gate F (VM104 shutdown) and the final
+Rocky reboot acceptance remain separate approvals; neither was executed here.
 
 ## Scope
 
@@ -318,3 +318,141 @@ Gate E is complete only when all of the following are captured and pass:
 - No Gate F VM shutdown and no Gate E live mutation from this document; each
   live step requires separate explicit approval after review of its saved
   plan/captures.
+
+## Execution record (29 December 2026)
+
+Gate E began only after the focused repository implementation PR #852 was
+reviewed and merged as `fcf52542`. All live work was scoped to the approved
+NetBox inventory, Rocky monitoring configuration, mgt monitoring agents and
+PostgreSQL HBA procedure; no source VM, disk, snapshot, recovery repository or
+rollback artifact was deleted and no source VM was shut down.
+
+### 1. NetBox and source inventory
+
+- A fresh saved plan from the merged `main` contained exactly four resource
+  updates (`0 add, 4 change, 0 destroy`) and one expected output update:
+  - `netbox_device.hosts["mgt"]` description changed to the retained-source
+    note and all 11 active tags removed;
+  - `netbox_device.hosts["unraid"]` description changed, role changed from
+    `storage` to `server`, and tags reduced to the retained `haproxy`;
+  - `netbox_ip_address.mgmt["mgt"]` and `["unraid"]` descriptions followed the
+    preserved device records.
+- The saved plan applied successfully; all global NetBox tag and device-role
+  definitions were retained, and a post-apply full plan reported **No changes**.
+  NetBox state SHA-256 after apply:
+  `2e2220a6e139ed8b0e922a34903fc12e23c74e794c6db05a72ac03f8c228436f`.
+- The refreshed private inventory confirms `tags_swarm`,
+  `tags_swarm_manager`, `tags_swarm_worker` and `device_roles_storage` are
+  empty; `tags_node_exporter` is `dns03`, `pg95`, `pg96`, `pg97`, `plex`,
+  `rocky`; `tags_haproxy` is `plex`, `rocky`, `unraid`; `tags_skynet` excludes
+  `mgt` and `unraid`; `mgt` and `unraid` device/IP records remain present for
+  retention.
+
+### 2. Monitoring targets and mgt agents
+
+- Exact obsolete entries were removed from the live Rocky Prometheus files with
+  private backup/hash capture: the `mgt` node-exporter target block for
+  `192.168.80.48:9100` and the `ping.mgt`/`192.168.80.48` blackbox-ICMP file_sd
+  entry. Ownership, mode and SELinux context were preserved; `promtool check
+  config` passed with 6 rule files and all configured rules valid.
+- Prometheus reloaded via `SIGHUP` with **PID 11607 and container ID/start time
+  unchanged** (no container restart). Active targets changed from 78 to 76:
+  75 up and only the expected sleeping `blacktop` target down. The active Rocky
+  `http.alloy-mgt-private` probe remains present and up; no mgt host targets or
+  mgt/`.48` rules/config references remain.
+- Alertmanager is `ready` (version 0.34.2), target up and `/-/healthy` returned
+  OK. All 66 Prometheus rules are healthy. Existing active alerts observed
+  after acceptance are pre-existing `fedora-media` stale verification/mirror
+  alerts and `HostSwapHigh` (with `HostDiskSpaceHigh` suppressed), not caused by
+  Gate E; document them separately rather than treating them as new regressions.
+- After targets were withdrawn, native `alloy.service` and
+  `node_exporter.service` on mgt were disabled and stopped. Both are
+  `disabled/inactive`; listeners `127.0.0.1:12345` and `*:9100` are absent;
+  source unit/config hashes and `/opt` data sizes are unchanged. No mgt/Rocky
+  monitoring connections remain.
+- Operational note: `skynet check prometheus` stalled in pre-existing Ansible
+  lazy-container deepcopy during template validation (`availability_http_file_sd`).
+  The scoped live update therefore used exact template-derived file deltas with
+  backups, `promtool` validation, atomic replacement and SIGHUP reload. The
+  validation performance issue is an unrelated follow-up and no role code was
+  changed for Gate E.
+
+### 3. PostgreSQL HBA withdrawal
+
+- Patroni dynamic DCS `postgresql.pg_hba` contained exactly one
+  `host all all 192.168.80.48/32 scram-sha-256` rule. It was removed through the
+  leader REST `PATCH /config` endpoint (HTTP 200, 43 -> 42 rules). The exact
+  same rule was removed from `bootstrap.dcs.postgresql.pg_hba` in
+  `/etc/patroni/config.yml` on `pg95`, `pg96` and `pg97`; all other lines were
+  preserved byte-for-byte.
+- Live `pg_hba.conf` propagated on all three nodes without a PostgreSQL or
+  Patroni restart: Patroni MainPIDs/start timestamps and PostgreSQL main PIDs
+  were unchanged on every node. All nodes have zero `.48` HBA entries, zero
+  `pg_hba_file_rules` errors and zero `.48` sessions; `.20`/`.59` rules remain
+  once each and all 26 `.46` app rules remain on every node. `pg96` remains
+  leader with `pg95`/`pg97` streaming and zero lag.
+
+### 4. Unraid `.20` HBA rule and retained `haproxy` tag assessment
+
+- Confirmed zero PostgreSQL sessions from `192.168.80.20` on all three nodes,
+  no Prometheus target for Unraid/`.20`, no reply to ping/no resolved neighbor
+  from the workstation, and no established `.20` connections to Rocky or Plex;
+  Unraid VM100 remains stopped/preserved and has no active inventory role.
+- The exact `.20/32 scram-sha-256` HBA rule remains on all three nodes and the
+  Unraid NetBox `haproxy` tag remains retained (Unraid role is `server`).
+- **Scoped recommendation (not executed):** remove only the `.20/32` HBA rule
+  through the same leader PATCH/bootstrap update/reload-only procedure and
+  remove the Unraid `haproxy` tag in a separate reviewed NetBox plan, preserving
+  the Unraid device/IP record. Verify `tags_haproxy` becomes `plex`/`rocky` and
+  HBA rule counts before/after. Do not combine with `.48` or execute without
+  separate approval.
+
+### 5. Repository source coupling, naming and remaining VM104 dependencies
+
+- Active source coupling was removed in PR #852: `host_vars/mgt.yml`,
+  `host_vars/unraid.yml`, active source management tags and the hard-coded
+  `docker_swarm_primary_manager: mgt` are gone; generic Swarm primary manager is
+  derived from `tags_swarm_manager` (empty-safe, no Rocky redirect); empty
+  legacy Swarm/storage groups are covered by tests; legacy Swarm label fixtures
+  and historical docs are retained. `docs/container-runtimes.md` records the
+  retired mgt manager and active-manager requirement for optional join tests.
+- Remaining active dependencies on VM104 were audited: no active inventory
+  groups/tags include mgt; no Prometheus mgt host target/rule; no mgt HBA rule
+  or session; mgt has Docker inactive-Swarm with zero containers, native
+  monitoring agents disabled/inactive, Keepalived disabled/inactive, no legacy
+  listeners, and no remaining app/monitoring/database connections. Residual
+  listeners are Tailscale and systemd's socket endpoint only. The retained
+  NetBox device/IP record, private rollback captures and active Rocky
+  compatibility names (`haproxy:mgt`, `alloy:mgt`/`alloy-mgt`,
+  `mgt-firewall`/`/etc/skynet-mgt-firewall`, `mgt-services`, operator/slice
+  paths) are not VM104 runtime dependencies; naming follow-up is prepared
+  separately in
+  [controller-neutral naming plan](rocky-controller-neutral-naming-plan.md).
+
+### 6. Dependency, health and recovery acceptance
+
+- **DNS/VRRP:** 45/45 records with TTL 300/SOA 148 through `.53`, `.54` and all
+  three peers; Rocky `.53` active, Plex `.54` active, dns03 standby active.
+- **Rocky health:** firewall check compliant/unchanged (`changed: false`,
+  `families [4,6]`, `pending: []`); 18 sampled rootless application units
+  active; rootful containers (`alloy-mgt`, `blackbox-exporter`, `qbittorrent`,
+  `unifi`) active; native `dns`, `keepalived`, `nfs-server`, `alloy` and
+  `node_exporter` active. Sixteen sampled HTTPS/application endpoints returned
+  HTTP 200 (including NetBox, Forgejo, Adminer, Grafana, Prometheus, Infisical,
+  Homepage, Vaultwarden, Gotify, Wallos, Autobrr, The Lounge, ZNC, Syncthing,
+  UniFi and Plex identity); Forgejo runner active/healthy; NFS export mounted
+  read-only and readable; controller Proxmox tooling imports
+  `proxmoxer 2.3.0`/`requests 2.34.2`.
+- **Protective backup refresh:** Rocky `rocky-apps` publish succeeded
+  (`05:26:27–05:27:09 UTC`), Plex protected mirror verified a recovery point
+  (`05:27:15–05:28:21 UTC`) and sampled restore validation succeeded
+  (`05:28:26–05:28:39 UTC`); PostgreSQL logical backup succeeded
+  (`05:28:54–05:29:20 UTC`), remote upload succeeded
+  (`05:29:22–05:29:26 UTC`) and isolated restore validation succeeded on pg95
+  (`05:29:32–05:31:34 UTC`). All timers remain active with successful results;
+  recovery point IDs remain in private evidence only.
+- **Gate F/reboot boundary:** Gate F shutdown procedure is prepared only in
+  [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md); final
+  reboot acceptance is prepared only in
+  [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
+  No reboot or VM104 shutdown was executed.

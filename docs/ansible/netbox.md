@@ -51,7 +51,11 @@ I created a broad `swarm` tag and also kept the more specific `swarm_manager` an
 
 ---
 
-## Original `hosts.ini`
+## Original `hosts.ini` (historical)
+
+The following excerpt records the original source layout. The retired `mgt`
+and `unraid` entries are retained NetBox records only and have no active
+service tags.
 
 ```ini
 [skynet]

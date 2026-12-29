@@ -15,13 +15,15 @@ reservation and the approved Gate B output-only/workstation/Adminer operations
 recorded below.
 
 **29 December closeout status: NO-GO for retiring VM104/VM100 yet; Gate A,
-Gate B, Gate C and Gate D complete; Gate E plan prepared but not executed.**
-PR #848 (accepted pins, deferred UniFi update-policy handling and managed
-firewall proofs) merged as `a8dc8066`; PR #849 (legacy worker decoupling and
-source preparation) merged as `89c7f0f5`; PR #850 (Rocky controller and
-Adminer provider preparation) merged as `8e7a6c52`; PR #851 (mgt `keepalived`
-tag removal) merged as `436c873b`. Draft PR #827 carries this retirement
-runbook and carries Gate B/C/D completion and the Gate E final cleanup plan. A read-only
+Gate B, Gate C, Gate D and Gate E complete; Gate F and final Rocky reboot
+acceptance are prepared only and not executed.** PR #848 (accepted pins,
+deferred UniFi update-policy handling and managed firewall proofs) merged as
+`a8dc8066`; PR #849 (legacy worker decoupling and source preparation) merged as
+`89c7f0f5`; PR #850 (Rocky controller and Adminer provider preparation) merged
+as `8e7a6c52`; PR #851 (mgt `keepalived` tag removal) merged as `436c873b`;
+PR #852 (Gate E source inventory couplings) merged as `fcf52542`. Draft PR #827
+carries this retirement runbook with Gate B/C/D/E completion, final reboot
+acceptance and Gate F procedures. A read-only
 refresh at **2026-12-28 21:46 AEDT** confirmed the accepted boot, backup,
 firewall, Molecule and application states below remained in place. The approved
 **Gate A** retirement completed on **28 December 2026 at 22:28 AEDT**: the
@@ -83,12 +85,31 @@ Docker/Podman images. Gate D acceptance passed for Rocky/Plex PostgreSQL DNS
 and VRRP (45/45, TTL 300, SOA 148), Rocky firewall compliance, active app
 units, monitoring (77/78 up, expected sleeping blacktop), nine HTTPS endpoints,
 Forgejo runner, NFS and backup/restore results; full record is
-[Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md). Gate E plan
-is prepared only in
-[Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md) and is
-not executed; remaining live mutations still require separate explicit
-approvals: Gate E (final inventory, monitoring, HBA `.48` and naming cleanup),
-Gate F (final VM104 shutdown), and any post-Gate-A reboot validation.
+[Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md).
+**Gate E completed on 29 December 2026:** PR #852 merged as `fcf52542`; the
+saved reviewed NetBox plan applied four updates and no adds/destroys, removing
+active tags/management assignments from `mgt` and changing Unraid to a retained
+`server` record with only `haproxy`, while preserving device/IP records and all
+global tag/role definitions (post-apply plan no-op). Prometheus obsolete
+`mgt` node-exporter and `ping.mgt` targets were removed (78 -> 76 targets, 75 up
+with only expected sleeping `blacktop` down; active Rocky `alloy-mgt` probe
+preserved; 66 healthy rules; Alertmanager ready) and mgt native Alloy/Node
+Exporter were disabled/inactive. The exact Patroni
+`host all all 192.168.80.48/32 scram-sha-256` HBA rule was removed from dynamic
+DCS, bootstrap and all three live HBA files without Patroni/PostgreSQL restarts
+(PIDs unchanged, `.20`/`.59`/`.46` rules preserved). Fresh protected publish,
+mirror and restore validations passed for Rocky applications and PostgreSQL;
+all applications, DNS/VRRP, monitoring, NFS, Forgejo and controller checks
+passed. Full record is
+[Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md).
+The Unraid `.20/32` rule and retained `haproxy` tag were assessed and remain
+unchanged; a scoped separate removal recommendation is recorded there. The
+final reboot acceptance and Gate F shutdown procedure are prepared only in
+[Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
+and [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md);
+neither was executed. Remaining live mutations require separate explicit
+approval for the final reboot, Gate F VM104 shutdown, and any separately
+approved Unraid `.20`/`haproxy` cleanup.
 
 ## Application moves
 
@@ -162,8 +183,9 @@ Preserve the legacy fallback configuration for rollback.
   the deferred transition marker is `accepted`, and the rollback timer is
   inactive. Reload-only HBA entries cover the restored Autobrr database and the
   exact `postgres` maintenance database; no PostgreSQL/Patroni restart occurred.
-  Legacy mgt listeners on `192.168.80.48:5432`/`:18405` remain available for
-  rollback and must not be interrupted without the separate approval below.
+  On 28 December the legacy mgt listeners on `192.168.80.48:5432`/`:18405`
+  remained available for rollback until Gate D later retired them with private
+  captures; they are no longer active.
 - **Firewall equivalence.** At 21:46 AEDT `policy.py check` still reported
   `compliant: true`, families `[4, 6]`, `pending: []`, `rules_compliant: true`.
   Two consecutive managed applies returned `changed: false` with identical
@@ -221,11 +243,11 @@ Preserve the legacy fallback configuration for rollback.
   Fedora Plex is active with the exact read-only mount
   `192.168.80.46:/mnt/matrix/data/media` (`nfs4`, `ro`), plus active Keepalived,
   Node Exporter, Alloy and Technitium secondary functions; its
-  `rocky-apps` mirror timer is active. `mgt` is reachable with no running
-  containers, 26 dormant Swarm services, and only the legacy HAProxy ports,
-  native Alloy/Node Exporter listeners and dormant manager ports exposed; the
-  legacy `alloy-mgt.service` remains failed from 22 December and is not an
-  active dependency.
+  `rocky-apps` mirror timer is active. On 28 December `mgt` had no running
+  containers, 26 dormant Swarm services, legacy HAProxy/manager listeners and
+  native monitoring listeners; Gate D subsequently retired the Swarm metadata,
+  legacy HAProxy and failed `alloy-mgt.service`, and Gate E disabled its
+  native monitoring agents.
 
 ## Unresolved acceptance and deferred work
 
@@ -246,39 +268,42 @@ Preserve the legacy fallback configuration for rollback.
   [Rocky runtime images](rocky-runtime-images.md). Do not run production image
   upgrades or replace the accepted pinned UniFi image while completing
   retirement.
-- **Gate E source cleanup (prepared only):** Gate D removed the dormant Swarm
-  metadata/workloads, failed `alloy-mgt.service` and legacy rootless HAProxy
-  listeners. Remaining source dependencies are NetBox mgt/Unraid tags/roles
-  and source inventory, Prometheus mgt node-exporter/blackbox-icmp targets and
-  stale file_sd, native mgt Alloy/Node Exporter, the exact Patroni
-  `.48/32 scram-sha-256` HBA rule, obsolete `docker_swarm_primary_manager: mgt`
-  coupling and remaining mgt naming. They are not changed yet; follow the
-  approved-only sequence in
+- **Gate E completed; remaining Unraid review:** Gate E removed the active
+  source inventory/monitoring/HBA/naming dependencies recorded in
   [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md).
-- **Post-Gate-A reboot validation:** persistent systemd dependency and ordering
-  checks now show all six `user@1021..1026` managers retain only the
-  repository-managed `Requires=`/`After=` relationship to
+  The Unraid `.20/32 scram-sha-256` HBA rule and retained `haproxy` tag have no
+  active dependency evidence (zero `.20` sessions, no monitoring target, no
+  ping/neighbor or established connections, VM100 stopped/preserved) and remain
+  unchanged pending a separate scoped approval to remove both while preserving
+  the Unraid device/IP record. No source VM, disk, snapshot or recovery
+  artifact was removed.
+- **Final reboot acceptance and Gate F (prepared only):** persistent systemd
+  dependency and ordering checks show all six `user@1021..1026` managers retain
+  only the repository-managed `Requires=`/`After=` relationship to
   `skynet-mgt-firewall.service`, the managed unit retains `Before=` for all six,
   and no custom guard unit, legacy drop-in or table remains. Actual boot-time
-  convergence must be confirmed in a separately approved Rocky reboot following
-  [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md); do not reboot as
-  part of Gate A or without separate approval.
+  convergence after Gate A–E must be confirmed in a separately approved Rocky
+  reboot following
+  [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
+  (baseline details in [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md)).
+  After that passes, Gate F VM104 shutdown remains a separate explicit approval
+  following [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md).
+  Do not reboot Rocky or stop VM104 from this closeout record.
 
 ## Provider and inventory reconciliation plan (no live mutation)
 
-### Retain legacy inventory identities until managed cleanup completes
+### Source inventory completed under Gate E
 
-The 28 December inventory snapshot still has `device_roles_storage` only on
-Unraid; `tags_service_controller` only on Rocky; `tags_swarm` on mgt and Unraid
-with manager on mgt and worker on Unraid; `tags_haproxy` on mgt, Plex, Rocky and
-Unraid; `tags_dns`/`tags_keepalived` on dns03, mgt, Plex and Rocky; and
-`tags_technitium_native` on dns03 and Rocky. Keep these identities and every
-source tag/role until the corresponding managed worker, firewall, DNS/VRRP and
-service cleanup is complete and verified. PR #849 merged the repository's
-active-storage contract (`services_storage_inventory_group` on
-`tags_service_controller`) while retaining the optional legacy worker group
-(`device_roles_storage`) for supported rollback/removal operations; that is not
-permission to remove live NetBox identities early.
+Gate E reconciled active inventory assignments on 29 December 2026 while
+preserving `mgt` and `unraid` NetBox device/IP records and global tag/role
+definitions. Active inventory now has no `tags_swarm`, `tags_swarm_manager`,
+`tags_swarm_worker` or `device_roles_storage` hosts; `tags_node_exporter` is
+dns03/pg95/pg96/pg97/plex/rocky; `tags_haproxy` is plex/rocky/unraid;
+`tags_skynet` excludes mgt/unraid; `tags_service_controller` remains Rocky and
+`tags_keepalived` remains dns03/plex/rocky. Unraid is a retained `server`
+record with only `haproxy`, pending separate `.20`/tag review. PR #849's active
+storage contract and optional legacy worker support remain in the repository;
+no source record was deleted.
 
 ### NetBox and OpenTofu
 
@@ -367,7 +392,10 @@ permission to remove live NetBox identities early.
   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
   **Gate D completed on 29 December 2026**; execution, rollback and acceptance
   evidence is recorded in
-  [Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md).
+  [Rocky Gate D withdrawal plan](rocky-gate-d-withdrawal-plan.md). **Gate E
+  completed on 29 December 2026**; inventory, monitoring, HBA `.48`, backup and
+  acceptance evidence is recorded in
+  [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md).
 - **Repository management-dependency cleanup:** `opentofu_primary_manager`
   now resolves from inventory-discovered `services_controller_host` and the role
   uses canonical `opentofu_controller_host` with legacy override compatibility;
@@ -379,10 +407,12 @@ permission to remove live NetBox identities early.
   instead of a legacy hostname list; `terraform/netbox/outputs.tf` derives the
   primary DNS node from the `service_controller` tag. Installed runtime
   identities, compatibility names and rollback artifacts were preserved.
-  Gate D is now complete, so the remaining `docker_swarm_primary_manager: mgt`
-  coupling and `host_vars/mgt.yml`/NetBox mgt inventory/SSH records are Gate E
-  cleanup candidates under
-  [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md).
+  Gate E completed the source-coupling cleanup (PR #852): hard-coded
+  `docker_swarm_primary_manager: mgt`, active `host_vars/mgt.yml` and
+  `host_vars/unraid.yml` and obsolete source tag assignments are removed;
+  generic Swarm management follows `tags_swarm_manager` and empty legacy groups
+  are covered. NetBox device/IP records and compatibility names are retained as
+  described in [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md).
 
 ### DNS, VIPs and VRRP
 
@@ -418,10 +448,12 @@ permission to remove live NetBox identities early.
   Rocky. Obsolete `.48` firewall allowances removed from Rocky (VRRP + 53443)
   and Plex (VRRP + 9100 + active `skn-host-dc36070e` 53443 policy); dns03 has
   none; managed Rocky firewall policy/helper unchanged and compliant.
-- Remaining `.48`/legacy consumers outside Gate C are NetBox mgt device/tags,
-  Prometheus mgt targets, Patroni `.48/32` HBA trust, mgt legacy rootless
-  HAProxy listeners 5432/18405, dormant Swarm manager config, and retained
-  HomePage API token; replacement Proxmox token verified API 200 without
+- At Gate C completion the remaining `.48`/legacy consumers were NetBox mgt
+  device/tags, Prometheus mgt targets, the Patroni `.48/32` HBA entry (actual
+  auth `scram-sha-256`), mgt legacy rootless HAProxy listeners 5432/18405,
+  dormant Swarm manager config, and the retained HomePage API token. Gate D
+  retired Swarm/HAProxy and Gate E removed the remaining inventory, monitoring
+  and HBA items; the replacement Proxmox token verified API 200 without
   rotation. Full Gate C evidence is in
   [Rocky DNS, Keepalived and Technitium reconciliation](rocky-dns-reconciliation.md).
 
@@ -461,14 +493,18 @@ permission to remove live NetBox identities early.
   Rocky rootless/native services, monitoring 77/78 up (only expected blacktop),
   nine HTTPS endpoints 200, Forgejo runner active/health 200, NFS read-only
   mount readable, and Rocky/Plex/PostgreSQL backup/restore results successful.
-- Remaining Gate E source dependencies are recorded in the prepared-only
-  [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md):
-  obsolete NetBox mgt/Unraid tags/roles and source inventory, Prometheus
-  node-exporter/blackbox-icmp `mgt` targets and stale file_sd, native mgt
-  Alloy/Node Exporter, the single Patroni `.48/32` HBA entry (actual auth
-  `scram-sha-256`, not `trust`), obsolete `docker_swarm_primary_manager: mgt`
-  source coupling, and active Rocky compatibility naming that must not be
-  renamed without alias/equality tests. Gate E is not executed.
+- Gate E subsequently completed the remaining source cleanup on 29 December
+  2026: NetBox active source tags/role assignments were removed while keeping
+  device/IP records and global definitions; Prometheus mgt host targets and
+  stale file_sd were withdrawn and mgt native Alloy/Node Exporter disabled;
+  the exact Patroni `.48/32 scram-sha-256` HBA rule was removed without
+  restarts; source couplings were removed in PR #852; fresh protected backup,
+  upload and restore validation passed; and final acceptance is recorded in
+  [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md). The
+  Unraid `.20/32` rule and `haproxy` tag remain separately assessed pending
+  approval; active Rocky compatibility naming remains prepared for a separate
+  follow-up in
+  [Controller-neutral naming migration follow-up](rocky-controller-neutral-naming-plan.md).
 
 ## Redundant custom firewall guard retirement — Gate A complete (28 December 2026)
 
@@ -628,50 +664,61 @@ controller/writer.
    monitoring, Forgejo, NFS, backups). Native `alloy.service`/
    `node_exporter.service`, monitoring targets, Patroni `.48` HBA, legacy
    NetBox inventory/naming and VM104 shutdown remain separate later approvals.
-6. **Approval Gate E — final source cleanup (plan prepared only; not
-   executed).** The exact proposed sequence is in
+6. **Approval Gate E — final source cleanup (complete, 29 December 2026).**
+   Executed after focused PR #852 merged as `fcf52542`, as recorded in
    [Rocky Gate E final cleanup plan](rocky-gate-e-final-cleanup-plan.md):
-   remove obsolete mgt/Unraid NetBox tags/roles and source inventory through a
-   reviewed plan while preserving device/IP records; withdraw Prometheus
-   `mgt` node-exporter/blackbox-icmp targets and stale file_sd, then disable
-   mgt native Alloy/Node Exporter; remove only the exact Patroni
-   `.48/32 scram-sha-256` HBA entry from DCS/bootstrap/live files without a
-   Patroni/PostgreSQL restart; clean obsolete source naming/coupling while
-   preserving active Rocky compatibility aliases; and prove all Gate F
-   prerequisites. Requires separate explicit approval and its own captured
-   rollback plan; no Gate E mutation has been executed.
-7. **Approval Gate F — final VM104 shutdown.** Obtain separate explicit approval
-   after confirming all accepted applications, DNS/VRRP, monitoring, backups and
-   CI/Molecule are independent of VM104, all replacement recovery points and
-   protected copies are fresh and verified, and no scheduled/runtime or
-   management dependency remains. Stop VM104 cleanly (do not delete it), keep
-   VM100 stopped and preserved, and verify replacement services and backups
-   remain healthy. VM100/VM104 definitions, source disks, all five pre-cutover
-   snapshots, Unraid boot USB, recovery repositories and original application
-   data remain preserved for the operator-recorded retention period. If
-   shutdown validation fails, stop new writers and restore only the scoped prior
-   state/procedure; physical deletion, disk disposal, snapshot removal or USB
-   retirement requires yet another explicit decision.
+   reviewed NetBox plan applied four updates and no adds/destroys while
+   preserving `mgt`/`unraid` device/IP records and global tag/role definitions;
+   Prometheus targets 78 -> 76 (75 up, expected sleeping blacktop only down),
+   obsolete `mgt` node-exporter/`ping.mgt` entries removed, active Rocky
+   `alloy-mgt` probe preserved and mgt native Alloy/Node Exporter
+   disabled/inactive; exact Patroni `.48/32 scram-sha-256` HBA rule removed from
+   DCS/bootstrap/all live HBA files with no Patroni/PostgreSQL restart,
+   `.20/.59/.46` rules preserved; fresh protected Rocky/Plex/PostgreSQL backup,
+   upload and restore validation evidence passed; health, DNS/VRRP, NFS,
+   Forgejo, firewall and controller tooling acceptance passed. Unraid `.20/32`
+   rule and retained `haproxy` tag remain for separate approval; no reboot or
+   VM104 shutdown occurred.
+7. **Final Rocky reboot acceptance (prepared only; separate approval).** Follow
+   [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
+   in a separately approved maintenance window. It covers the Gate A–E
+   persistent boot ordering, storage/pool/snapshot preservation, firewall and
+   application health, Prometheus/Alertmanager, PostgreSQL/HBA, DNS/VRRP, NFS,
+   recovery timers, Forgejo and controller tooling. Do not reboot Rocky from
+   this record.
+8. **Approval Gate F — final VM104 shutdown (procedure prepared only; not
+   executed).** Obtain separate explicit approval after final reboot acceptance
+   and current health/recovery checks, following
+   [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). It
+   remains a clean Proxmox guest shutdown of VM104 only, keeping VM100 stopped
+   and preserving VM/disk/snapshot/recovery/USB/record artifacts; no deletion or
+   physical disposal is authorized. Rollback, retention and post-shutdown
+   replacement acceptance are recorded in that procedure.
 
-**Final GO/NO-GO:** Gate A, Gate B, Gate C and Gate D are complete; Gate E
-plan is prepared for operator review only. **NO-GO to execute Gate E source
-cleanup (NetBox tags/roles/inventory, mgt monitoring targets/agents, Patroni
-`.48` HBA or naming cleanup) or shut down VM104/VM100 now.** All remaining live
-mutations require the explicit approvals named above and must not be
-interpreted as completed by repository validation or preparation evidence.
+**Final GO/NO-GO:** Gate A, Gate B, Gate C, Gate D and Gate E are complete;
+final Rocky reboot acceptance and Gate F VM104 shutdown are prepared only and
+require separate explicit approvals. **NO-GO to reboot Rocky, shut down
+VM104/VM100, remove the Unraid `.20` HBA/`haproxy` tag, delete source VMs/disks/
+snapshots/recovery artifacts, or execute the naming migration now.** All
+remaining live mutations require explicit approval and must not be interpreted
+as completed by repository validation or preparation evidence.
 
-## Final mgt-to-Rocky naming reconciliation (managed post-shutdown cleanup)
+## Final mgt-to-Rocky naming reconciliation (prepared follow-up)
 
-A repository-wide audit of `mgt`, `mgt-` and `_mgt` found legacy naming across
-active runtime configuration, active operator interfaces, documentation and
-rollback fixtures. No naming reset is performed in this closeout: the source VM,
-installed firewall/operator state and rollback commands still depend on the
-current names. Classify and handle them in the following groups:
+Gate E removed the obsolete active source-host couplings and management tags
+while retaining active Rocky compatibility names. A repository-wide audit of
+`mgt`, `mgt-` and `_mgt` found legacy naming across active runtime
+configuration, active operator interfaces, documentation and rollback fixtures.
+No runtime rename is performed in this closeout: the source VM, installed
+firewall/operator state and rollback commands still depend on the current
+names. The detailed prepared follow-up is in
+[Controller-neutral naming migration follow-up](rocky-controller-neutral-naming-plan.md).
+Classify and handle them in the following groups:
 
 | Class | Representative references | Treatment |
 | --- | --- | --- |
-| Active source host identity and provider records | `terraform/netbox/locals.tf`, `terraform/netbox/outputs.tf`, `terraform/netbox/private.auto.tfvars.sample`, `ansible/host_vars/mgt.yml`, `ansible/inventory/netbox-bootstrap.yml.sample`, `ansible/netbox.yml.sample`; `terraform/proxmox/vms/{rocky,fedora,molecule-controller}/variables.tf` name guards | Preserve VM104/source records while rollback is retained. Gate B updated the static NetBox bootstrap sample/docs/Skynet template to the retained controller, `ansible/netbox.yml.sample` fallback, and `outputs.tf` DNS primary lookup to follow the `service_controller` tag; proxmox name guards now use host-collision lists covering the retained source and current managed hosts. The private bootstrap inventory was installed after backup during Gate B completion; after VM104 shutdown and retention, remove active mgt host/tag/role entries through reviewed provider state migrations and keep source configuration/records archived. |
-| Active runtime-neutral interfaces now executed on Rocky | Service targets `haproxy:mgt`/`alloy:mgt`; tags `mgt-haproxy`/`mgt-collector`; ACLs `mgt_backends`/`mgt_receivers` and `services_mgt_*` readiness inputs; `service_firewall_profile: mgt`; `mgt_firewall_*` variables/tags; `skynet` CLI `mgt-firewall`/`MGT_FIREWALL_*`; `opentofu_primary_manager`; `docker_swarm_primary_manager`; `ansible/roles/native_services/tasks/forgejo_runner_validate.yml` literal host check | Prefer `controller` terminology for new role/target/profile/ACL names and docs, accepting legacy `mgt` names as compatibility aliases during migration. `opentofu_primary_manager` now resolves from inventory-discovered `services_controller_host` through canonical `opentofu_controller_host` (legacy override alias retained). Gate D is complete; remove or migrate the obsolete `docker_swarm_primary_manager: mgt` active coupling under Gate E. The forgejo runner host guard is runtime-neutral (controller/inventory roles); state ownership remains Blacktop. Do not rename service deployment container names for terminology alone. |
+| Active source host identity and provider records | `terraform/netbox/locals.tf`, `terraform/netbox/outputs.tf`, `terraform/netbox/private.auto.tfvars.sample`, `ansible/inventory/netbox-bootstrap.yml.sample`, `ansible/netbox.yml.sample`; `terraform/proxmox/vms/{rocky,fedora,molecule-controller}/variables.tf` name guards | Gate E removed active `mgt`/`unraid` management tags, `host_vars/mgt.yml` and `host_vars/unraid.yml`; retained NetBox device/IP/hardware records (`mgt` tags empty; Unraid role `server` with `haproxy` pending separate review) and historical/rollback records. Gate B had updated controller bootstrap/inventory/outputs; preserve source records and rollback references. |
+| Active runtime-neutral interfaces now executed on Rocky | Service targets `haproxy:mgt`/`alloy:mgt`; tags `mgt-haproxy`/`mgt-collector`; ACLs `mgt_backends`/`mgt_receivers` and `services_mgt_*` readiness inputs; `service_firewall_profile: mgt`; `mgt_firewall_*` variables/tags; `skynet` CLI `mgt-firewall`/`MGT_FIREWALL_*`; `opentofu_primary_manager`; `docker_swarm_primary_manager`; `ansible/roles/native_services/tasks/forgejo_runner_validate.yml` literal host check | Retain active Rocky compatibility names for now; follow [Controller-neutral naming migration follow-up](rocky-controller-neutral-naming-plan.md). `opentofu_primary_manager` resolves via inventory `services_controller_host`/canonical `opentofu_controller_host`; Gate E removed hard-coded `docker_swarm_primary_manager: mgt` and derives Swarm primary from `tags_swarm_manager`; forgejo guard is controller-role aware; state ownership remains Blacktop. Do not rename deployment container names for terminology alone. |
 | Installed Rocky state and runtime resource names | `/etc/skynet-mgt-firewall` (`policy.json`, `policy.py`), `/run/skynet-mgt-firewall`, `skynet-mgt-firewall.service`, `skynet-mgt-firewall-reconcile.service/.timer`, `45-skynet-mgt-firewall.conf` drop-ins, `skynet-mgt-endpoints`/`skynet-mgt-retired` markers, `mgt-firewall.py`; `/usr/local/libexec/skynet-mgt-operator` (`mgt-operator.py`, `postgres-python`), `skynet_pg_prepare.slice`/`skynet_pg_recovery.slice`; `podman_shared_network_name: mgt-services`/`mgt-services-network.service`; rootful `alloy-mgt.service`/`alloy-mgt.alloy.j2` and `host_vars/rocky.yml` guard list | Keep installed firewall/network/container/unit names and paths as retained compatibility names in the first pass to avoid service recreation or firewall ordering disruption. Rename source/template/role variables and documentation where no runtime state changes; add alias mappings and equality tests. A later approved rename of persistent paths/units requires explicit state migration (new helper/policy/slice/unit installed alongside old, ownership/mode/hash/symlink checks, drop-in/ordering rewrite, idempotent second run, old path retained as rollback alias for the retention period, no application/PostgreSQL restart). Keep `mgt-services` and `alloy-mgt` runtime names unless a separately approved maintenance plan proves migration without unnecessary workload recreation. |
 | Active operator/code helpers and tests | `ansible/operator/{mgt-operator.py,prepare-native-operator.sh,utility-preparation.py,haproxy-*}`; `ansible/roles/service_firewall/files/{mgt-firewall.py,lifecycle.py,lifecycle_remote.py,declarations.py,bundle.py}`, `tasks/mgt/`, `templates/mgt/`; `tests/unit/test_mgt_*.py`, `test_service_firewall_*`, `test_haproxy_*`, `test_utility_preparation.py`, `test_netbox_bootstrap.py`; `tests/fixtures/haproxy_operator/*`; `molecule/protected_network/*` | Rename active interfaces with compatibility aliases and add behavioral coverage for fresh install, alias equivalence, state migration/idempotence, old-name rollback, conflict rejection and no-changed replay. Preserve legacy host/port/fixture cases that prove rollback and source-firewall compatibility. One-time cutover scripts (`haproxy-cutover*`, `haproxy-address-snapshot*`, `haproxy-policy-rollback.sh`, migration guides) remain historical/rollback tooling and must not be mass-renamed while rollback evidence is retained. |
 | Active operational docs vs historical records | Active operator docs: `docs/mgt-firewall.md`, `docs/mgt-native-operator.md`, `docs/service-firewall.md`, `docs/worker-backend-firewall.md`, `docs/central-logging.md`, `docs/podman-services.md`, `docs/ansible/netbox.md`, relevant `docs/cheat_sheets/*`, `docs/fedora-media-server.md`. Historical/rollback records: `docs/rocky-migration/*` history and rollback sections, `docs/plex-fedora-cutover.md` records, closed-PR references, source hostname/IP/rollback commands, evidence logs and migration archives | Update active operational docs to distinguish the current Rocky/controller from historical mgt, prefer runtime-neutral controller wording, and mark retained legacy installed names explicitly. Do not rewrite historical evidence, source rollback commands, old IP/host records, snapshots, receipts or logs. |
