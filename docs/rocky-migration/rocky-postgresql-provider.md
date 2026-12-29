@@ -44,6 +44,30 @@ the supported declaration without a manual post-deploy edit. TLS remains
 deferred as previously accepted (`sslmode=disable`); this work does not change
 database credentials, schemas, migrations or PostgreSQL versions.
 
+## Rootless startup readiness
+
+Every rootless Podman service with `postgres.enable: true` resolves its
+declared provider address and renders a bounded
+`ExecStartPre=/usr/local/bin/skynet-require-postgres <host> <port>` guard after
+any existing ZFS or NFS startup guards. Infisical declares the same guard with
+`postgres.enable: false` and `postgres.startup_readiness: true` so it can keep
+its existing bootstrap database lifecycle while waiting for the same managed
+provider. Client-only declarations such as Adminer do not wait for the
+provider before starting.
+
+Each guard runs inside that service's own rootless user systemd manager. It
+does not depend on ordering between separate `user@<uid>.service` managers.
+The verifier retries until a bounded 60-second deadline with exponential
+backoff (no initial fixed sleep): it sends a credential-free PostgreSQL v3
+startup probe to the managed HAProxy publication and accepts only a framed
+PostgreSQL authentication or error response from the backend. An open TCP
+listener, an HTTP response, or a connection closed before a PostgreSQL message
+is not accepted. HAProxy admits only a healthy Patroni primary, and the
+protocol response proves the actual PostgreSQL backend is serving. Firewall
+caller identities, provider endpoints, HBA rules, application credentials and
+container images remain unchanged. An unavailable provider fails closed; the
+service unit's existing restart policy retries startup after the bounded wait.
+
 ## Staged equivalence and idempotency before production replacement
 
 Perform these checks against an isolated fixture or check mode before touching

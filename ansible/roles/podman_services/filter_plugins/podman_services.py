@@ -7,6 +7,7 @@ replacement, and produce the internal structure consumed by Quadlet templates.
 
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import json
 import posixpath
@@ -14,6 +15,7 @@ import re
 import shlex
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from ansible.errors import AnsibleFilterError
@@ -71,6 +73,25 @@ _SERVICE_COMMON_FIELDS = frozenset(
 )
 _SERVICE_PREPARE_FIELDS = frozenset({"application_prepare", "paths_vault", "prep", "settings"})
 _SUPPORTED_TOP_LEVEL_FIELDS = _CATALOG_METADATA_FIELDS | _PODMAN_SERVICE_FIELDS | _SERVICE_COMMON_FIELDS | _SERVICE_PREPARE_FIELDS
+
+
+_SERVICE_COMMON_SPEC = importlib.util.spec_from_file_location(
+    "podman_services_service_common",
+    Path(__file__).resolve().parents[2] / "service_common/filter_plugins/service_common.py",
+)
+assert _SERVICE_COMMON_SPEC is not None and _SERVICE_COMMON_SPEC.loader is not None
+_SERVICE_COMMON = importlib.util.module_from_spec(_SERVICE_COMMON_SPEC)
+_SERVICE_COMMON_SPEC.loader.exec_module(_SERVICE_COMMON)
+
+
+def podman_postgres_startup_target(postgres: Any, controller_host: Any, inventory_hosts: Any) -> dict[str, Any]:
+    """Resolve the service-owned PostgreSQL startup target for Podman units.
+
+    Independent bootstrap role paths load the Podman role before the common
+    role; bridging the common filter keeps PostgreSQL declaration validation in
+    its canonical owner while remaining available during Podman normalization.
+    """
+    return _SERVICE_COMMON.service_common_postgres_startup_target(postgres, controller_host, inventory_hosts)
 
 
 def podman_env_file_key(value: Any) -> str:
@@ -1304,6 +1325,21 @@ def _validate_rootless_subset(
             _proper_descendant(path, bind_sources, name=f"{name}.paths_vault.{field}", root_description="a declared rootless bind source")
 
 
+def _postgres_startup(value: Any, *, name: str, execution_mode: str) -> dict[str, Any]:
+    if value is None or (isinstance(value, Mapping) and not value):
+        return {}
+    startup = _as_mapping(value, name=f"{name}.postgres_startup")
+    if set(startup) != {"host", "port"}:
+        raise AnsibleFilterError(f"{name}.postgres_startup must contain exactly host and port")
+    host = _nonempty_string(startup["host"], name=f"{name}.postgres_startup.host")
+    port = _integer(startup["port"], name=f"{name}.postgres_startup.port")
+    if not 1 <= port <= 65535:
+        raise AnsibleFilterError(f"{name}.postgres_startup.port must be an integer from 1 through 65535")
+    if execution_mode != "rootless":
+        raise AnsibleFilterError(f"{name}.postgres_startup requires rootless Podman execution")
+    return {"host": host, "port": port}
+
+
 def _systemd(value: Any, *, name: str) -> dict[str, Any]:
     systemd = _as_mapping(value, name=name)
     unsupported = set(systemd) - {"after", "requires", "wants", "restart", "restart_sec", "timeout_start_sec", "manual_start"}
@@ -1410,7 +1446,11 @@ def _named_networks(value: Any, *, name: str) -> dict[str, Any] | None:
 
 
 def podman_service_normalize(
-    cfg: Mapping[str, Any], name: str, appdata_root: str = "", host_zfs_paths: list[dict[str, str]] | None = None
+    cfg: Mapping[str, Any],
+    name: str,
+    appdata_root: str = "",
+    host_zfs_paths: list[dict[str, str]] | None = None,
+    postgres_startup: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Normalize one effective service into the Podman Quadlet model.
 
@@ -1429,6 +1469,8 @@ def podman_service_normalize(
             omitted.
         appdata_root: Managed inventory appdata root on the destination host.
         host_zfs_paths: Host-owned exact mount guards for that destination.
+        postgres_startup: Resolved PostgreSQL startup readiness target for
+            rootless execution, or an empty mapping when readiness is disabled.
 
     Returns:
         A newly allocated mapping consumed by Podman preparation and Quadlet
@@ -1628,6 +1670,11 @@ def podman_service_normalize(
         appdata_paths.update(appdata_binds)
         appdata_paths.update(path for path in env_files if _below(path, guarded_appdata))
     postgres = _as_mapping(cfg["postgres"], name=f"{name}.postgres") if "postgres" in cfg else {}
+    normalized_postgres_startup = _postgres_startup(
+        postgres_startup,
+        name=name,
+        execution_mode=deploy["execution"]["mode"],
+    )
     traefik = _as_mapping(cfg["traefik"], name=f"{name}.traefik") if "traefik" in cfg else {}
 
     _validate_rootless_subset(
@@ -1664,6 +1711,7 @@ def podman_service_normalize(
         "network": network,
         "volumes": volumes,
         "postgres": postgres,
+        "postgres_startup": normalized_postgres_startup,
         "traefik": traefik,
     }
 
@@ -1685,6 +1733,7 @@ class FilterModule:
         """
         return {
             "podman_service_normalize": podman_service_normalize,
+            "podman_postgres_startup_target": podman_postgres_startup_target,
             "podman_env_file_key": podman_env_file_key,
             "podman_env_file_value": podman_env_file_value,
             "podman_quadlet_argv": podman_quadlet_argv,

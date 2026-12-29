@@ -222,6 +222,11 @@ infisical_podman_services:
       retries: 5
       start_period: 30s
     notify_healthy: true
+    postgres:
+      enable: false
+      startup_readiness: true
+      host: '{{ infisical_postgres_host }}'
+      port: "{{ infisical_postgres_port | int }}"
     ports:
       lookup:
         host_ip: '{{ local_ip }}'

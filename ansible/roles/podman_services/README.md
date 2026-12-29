@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/25 |
+| Readme update        | 2026/12/29 |
 
 
 
@@ -87,6 +87,7 @@
 | Podman services ¦ Build application template values | ansible.builtin.include_role | True |  |
 | Podman services ¦ Store application template values | ansible.builtin.set_fact | False |  |
 | Podman services ¦ Install the exact native NFS mount verifier | ansible.builtin.copy | True |  |
+| Podman services ¦ Install the bounded PostgreSQL startup readiness verifier | ansible.builtin.copy | True |  |
 | Podman services ¦ Check the native NFS mount before preparing application files | ansible.builtin.command | True |  |
 | Podman services ¦ Check externally managed storage before preparing application files | ansible.builtin.command | True |  |
 | Podman services ¦ Prepare service files and directories | ansible.builtin.include_role | False |  |
@@ -311,6 +312,7 @@ batch. A changed desired account must not hide the old writer's manager. |
 | ---- | ------ | -------------- | -----| -------- |
 | Init ¦ Validate selected service configuration | ansible.builtin.assert | False |  |  |
 | Init ¦ Store container host defaults | ansible.builtin.set_fact | False |  |  |
+| Init ¦ Resolve PostgreSQL startup readiness target | ansible.builtin.set_fact | False |  |  |
 | Init ¦ Validate host-owned ZFS startup requirements | ansible.builtin.set_fact | False |  | Drift can rewrite Quadlets even when it does not prepare application storage. |
 | Init ¦ Build Podman service settings | ansible.builtin.set_fact | False |  |  |
 | Init ¦ Set systemd service name | ansible.builtin.set_fact | False |  |  |

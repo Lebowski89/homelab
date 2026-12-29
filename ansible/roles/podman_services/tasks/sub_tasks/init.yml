@@ -27,6 +27,18 @@
       }}
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+- name: Init | Resolve PostgreSQL startup readiness target
+  ansible.builtin.set_fact:
+    podman_services_postgres_startup: >-
+      {{
+        podman_services_service_cfg.postgres | default({})
+        | podman_postgres_startup_target(
+            podman_services_common_context.controller_host,
+            hostvars
+          )
+      }}
+  tags: [deploy, update, remove, recreate, drift, bootstrap]
+
 # Drift can rewrite Quadlets even when it does not prepare application storage.
 - name: Init | Validate host-owned ZFS startup requirements
   ansible.builtin.set_fact:
@@ -41,7 +53,8 @@
          | podman_service_normalize(
              podman_services_role_prefix,
              podman_services_common_host_defaults[inventory_hostname].appdata_root | default(''),
-             podman_services_host_zfs_paths_effective
+             podman_services_host_zfs_paths_effective,
+             podman_services_postgres_startup
            ) }}
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 

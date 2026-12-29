@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+"""Bounded PostgreSQL protocol readiness guard for rootless Podman units.
+
+The probe connects to the managed PostgreSQL provider and validates an actual
+PostgreSQL startup response (authentication request or error response). A TCP
+connection alone, an HTTP listener, or an immediately closed socket is not
+accepted. The provider's HAProxy backend health check admits only the current
+primary, so a valid protocol response also proves the backend is serving.
+"""
+
+import socket
+import struct
+import sys
+import time
+
+DEFAULT_TIMEOUT = 60.0
+INITIAL_RETRY_DELAY = 0.2
+MAX_RETRY_DELAY = 2.0
+PER_ATTEMPT_TIMEOUT = 1.0
+MAX_MESSAGE_LENGTH = 1_048_576
+PROTOCOL_VERSION = 196608
+AUTHENTICATION_CODES = {0, 2, 3, 5, 6, 7, 8, 10, 11, 12}
+STARTUP_PARAMETERS = b"user\x00postgres\x00database\x00postgres\x00application_name\x00skynet-readiness\x00\x00"
+
+
+def _receive_exact(sock, length):
+    chunks = []
+    remaining = length
+    while remaining:
+        data = sock.recv(remaining)
+        if not data:
+            raise OSError("connection closed before a PostgreSQL response was received")
+        chunks.append(data)
+        remaining -= len(data)
+    return b"".join(chunks)
+
+
+def _probe_once(host, port, timeout):
+    packet = struct.pack("!II", len(STARTUP_PARAMETERS) + 8, PROTOCOL_VERSION) + STARTUP_PARAMETERS
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(packet)
+        for _ in range(4):
+            header = _receive_exact(sock, 5)
+            kind = header[:1]
+            length = struct.unpack("!I", header[1:])[0]
+            if not 4 <= length <= MAX_MESSAGE_LENGTH:
+                raise OSError("received an invalid PostgreSQL message length")
+            payload = _receive_exact(sock, length - 4)
+            if kind == b"N":
+                continue
+            if kind == b"R":
+                if len(payload) < 4:
+                    raise OSError("received a truncated PostgreSQL authentication response")
+                code = struct.unpack("!I", payload[:4])[0]
+                if code not in AUTHENTICATION_CODES:
+                    raise OSError("received an unexpected PostgreSQL authentication method")
+                return
+            if kind == b"E":
+                if not payload or payload[-1] != 0:
+                    raise OSError("received a malformed PostgreSQL error response")
+                return
+            raise OSError("received a non-PostgreSQL response")
+    raise OSError("PostgreSQL did not send an authentication or error response")
+
+
+def main(argv):
+    if len(argv) not in (3, 4):
+        print(f"usage: {argv[0]} HOST PORT [TIMEOUT_SECONDS]", file=sys.stderr)
+        return 2
+    host = argv[1].strip()
+    if not host or any(char.isspace() for char in host):
+        print("PostgreSQL readiness host must be a non-empty address", file=sys.stderr)
+        return 2
+    try:
+        port = int(argv[2])
+    except ValueError:
+        print("PostgreSQL readiness port must be an integer", file=sys.stderr)
+        return 2
+    if not 1 <= port <= 65535:
+        print("PostgreSQL readiness port must be between 1 and 65535", file=sys.stderr)
+        return 2
+    try:
+        timeout = float(argv[3]) if len(argv) == 4 else DEFAULT_TIMEOUT
+    except ValueError:
+        print("PostgreSQL readiness timeout must be a positive number", file=sys.stderr)
+        return 2
+    if not 0 < timeout < float("inf"):
+        print("PostgreSQL readiness timeout must be a positive number", file=sys.stderr)
+        return 2
+
+    deadline = time.monotonic() + timeout
+    delay = INITIAL_RETRY_DELAY
+    last_error = "timed out before the first attempt"
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            _probe_once(host, port, max(0.05, min(PER_ATTEMPT_TIMEOUT, remaining)))
+            return 0
+        except (OSError, ValueError) as error:
+            last_error = str(error) or error.__class__.__name__
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, MAX_RETRY_DELAY)
+
+    print(
+        f"PostgreSQL provider {host}:{port} did not become ready within {timeout:g}s: {last_error}",
+        file=sys.stderr,
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

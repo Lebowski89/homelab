@@ -268,6 +268,50 @@ def test_real_mgt_selection_normalizes_without_swarm_leakage_and_keeps_rootless_
             assert "mgt-services" not in render_container(normalized)
 
 
+def test_rootless_postgres_services_require_bounded_provider_readiness_guard():
+    variables = context() | {"services_controller_host": "rocky", "inventory_hostname": "rocky"}
+    variables["local_ip"] = variables["hostvars"]["rocky"]["local_ip"]
+    protected_units = set()
+    for entry in catalog_items(catalog(), "rocky"):
+        if not entry["enabled"] or entry["runtime"] != "podman" or entry.get("dispatch_host") != "rocky":
+            continue
+        cfg = resolve(CATALOG.service_catalog_merge_target(catalog()[entry["name"]], entry.get("target")), variables)
+        target = COMMON.service_common_postgres_startup_target(cfg.get("postgres", {}), "rocky", variables["hostvars"])
+        normalized = PODMAN.podman_service_normalize(cfg, entry["name"], "/opt", [], target)
+        quadlet = render_container(normalized)
+        if entry["name"] == "adminer":
+            assert target == {}
+            assert normalized["postgres_startup"] == {}
+            assert "skynet-require-postgres" not in quadlet
+            continue
+        if not target:
+            assert normalized["postgres_startup"] == {}
+            continue
+        assert normalized["postgres_startup"] == target
+        expected = f"ExecStartPre=/usr/local/bin/skynet-require-postgres {target['host']} {target['port']}"
+        assert expected in quadlet, entry["name"]
+        protected_units.add(normalized["unit_name"])
+    assert protected_units == {
+        "authelia",
+        "autobrr",
+        "bazarr",
+        "forgejo",
+        "gotify",
+        "lidarr",
+        "prowlarr",
+        "qui",
+        "radarr",
+        "radarr-4k",
+        "romm",
+        "seerr",
+        "sonarr",
+        "sonarr-4k",
+        "sportarr",
+        "vaultwarden",
+        "whisparr",
+    }
+
+
 def test_rocky_boot_order_covers_guarded_quadlets_and_their_user_managers():
     rocky = yaml.safe_load((ROOT / "ansible/host_vars/rocky.yml").read_text())
     guards = PODMAN.podman_host_zfs_paths(rocky["podman_services_host_zfs_paths"])

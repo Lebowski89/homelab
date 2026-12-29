@@ -370,42 +370,12 @@ def service_common_postgres_operator_interpreter(enabled: Any, current: Any) -> 
     )
 
 
-def service_common_postgres_normalize(
+def _postgres_config_base(
     postgres: Any,
     controller_host: Any,
     inventory_hosts: Any,
-    infisical_values: Any,
-    check_mode: Any = False,
 ) -> dict[str, Any]:
-    """Validate PostgreSQL preparation settings and resolve connection metadata.
-
-    Explicit ``host`` is mutually exclusive with ``host_inventory``. Without an
-    explicit host, enabled configurations resolve ``local_ip`` from the
-    requested inventory host, which defaults to ``controller_host``. Credential
-    variable names default to ``postgres_user`` and ``postgres_pass`` and must
-    exist in current-service Infisical values; live mode additionally requires
-    non-empty values. Credential values are not returned.
-
-    Args:
-        postgres: PostgreSQL service declaration mapping.
-        controller_host: Default inventory hostname for PostgreSQL resolution.
-        inventory_hosts: Host-variable mapping used to resolve ``local_ip``.
-        infisical_values: Current-service mapping used only to validate required
-            credential variable presence and, outside check mode, content.
-        check_mode: Strict boolean-like flag allowing stand-in credential values.
-
-    Returns:
-        A normalized mapping containing enabled state, databases, port,
-        credential variable names, and explicit or resolved host metadata.
-
-    Raises:
-        AnsibleFilterError: If unsupported fields, booleans, databases, port,
-            credential identifiers, host selection, inventory data, or required
-            credential references are invalid.
-
-    Note:
-        Inputs are not mutated, and no database or secret service is contacted.
-    """
+    """Validate shared PostgreSQL declaration fields and resolve its target."""
     config = _mapping(postgres, name="service_common_service.postgres")
     unsupported = set(config) - {
         "enable",
@@ -416,12 +386,17 @@ def service_common_postgres_normalize(
         "password_var",
         "host",
         "host_inventory",
+        "startup_readiness",
     }
     if unsupported:
         raise AnsibleFilterError(f"service_common_service.postgres contains unsupported fields: {', '.join(sorted(unsupported))}")
 
     enabled = _strict_bool(config.get("enable", False), name="service_common_service.postgres.enable")
     client = _strict_bool(config.get("client", False), name="service_common_service.postgres.client")
+    startup_readiness = _strict_bool(
+        config.get("startup_readiness", enabled),
+        name="service_common_service.postgres.startup_readiness",
+    )
     raw_databases = config.get("databases", [])
     if isinstance(raw_databases, str):
         databases = [_nonempty_text(raw_databases, name="service_common_service.postgres.databases")]
@@ -451,6 +426,7 @@ def service_common_postgres_normalize(
     result: dict[str, Any] = {
         "enable": enabled,
         "client": client,
+        "startup_readiness": startup_readiness,
         "databases": databases,
         "port": port,
         "user_var": user_var,
@@ -464,7 +440,7 @@ def service_common_postgres_normalize(
             name="service_common_service.postgres.host_inventory",
         )
         result["host_inventory"] = host_inventory
-        if enabled:
+        if enabled or startup_readiness:
             hosts = _mapping(inventory_hosts, name="hostvars")
             if host_inventory not in hosts:
                 raise AnsibleFilterError(f"PostgreSQL inventory host {host_inventory!r} is not in hostvars")
@@ -473,11 +449,68 @@ def service_common_postgres_normalize(
                 host_config.get("local_ip"),
                 name=f"hostvars[{host_inventory!r}].local_ip",
             )
+    return result
 
+
+def service_common_postgres_startup_target(
+    postgres: Any,
+    controller_host: Any,
+    inventory_hosts: Any,
+) -> dict[str, Any]:
+    """Resolve the bounded rootless startup readiness target for PostgreSQL.
+
+    Returns an empty mapping when startup readiness is disabled. Otherwise
+    the resolved provider address and port are returned for the runtime adapter
+    to render into its startup guard.
+    """
+    normalized = _postgres_config_base(postgres, controller_host, inventory_hosts)
+    if not normalized["startup_readiness"]:
+        return {}
+    return {"host": normalized["host"], "port": normalized["port"]}
+
+
+def service_common_postgres_normalize(
+    postgres: Any,
+    controller_host: Any,
+    inventory_hosts: Any,
+    infisical_values: Any,
+    check_mode: Any = False,
+) -> dict[str, Any]:
+    """Validate PostgreSQL preparation settings and resolve connection metadata.
+
+    Explicit ``host`` is mutually exclusive with ``host_inventory``. Without an
+    explicit host, enabled configurations resolve ``local_ip`` from the
+    requested inventory host, which defaults to ``controller_host``. Credential
+    variable names default to ``postgres_user`` and ``postgres_pass`` and must
+    exist in current-service Infisical values; live mode additionally requires
+    non-empty values. Credential values are not returned.
+
+    Args:
+        postgres: PostgreSQL service declaration mapping.
+        controller_host: Default inventory hostname for PostgreSQL resolution.
+        inventory_hosts: Host-variable mapping used to resolve ``local_ip``.
+        infisical_values: Current-service mapping used only to validate required
+            credential variable presence and, outside check mode, content.
+        check_mode: Strict boolean-like flag allowing stand-in credential values.
+
+    Returns:
+        A normalized mapping containing enabled state, databases, port,
+        credential variable names, startup readiness, and explicit or resolved
+        host metadata.
+
+    Raises:
+        AnsibleFilterError: If unsupported fields, booleans, databases, port,
+            credential identifiers, host selection, inventory data, or required
+            credential references are invalid.
+
+    Note:
+        Inputs are not mutated, and no database or secret service is contacted.
+    """
+    result = _postgres_config_base(postgres, controller_host, inventory_hosts)
     is_check_mode = _strict_bool(check_mode, name="ansible_check_mode")
-    if enabled:
+    if result["enable"]:
         values = _mapping(infisical_values, name="service_common_infisical_values")
-        for field, var in (("user_var", user_var), ("password_var", password_var)):
+        for field, var in (("user_var", result["user_var"]), ("password_var", result["password_var"])):
             if var not in values:
                 raise AnsibleFilterError(f"service_common_service.postgres.{field} references undeclared Infisical value {var!r}")
             if not is_check_mode and not str(values[var] if values[var] is not None else "").strip():
@@ -1078,6 +1111,7 @@ class FilterModule:
             "service_common_infisical_finalize": service_common_infisical_finalize,
             "service_common_infisical_normalize": service_common_infisical_normalize,
             "service_common_postgres_normalize": service_common_postgres_normalize,
+            "service_common_postgres_startup_target": service_common_postgres_startup_target,
             "service_common_postgres_operator_interpreter": service_common_postgres_operator_interpreter,
             "service_common_traefik_context": service_common_traefik_context,
         }
