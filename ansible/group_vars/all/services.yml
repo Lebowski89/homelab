@@ -2,9 +2,9 @@
 
 # Application placement is explicit and independent of workstation eligibility.
 services_controller_inventory_group: tags_service_controller
-# Active application storage follows the accepted Rocky controller. Keep the
-# retained legacy worker identity in a separate group for supported HAProxy and
-# worker-firewall rollback/removal operations until source retirement.
+# Active application storage follows the accepted Rocky controller. The legacy
+# worker group remains optional for supported HAProxy and worker-firewall
+# rollback/removal operations and may be empty after source retirement.
 services_storage_inventory_group: tags_service_controller
 services_legacy_worker_inventory_group: device_roles_storage
 services_plex_host: plex

@@ -434,10 +434,8 @@ def test_bootstrap_entry_points_cannot_select_the_execution_machine():
         for task in play["tasks"]:
             tags = set(task["tags"]) - {"never"}
             assert tags <= set(task["ansible.builtin.include_role"]["apply"]["tags"])
-    mgt = yaml.safe_load((ROOT / "ansible/host_vars/mgt.yml").read_text())
-    assert mgt["docker_user"] == "mgt"
-    assert mgt["podman_install_enable"] is True
-    assert mgt["ansible_python_interpreter"] == "/opt/ansible/ansible-venv/bin/python"
+    assert not (ROOT / "ansible/host_vars/mgt.yml").exists()
+    assert not (ROOT / "ansible/host_vars/unraid.yml").exists()
 
 
 def test_workstation_dynamic_includes_propagate_selection_without_unrelated_components():

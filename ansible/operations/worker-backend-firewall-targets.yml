@@ -6,8 +6,8 @@
       {{ 'worker_backend_firewall_remove' in ansible_run_tags and ansible_limit | default('') == services_plex_host }}
     worker_backend_firewall_candidates: >-
       {{ [services_plex_host] if worker_backend_firewall_retired_removal else
-         ((groups[services_legacy_worker_inventory_group] | default([])) + [services_plex_host])
-         | intersect(groups['tags_swarm_worker'] | default([])) }}
+         ((groups.get(services_legacy_worker_inventory_group, [])) + [services_plex_host])
+         | intersect(groups.get('tags_swarm_worker', [])) }}
   ansible.builtin.assert:
     that:
       - worker_backend_firewall_candidates | intersect(ansible_play_hosts_all) | length > 0

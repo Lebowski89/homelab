@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = ROOT / "ansible/roles/service_common/templates"
@@ -195,3 +196,18 @@ def test_traefik_direct_scrape_opt_in_preserves_other_jobs_and_instance():
     assert direct["alerting"] == relay["alerting"]
     assert render("podman", prometheus_traefik_metrics_address="") == relay
     assert render("docker", prometheus_traefik_metrics_address="192.0.2.48:18084") == render("docker")
+
+
+def test_worker_metrics_address_is_safe_without_retained_legacy_worker():
+    source = yaml.safe_load((ROOT / "ansible/group_vars/all/prometheus.yml").read_text())["prometheus_worker_metrics_address"]
+    render = NativeEnvironment(undefined=StrictUndefined).from_string(source).render
+    haproxy = {"targets": {"workers": {"ports": {"metrics": {"published": 22623}}}}}
+    assert render(services_legacy_worker_host="", hostvars={}, haproxy=haproxy) == ""
+    assert (
+        render(
+            services_legacy_worker_host="legacy-worker",
+            hostvars={"legacy-worker": {"local_ip": "192.0.2.20"}},
+            haproxy=haproxy,
+        )
+        == "192.0.2.20:22623"
+    )

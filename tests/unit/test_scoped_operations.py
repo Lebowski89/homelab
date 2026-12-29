@@ -480,3 +480,57 @@ def test_retired_plex_worker_removal_does_not_require_legacy_storage_group(tmp_p
     assert result.returncode == 0, result.stdout + result.stderr
     assert '"msg": "Selected worker plex"' in result.stdout
     assert result.stdout.count("Selected worker ") == 1
+
+
+@pytest.mark.integration
+def test_worker_operations_report_empty_selection_without_legacy_swarm_or_storage_groups(tmp_path):
+    source = ROOT / "ansible"
+    plays = [
+        play
+        for play in yaml.safe_load((source / "operations.yml").read_text())
+        if play["name"]
+        in {
+            "Validate the worker firewall host selection",
+            "Manage the temporary worker backend firewall independently of applications",
+        }
+    ]
+    for play in plays:
+        play["vars_files"] = [str(source / "group_vars/all/services.yml")]
+    guard, workers = plays
+    include = guard["tasks"][0]["ansible.builtin.include_tasks"]
+    include["file"] = str(source / include["file"])
+    workers["tasks"] = [{"ansible.builtin.debug": {"msg": "Selected worker {{ inventory_hostname }}"}}]
+    playbook = tmp_path / "playbook.yml"
+    playbook.write_text(yaml.safe_dump(plays))
+    inventory = tmp_path / "inventory.yml"
+    inventory.write_text(
+        yaml.safe_dump(
+            {
+                "all": {
+                    "hosts": {"controller": {}, "plex": {}},
+                    "children": {"tags_service_controller": {"hosts": {"controller": {}}}},
+                }
+            }
+        )
+    )
+    config = tmp_path / "ansible.cfg"
+    config.write_text("[defaults]\nstdout_callback=default\n")
+    result = subprocess.run(
+        [
+            str(Path(sys.executable).with_name("ansible-playbook")),
+            "-i",
+            str(inventory),
+            str(playbook),
+            "--check",
+            "--tags",
+            "worker_backend_firewall_install",
+        ],
+        env={**os.environ, "ANSIBLE_CONFIG": str(config), "ANSIBLE_LOCAL_TEMP": str(tmp_path / "local")},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "No worker firewall targets match the inventory and limit" in output, output
+    assert "Selected worker" not in output

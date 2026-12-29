@@ -1,6 +1,9 @@
 ---
 
-docker_swarm_primary_manager: mgt
+# Generic Swarm support remains available when a future inventory opts in.
+# Derive the primary manager from the manager group; never hard-code or
+# implicitly redirect legacy manager assignments to another host.
+docker_swarm_primary_manager: "{{ groups.get('tags_swarm_manager', []) | first | default('') }}"
 docker_swarm_hostname: "{{ inventory_hostname }}"
 docker_network: overlay
 
