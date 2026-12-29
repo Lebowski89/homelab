@@ -402,6 +402,7 @@ def test_execution_only_preparation_returns_before_service_work(tmp_path):
                 "runtime": "podman",
                 "operational_requirements": {"acl": ["mgt_backends"], "ownership_transition": True},
                 "image": "registry.example.invalid/test:1",
+                "postgres": {"enable": True},
                 "volumes": {
                     "data": {
                         "type": "bind",

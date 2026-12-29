@@ -27,7 +27,14 @@
       }}
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+- name: Init | Clear PostgreSQL startup readiness target for execution-only preparation
+  when: podman_services_prepare_execution_only | default(false)
+  ansible.builtin.set_fact:
+    podman_services_postgres_startup: {}
+  tags: [deploy, update, remove, recreate, drift, bootstrap]
+
 - name: Init | Resolve PostgreSQL startup readiness target
+  when: not (podman_services_prepare_execution_only | default(false))
   ansible.builtin.set_fact:
     podman_services_postgres_startup: >-
       {{
