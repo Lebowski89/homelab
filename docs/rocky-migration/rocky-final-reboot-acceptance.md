@@ -1,18 +1,17 @@
 # Rocky final post-Gate-E reboot acceptance
 
-Status: **executed 29 December 2026; FAILED — NO-GO for Gate F.** The single
-approved guest reboot was performed; storage/boot, firewall ordering,
-PostgreSQL/HBA, DNS/VRRP, NFS, monitoring, UniFi, Forgejo and source-boundary
-checks passed, but nine retained rootless applications were not healthy.
-Operational recovery completed later the same day through existing managed
-units, fresh recovery evidence was generated and all previously enabled backup,
-replication, restore-validation and maintenance timers were restored. Focused
-storage-ordering and PostgreSQL-readiness fixes (PRs #853 and #854, merged as
-`7c28290b`) were then deployed through managed paths and verified for the
-pre-reboot state; fresh protected recovery cycles passed again on 29 December
-2026. The failed reboot has not been repeated and the next controlled repeat
-requires separate approval. This remains the controlled procedure for that
-repeat. Do not execute Gate F or reboot Rocky again from this record.
+Status: **initial acceptance executed 29 December 2026 FAILED; approved
+controlled repeat executed 30 December 2026 AEDT (29 December 2026 13:40 UTC)
+PASSED — Gate F prerequisite satisfied, but Gate F is not executed and requires
+separate explicit approval.** The initial reboot and recovery remain recorded
+below. Focused storage-ordering and PostgreSQL-readiness fixes (PRs #853 and
+#854, merged as `7c28290b`) were deployed through managed paths, verified with
+fresh protected recovery cycles, and followed by one approved repeat reboot on
+30 December 2026 AEDT. The repeat passed storage/SELinux, firewall, DNS/VRRP,
+PostgreSQL, qBittorrent VPN, UniFi, NFS, application and monitoring checks;
+backup scheduling was restored safely afterwards. The compatibility fix for
+identity-only preflight is published separately as PR #855. Gate F remains a
+separate explicit approval; do not execute Gate F from this record alone.
 
 ## Execution result — 29 December 2026 (FAILED)
 
@@ -106,10 +105,9 @@ was mutated. Full evidence remains private outside Git.
   failures remain outside this recovery. No production reboot was repeated and
   no live Ansible deployment was performed.
 - **Remediation status:** Focused repository fixes and regression coverage for
-  rootless storage-boot ordering and PostgreSQL startup readiness are prepared
-  separately from this record. They have not been deployed live and no repeat
-  reboot acceptance has occurred; Gate F remains **NO-GO** until separate
-  approval for deployment and a passing repeat.
+  rootless storage-boot ordering and PostgreSQL startup readiness were
+  subsequently merged, deployed through managed paths and verified; the
+  approved repeat reboot passed as recorded below.
 
 ## Pre-reboot remediation deployment — 29–30 December 2026
 
@@ -122,9 +120,9 @@ as a full declaration. A narrow worktree fix in
 `ansible/roles/podman_services/tasks/sub_tasks/init.yml` skips readiness-target
 resolution for `podman_services_prepare_execution_only`; its regression case
 and the complete non-integration unit suite passed (`2619 passed, 6 skipped`).
-This additional correction was applied from the protected worktree and is not
-yet published to `main`; publish it in a follow-up PR before relying on a fresh
-checkout of `main` for another deployment.
+This additional correction was applied from the protected worktree for the
+deployment and is published separately as PR #855 (commit `ebb31293`); merge it
+before relying on a fresh checkout of `main` for another deployment.
 
 - **Storage boot ordering:** `system_storage_boot` was previewed and deployed
   through the managed system role. `skynet-storage-boot.service` remains
@@ -169,8 +167,68 @@ checkout of `main` for another deployment.
   future next-elapse; no catch-up maintenance ran. Private evidence is retained
   outside Git.
 
-The next action is a separate explicit approval for one controlled repeat of
-this acceptance procedure. Gate F remains **NO-GO**.
+## Controlled repeat reboot acceptance — 30 December 2026 AEDT (PASSED)
+
+The separately approved repeat used the same controlled procedure and one guest
+reboot of Rocky VM9100, issued at 00:40:47 AEDT (29 December 2026 13:40:47 UTC)
+and returning with new boot ID `ddbc0f87-8644-4277-a8c3-42908ffe9ef8` at
+13:44:16 UTC. All backup timers were paused from 13:39:11–13:39:16 UTC with no
+active backup jobs during the window. No manual application start or failed-unit
+clearing was performed during acceptance.
+
+- **Host, storage and SELinux:** `systemctl is-system-running` returned
+  `running` with no failed system units. `skynet-storage-boot.service` completed
+  `active`/`exited`, `Result=success`, `ExecMainStatus=0` (started 13:44:10,
+  exited 13:44:23 UTC) with only its normal start/finish journal entries and no
+  fallback import. Both approved pools (`firecuda`, `matrix`) imported ONLINE
+  with their exact GUIDs; all six approved mounts returned the exact ZFS
+  source/VFS options (`firecuda/data` and `firecuda/opencloud` `ro`); the five
+  pre-cutover snapshots were present; upstream ZFS units stayed masked,
+  `/etc/zfs/zpool.cache` remained empty and no managed fstab entry was present.
+  SELinux stayed `Enforcing` with no AVC denials since boot; the restricted
+  receiver repository remained `skynet_recovery_repo_t`.
+- **Firewall and persistent ordering:** policy check reported
+  `compliant: true`, `rules_compliant: true`, no pending entries and the same
+  policy-sha256; `skynet-mgt-firewall.service` remained active and its reconcile
+  timer enabled. All six `user@1021..1026` managers retained the managed
+  firewall drop-in, every one of the 43 managed rootless managers reported both
+  `Before=user@<uid>.service` on `skynet-storage-boot.service` and
+  `After=skynet-storage-boot.service`, and all 18 PostgreSQL/Infisical readiness
+  helper probes passed after boot.
+- **Applications and PostgreSQL:** all 43 managed rootless containers returned
+  running/healthy (including all 17 guarded catalog PostgreSQL services and
+  Infisical, plus Sportarr/Unpackerr), and all four rootful containers returned
+  running. No manual intervention was used. PostgreSQL remained `pg96` leader
+  with `pg95`/`pg97` streaming and zero lag; `.48` stayed absent from Patroni and
+  every `pg_hba.conf`, `.20`/`.59` remained once and `.46` 26 times on each node,
+  and `.48`/`.20` sessions were zero. Private HTTPS endpoints for Adminer,
+  Autobrr, Homepage, Syncthing, The Lounge, Wallos, ZNC, Radarr-4K, Whisparr,
+  NetBox and Infisical returned HTTP 200.
+- **qBittorrent VPN and UniFi:** `qbittorrent` returned healthy with the accepted
+  image, `wg0` carried the default IPv4 route with a recent WireGuard handshake
+  and no IPv6 route, and its local web endpoint returned success. UniFi
+  remained active with listeners 11443/tcp, 8080/tcp, 3478/udp and 10003/udp;
+  its HTTPS GUI returned 200 from the workstation; both adopted U6+ APs
+  (`192.168.80.50`/`.51`) remained adopted and REACHABLE.
+- **DNS/VRRP, NFS and monitoring:** both VIPs, Rocky, Plex and dns03 answered
+  45/45 internal records with TTL 300 and SOA serial 148; Rocky held `.53` and
+  Plex held `.54` with Keepalived active (dns03 `.81` answered as resolver).
+  Plex mounted Rocky's read-only NFS export at `/mnt/plex-media` and listed the
+  retained library contents. Prometheus reported 76/76 targets UP, 66 rules,
+  Alertmanager ready; the only active alerts are the two pre-existing suppressed
+  `HostDiskSpaceHigh` warnings. Pre-existing rootless `podman.service` and
+  legacy `phase1-mount-check.service` failures remain outside acceptance.
+- **Backup restoration and freshness:** all paused timers were restored
+  enabled/active/waiting at 13:49:44–13:49:48 UTC with future next-elapse and no
+  catch-up backup or maintenance service active. Fresh recovery metrics from the
+  pre-reboot cycles remained successful (Rocky publish/mirror/restore, Fedora
+  publish/mirror/restore, PostgreSQL backup/upload/restore-validation with 42
+  databases and zero pending uploads).
+
+This repeat satisfies Gate F prerequisite 1. Gate F VM104 shutdown remains
+unexecuted and requires its own explicit approval and pre-shutdown checks.
+Gate F is **GO for that separate approval process**; no source VM, disk,
+snapshot or recovery artifact was changed.
 
 The storage, boot-unit, pool and snapshot checks in
 [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) remain the detailed
@@ -208,14 +266,11 @@ artifacts throughout.
    firewall check and hashes, Prometheus targets/rules, PostgreSQL cluster/HBA,
    DNS/VIP answers, backup receipts and timers. Never access or import `skynet`
    or `skynetz1`.
-7. The focused fixes are merged as `7c28290b` and were deployed and verified
-   as recorded above. Before the reboot, confirm the installed
-   `skynet-storage-boot.service`, readiness helper/Quadlets, image references,
-   firewall compliance, application health and fresh recovery cycles remain
-   valid. The narrow identity-only preflight compatibility fix recorded above
-   must be published in a follow-up PR before another fresh-checkout deployment.
-   Confirm the failed boot evidence and preserved recovery/source artifacts
-   remain intact.
+7. The focused fixes were merged as `7c28290b`, deployed and verified, and the
+   approved repeat reboot executed on 30 December 2026 AEDT passed all checks
+   recorded above. The identity-only preflight compatibility fix is published as
+   PR #855 and should be merged before another fresh-checkout deployment.
+   Gate F remains a separate explicit approval and VM104 remains running.
 
 ## Reboot window
 

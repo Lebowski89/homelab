@@ -1,18 +1,18 @@
 # Rocky Gate F — final VM104 shutdown procedure
 
-Status: **prepared only; Gate F is not executed — NO-GO after failed final
-reboot acceptance.** VM104 (`mgt`, `192.168.80.48`) remains running and VM100
-remains stopped/preserved. The final post-Gate-E reboot acceptance executed on
-29 December 2026 failed (seven rootless apps failed storage-guard ordering and
-`radarr-4k`/`whisparr` failed database startup ordering). Operational recovery
-restored all nine applications and every previously enabled timer with fresh
-recovery evidence; focused fixes PR #853/#854 were merged as `7c28290b`,
-deployed through managed paths and verified with fresh protected recovery
-cycles. The failed reboot has not been repeated, so Gate F prerequisite 1 is
-still not satisfied; one controlled repeat reboot requires separate explicit
-approval after the narrow identity-only preflight compatibility correction is
-published. Gate F requires that repeat acceptance to pass and then separate
-explicit operator approval; this procedure does not authorize deletion of any
+Status: **prepared only; Gate F is not executed — GO for separate explicit Gate
+F approval after the controlled repeat reboot acceptance PASSED on 30 December
+2026 AEDT.** VM104 (`mgt`, `192.168.80.48`) remains running and VM100 remains
+stopped/preserved. The initial 29 December 2026 reboot acceptance failed;
+operational recovery, managed deployment of merged fixes `7c28290b`,
+pre-reboot verification, and an approved controlled repeat reboot on 30
+December 2026 AEDT followed. The repeat passed storage/SELinux, firewall,
+DNS/VRRP, PostgreSQL, qBittorrent VPN, UniFi, NFS, application, monitoring,
+rootless-ordering and automatic-start checks; backup scheduling was restored
+safely and fresh recovery evidence remains valid. The identity-only preflight
+compatibility correction is published as PR #855. Gate F prerequisite 1 is
+satisfied, but Gate F itself still requires separate explicit approval and
+current pre-shutdown checks; this procedure does not authorize deletion of any
 VM, disk, snapshot, recovery repository, USB device or source record.
 
 ## Current Gate E readiness basis
@@ -44,13 +44,12 @@ Gate E completed on 29 December 2026 with:
 ## Preconditions for Gate F approval
 
 1. Final post-Gate-E Rocky reboot acceptance passed under
-   [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
-   with no unresolved failure, and no migration/OpenTofu operation/backup job
-   is running. Operational recovery and the 29–30 December pre-reboot managed
-   deployment/verification do not satisfy this precondition; one separately
-   approved controlled repeat reboot must pass first. Publish the narrow
-   identity-only preflight correction in a follow-up PR before relying on a
-   fresh checkout of `main` for another deployment.
+   [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md):
+   the approved controlled repeat reboot of 30 December 2026 AEDT passed all
+   checks with no unresolved application failure, and no migration/OpenTofu
+   operation/backup job is running. The identity-only preflight compatibility
+   correction is published as PR #855 and should be merged before another
+   fresh-checkout deployment.
 2. Reconfirm immediately before shutdown:
    - all accepted applications, PostgreSQL, DNS/VRRP (`.53`/`.54`, 45 records
      TTL 300/SOA 148), NFS, Forgejo runner, monitoring (76 targets, 75 up with

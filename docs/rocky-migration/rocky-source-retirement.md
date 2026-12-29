@@ -14,14 +14,13 @@ transitions, accepted UniFi/controller evidence, clearing the abandoned
 reservation and the approved Gate B output-only/workstation/Adminer operations
 recorded below.
 
-**29–30 December closeout status: NO-GO for retiring VM104/VM100 yet; Gate A,
-Gate B, Gate C, Gate D and Gate E complete; final Rocky reboot acceptance was
-executed on 29 December 2026 and FAILED; operational recovery restored all
-nine affected applications and every previously enabled timer with fresh
-recovery evidence; focused fixes PR #853/#854 were merged as `7c28290b`,
-deployed through managed paths and verified with a second fresh protected
-recovery cycle; one controlled repeat reboot awaits separate approval; Gate F
-remains prepared only and not executed.** PR #848
+**30 December closeout status: GO for the separate Gate F approval process; no
+VM104/VM100 retirement has been executed yet; Gate A, Gate B, Gate C, Gate D
+and Gate E complete; the initial 29 December reboot acceptance FAILED, was
+recovered, remediated and followed by an approved controlled repeat on
+30 December 2026 AEDT that PASSED all acceptance checks; backup scheduling and
+fresh recovery evidence were verified; Gate F remains prepared only and not
+executed.** PR #848
 (accepted pins,
 deferred UniFi update-policy handling and managed firewall proofs) merged as
 `a8dc8066`; PR #849 (legacy worker decoupling and source preparation) merged as
@@ -129,23 +128,22 @@ databases) passed. All previously enabled non-destructive timers, and then the
 three destructive maintenance timers after fresh evidence was verified, were
 restored enabled/active/waiting with future next-elapse and no catch-up service
 run. No pool/dataset/snapshot/source VM/recovery artifact was changed and
-VM104 remains running. Focused fixes PR #853/#854 were merged as `7c28290b`,
-and check-mode preview plus managed deployment of storage boot ordering,
-PostgreSQL readiness Quadlets/helper and Infisical completed; live verification
-confirmed all 43 managed rootless managers ordered after
-`skynet-storage-boot.service`, 18 guarded readiness Quadlets with all helper
-probes successful, unchanged Quadlet image references, compliant firewall,
-healthy applications, 76/76 UP targets and fresh protected recovery cycles
-(13:27:04–13:34:27 UTC on 29 December 2026). The procedure, failure evidence,
-recovery record and deployment verification are in
+VM104 remains running. Focused fixes PR #853/#854 were merged as `7c28290b`
+and deployed through managed paths; the identity-only preflight compatibility
+correction was applied for that deployment and published separately as PR #855.
+The approved controlled repeat reboot of Rocky VM9100 executed on 30 December
+2026 AEDT (29 December 2026 13:40 UTC) and PASSED all storage/SELinux, firewall,
+DNS/VRRP, PostgreSQL, qBittorrent VPN, UniFi, NFS, application and monitoring
+checks; all 43 managed rootless managers obeyed storage ordering, all 18
+guarded readiness targets started automatically, all 76 Prometheus targets were
+UP, and backup timers were restored with future next-elapse and no maintenance
+catch-up. The procedure, failure evidence, recovery record, deployment
+verification and repeat acceptance are in
 [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
-The next action is separate explicit approval for one controlled repeat reboot
-acceptance; no production reboot has been repeated. Gate F remains prepared
-only in
+Gate F remains prepared only in
 [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md) and was
-not executed. Remaining live mutations require separate explicit approval for
-the repeat reboot acceptance, Gate F VM104 shutdown, and any separately
-approved Unraid `.20`/`haproxy` cleanup.
+not executed; VM104 shutdown requires separate explicit approval and current
+pre-shutdown checks.
 
 ## Application moves
 
@@ -227,9 +225,10 @@ Preserve the legacy fallback configuration for rollback.
   warnings for rocky/plex remained in Alertmanager. No production reboot,
   live Ansible deployment, image change or source/storage/recovery mutation
   occurred. Focused fixes PR #853/#854 were subsequently merged as `7c28290b`
-  and deployed through managed paths; the deployment evidence and the narrow
-  identity-only preflight compatibility correction are recorded in
-  [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
+  and deployed through managed paths; the deployment evidence, the narrow
+  identity-only preflight compatibility correction (published as PR #855), the
+  approved repeat reboot acceptance and restored backup scheduling are recorded
+  in [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
 - **Managed PostgreSQL provider.** Rocky runs the accepted rootless
   `haproxy:mgt` provider under `podman-haproxy` UID 1001 with the accepted digest,
   read-only config/image, private `192.168.80.46:5432` and `:18405`
@@ -344,10 +343,11 @@ Preserve the legacy fallback configuration for rollback.
   [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md)
   (baseline details in [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md)).
   Focused fixes were merged as `7c28290b`, managed deployment completed, and
-  live pre-reboot verification passed (including fresh protected recovery
-  cycles); actual boot-time convergence must be confirmed in a separately
-  approved controlled repeat reboot. After that passes, Gate F VM104 shutdown
-  remains a separate explicit approval following
+  live pre-reboot verification passed; the approved controlled repeat reboot of
+  30 December 2026 AEDT passed storage/SELinux, firewall, DNS/VRRP, PostgreSQL,
+  qBittorrent VPN, UniFi, NFS, application and monitoring acceptance, with
+  backup timers restored safely. Gate F VM104 shutdown remains a separate
+  explicit approval following
   [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). Do
   not reboot Rocky or stop VM104 from this closeout record.
 
@@ -740,29 +740,26 @@ controller/writer.
    Forgejo, firewall and controller tooling acceptance passed. Unraid `.20/32`
    rule and retained `haproxy` tag remain for separate approval; no reboot or
    VM104 shutdown occurred.
-7. **Final Rocky reboot acceptance (executed 29 December 2026; FAILED —
-   NO-GO).** One controlled guest reboot was executed under
+7. **Final Rocky reboot acceptance (initial attempt 29 December 2026 FAILED;
+   approved controlled repeat 30 December 2026 AEDT PASSED).** The initial
+   attempt and managed-unit recovery are preserved above. Focused fixes were
+   merged as `7c28290b`, deployed through managed paths and verified; the
+   identity-only preflight correction was applied for that deployment and
+   published as PR #855. After pausing backup timers, one approved controlled
+   repeat reboot was executed on 30 December 2026 AEDT (29 December 2026
+   13:40 UTC): storage/SELinux, firewall, DNS/VRRP, PostgreSQL, qBittorrent VPN,
+   UniFi, NFS, application and monitoring checks all passed, all 43 managed
+   rootless managers respected storage ordering, all guarded PostgreSQL-backed
+   applications started automatically without intervention, fresh recovery
+   evidence remained valid, and backup timers were restored with future
+   next-elapse and no maintenance catch-up. Full evidence is in
    [Rocky final post-Gate-E reboot acceptance](rocky-final-reboot-acceptance.md).
-   Storage/boot, firewall ordering, PostgreSQL/HBA, DNS/VRRP, NFS, monitoring,
-   UniFi, Forgejo and source boundaries passed, but seven retained rootless apps
-   failed closed before storage boot (`user@24137..24143.service` missing from
-   `system_storage_boot_before_units`) and `radarr-4k`/`whisparr` failed
-   database startup before the rootless HAProxy backend was UP. Operational
-   recovery subsequently used existing managed units to restore all nine
-   applications and every previously enabled timer after fresh backup,
-   replication, upload and restore-validation evidence passed; no failed-unit
-   clearing, image change or source/storage/recovery mutation was performed.
-   Focused fixes and regression coverage for storage-boot ordering and
-   PostgreSQL startup readiness were merged as `7c28290b`, deployed through
-   managed paths, and followed by fresh protected recovery cycles and
-   pre-reboot verification; one narrow identity-only preflight correction
-   remains to be published in a follow-up PR. Require separate explicit
-   approval for one controlled repeat reboot acceptance before considering
-   Gate F.
 8. **Approval Gate F — final VM104 shutdown (procedure prepared only; not
-   executed).** Gate F remains **NO-GO** until the final reboot acceptance is
-   remediated and passes under separate explicit approval and current
-   health/recovery checks, following
+   executed).** Gate F prerequisite 1 is satisfied by the passing repeat
+   acceptance; **GO for the separate Gate F approval process**, but Gate F
+   itself is NOT executed. VM104 remains running and VM100 stopped/preserved;
+   Gate F requires explicit separate approval and current pre-shutdown checks
+   following
    [Rocky Gate F VM104 shutdown procedure](rocky-gate-f-vm104-shutdown.md). It
    remains a clean Proxmox guest shutdown of VM104 only, keeping VM100 stopped
    and preserving VM/disk/snapshot/recovery/USB/record artifacts; no deletion or
@@ -770,17 +767,15 @@ controller/writer.
    replacement acceptance are recorded in that procedure.
 
 **Final GO/NO-GO:** Gate A, Gate B, Gate C, Gate D and Gate E are complete;
-final Rocky reboot acceptance was executed on 29 December 2026 and failed;
-operational recovery restored all affected applications and timers with fresh
-recovery evidence; focused fixes were merged, managed deployment and
-pre-reboot verification completed with another fresh protected recovery cycle;
-one controlled repeat reboot awaits separate approval; Gate F VM104 shutdown
-remains prepared only. **NO-GO to shut down VM104/VM100, remove the Unraid
-`.20` HBA/`haproxy` tag, delete source VMs/disks/snapshots/recovery artifacts,
-or execute the naming migration now.** Preserve the running VM104, failed boot
-evidence, restored recovery evidence and all recovery material; obtain separate
-explicit approval for one controlled repeat reboot, publish the narrow
-identity-only preflight correction, and only then consider Gate F.
+the initial final reboot acceptance failed but was recovered, remediated and
+followed by a passing approved controlled repeat reboot on 30 December 2026
+AEDT; operational and recovery evidence remain fresh and backup timers are
+restored. **GO to request the separate explicit Gate F VM104 shutdown
+approval; Gate F itself remains unexecuted. NO-GO to shut down VM104/VM100,
+remove the Unraid `.20` HBA/`haproxy` tag, delete source VMs/disks/snapshots/
+recovery artifacts, or execute the naming migration without that separate
+approval.** Preserve the running VM104, failed boot evidence, recovery evidence
+and all recovery material.
 
 ## Final mgt-to-Rocky naming reconciliation (prepared follow-up)
 
