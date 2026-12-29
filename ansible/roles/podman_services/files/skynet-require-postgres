@@ -2,10 +2,14 @@
 """Bounded PostgreSQL protocol readiness guard for rootless Podman units.
 
 The probe connects to the managed PostgreSQL provider and validates an actual
-PostgreSQL startup response (authentication request or error response). A TCP
-connection alone, an HTTP listener, or an immediately closed socket is not
-accepted. The provider's HAProxy backend health check admits only the current
-primary, so a valid protocol response also proves the backend is serving.
+PostgreSQL startup response (authentication request, or a non-transient error
+response that proves the backend is serving). Connection-exception, resource,
+startup/shutdown and system error responses (SQLSTATE classes 08, 53, 57 and
+58, including 57P03 cannot_connect_now) are retried rather than treated as
+readiness. A TCP connection alone, an HTTP listener, or an immediately closed
+socket is not accepted. The provider's HAProxy backend health check admits
+only the current primary, so a valid protocol response also proves the backend
+is serving.
 """
 
 import socket
@@ -20,6 +24,7 @@ PER_ATTEMPT_TIMEOUT = 1.0
 MAX_MESSAGE_LENGTH = 1_048_576
 PROTOCOL_VERSION = 196608
 AUTHENTICATION_CODES = {0, 2, 3, 5, 6, 7, 8, 10, 11, 12}
+UNREADY_SQLSTATE_CLASSES = {"08", "53", "57", "58"}
 STARTUP_PARAMETERS = b"user\x00postgres\x00database\x00postgres\x00application_name\x00skynet-readiness\x00\x00"
 
 
@@ -33,6 +38,33 @@ def _receive_exact(sock, length):
         chunks.append(data)
         remaining -= len(data)
     return b"".join(chunks)
+
+
+def _error_response_sqlstate(payload):
+    if not payload or payload[-1] != 0:
+        raise OSError("received a malformed PostgreSQL error response")
+    fields = {}
+    position = 0
+    terminated = False
+    while position < len(payload):
+        field_type = payload[position : position + 1]
+        position += 1
+        if field_type == b"\x00":
+            if position != len(payload):
+                raise OSError("received a malformed PostgreSQL error response")
+            terminated = True
+            break
+        end = payload.find(b"\x00", position)
+        if end == -1:
+            raise OSError("received a malformed PostgreSQL error response")
+        fields[field_type] = payload[position:end]
+        position = end + 1
+    if not terminated:
+        raise OSError("received a malformed PostgreSQL error response")
+    sqlstate = fields.get(b"C", b"")
+    if len(sqlstate) != 5 or not all(48 <= byte <= 57 or 65 <= byte <= 90 for byte in sqlstate):
+        raise OSError("PostgreSQL error response did not contain a valid SQLSTATE")
+    return sqlstate.decode("ascii")
 
 
 def _probe_once(host, port, timeout):
@@ -57,8 +89,9 @@ def _probe_once(host, port, timeout):
                     raise OSError("received an unexpected PostgreSQL authentication method")
                 return
             if kind == b"E":
-                if not payload or payload[-1] != 0:
-                    raise OSError("received a malformed PostgreSQL error response")
+                sqlstate = _error_response_sqlstate(payload)
+                if sqlstate[:2] in UNREADY_SQLSTATE_CLASSES:
+                    raise OSError(f"PostgreSQL backend is not accepting connections (SQLSTATE {sqlstate})")
                 return
             raise OSError("received a non-PostgreSQL response")
     raise OSError("PostgreSQL did not send an authentication or error response")

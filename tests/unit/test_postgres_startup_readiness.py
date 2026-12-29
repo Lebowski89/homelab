@@ -27,7 +27,14 @@ COMMON = importlib.util.module_from_spec(common_spec)
 common_spec.loader.exec_module(COMMON)
 
 PG_AUTH_OK = b"R" + struct.pack("!II", 8, 0)
-PG_ERROR = b"E" + struct.pack("!I", 4 + len(b"SFATAL\x00C28000\x00Mprobe\x00\x00")) + b"SFATAL\x00C28000\x00Mprobe\x00\x00"
+
+
+def pg_error(sqlstate, message="probe"):
+    payload = b"SFATAL\x00C" + sqlstate.encode("ascii") + b"\x00M" + message.encode("utf-8") + b"\x00\x00"
+    return b"E" + struct.pack("!I", 4 + len(payload)) + payload
+
+
+PG_ERROR = pg_error("28000")
 
 
 def render_quadlet(service):
@@ -220,6 +227,50 @@ def test_postgres_guard_accepts_actual_postgresql_error_response():
     with tcp_server(read_startup_and_reply(PG_ERROR)) as port:
         result = run_guard(port, 2)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "sqlstate",
+    ["57P03", "57P01", "57P02", "53300", "53100", "53200", "08006", "58000"],
+)
+def test_postgres_guard_rejects_not_ready_backend_error_responses(sqlstate):
+    with tcp_server(read_startup_and_reply(pg_error(sqlstate, "the database system is not accepting connections"))) as port:
+        result = run_guard(port, 0.6)
+    assert result.returncode == 1
+    assert f"SQLSTATE {sqlstate}" in result.stderr
+
+
+@pytest.mark.integration
+def test_postgres_guard_waits_through_57p03_until_backend_is_ready():
+    attempts = {"count": 0}
+
+    def handler(connection):
+        connection.settimeout(1)
+        connection.recv(4096)
+        attempts["count"] += 1
+        if attempts["count"] <= 2:
+            connection.sendall(pg_error("57P03", "the database system is starting up"))
+            return
+        connection.sendall(PG_ERROR)
+
+    with tcp_server(handler) as port:
+        started = time.monotonic()
+        result = run_guard(port, 3)
+        elapsed = time.monotonic() - started
+    assert result.returncode == 0, result.stderr
+    assert attempts["count"] == 3
+    assert elapsed >= 0.2
+
+
+@pytest.mark.integration
+def test_postgres_guard_rejects_error_response_without_valid_sqlstate():
+    payload = b"SFATAL\x00Mprobe\x00\x00"
+    response = b"E" + struct.pack("!I", 4 + len(payload)) + payload
+    with tcp_server(read_startup_and_reply(response)) as port:
+        result = run_guard(port, 0.6)
+    assert result.returncode == 1
+    assert "did not contain a valid SQLSTATE" in result.stderr
 
 
 @pytest.mark.integration

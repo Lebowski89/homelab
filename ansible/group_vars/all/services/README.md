@@ -541,9 +541,12 @@ through the managed provider, not merely an open TCP port. The guard uses a
 60-second deadline with exponential backoff and no initial fixed delay; an
 unavailable provider fails closed and systemd's restart policy retries the
 unit. It sends a credential-free PostgreSQL startup probe and does not change
-provider firewall identities, HBA rules, or application credentials. Explicit
-`startup_readiness: true` supports provider-backed bootstrap declarations such
-as Infisical that keep database reconciliation disabled.
+provider firewall identities, HBA rules, or application credentials. Backend
+ErrorResponse SQLSTATE classes 08, 53, 57 (including 57P03
+`cannot_connect_now`) and 58 are treated as temporary not-ready responses and
+retried until the deadline. Explicit `startup_readiness: true` supports
+provider-backed bootstrap declarations such as Infisical that keep database
+reconciliation disabled.
 
 ## Deployment and placement
 
