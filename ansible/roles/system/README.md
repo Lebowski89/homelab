@@ -253,6 +253,7 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | System ¦ Configure explicitly enabled ZFS storage | ansible.builtin.include_tasks | True |  |
 | System ¦ Configure exact-GUID ZFS boot import and mount sequencing | ansible.builtin.include_tasks | True |  |
 | System ¦ Configure isolated optional daily-use ZFS boot import and mount sequencing | ansible.builtin.include_tasks | True |  |
+| System ¦ Retire disabled optional daily-use ZFS boot automation | ansible.builtin.include_tasks | True |  |
 | System ¦ Correct the nfsd configuration location when declared | ansible.builtin.include_tasks | True |  |
 | System ¦ Retire removed restricted ZFS backup SFTP receivers | ansible.builtin.include_tasks | False |  |
 | System ¦ Configure restricted ZFS backup SFTP receivers | ansible.builtin.include_tasks | True |  |
@@ -548,6 +549,19 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage optional boot ¦ Enable and start the optional boot trigger timer | ansible.builtin.systemd_service | False |
 | Storage optional boot ¦ Run the idempotent optional storage boot check | ansible.builtin.systemd_service | False |
 
+#### File: tasks/storage_optional_boot_retire.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Storage optional boot ¦ Inspect optional boot timer unit file | ansible.builtin.stat | False |
+| Storage optional boot ¦ Inspect optional boot service unit file | ansible.builtin.stat | False |
+| Storage optional boot ¦ Inspect optional boot configuration file | ansible.builtin.stat | False |
+| Storage optional boot ¦ Preview disabled optional boot retirement in check mode | ansible.builtin.debug | True |
+| Storage optional boot ¦ Retire disabled optional boot automation | block | True |
+| Storage optional boot ¦ Disable and stop only the optional boot timer unit | ansible.builtin.systemd_service | True |
+| Storage optional boot ¦ Remove managed optional boot units and configuration | ansible.builtin.file | False |
+| Storage optional boot ¦ Reload systemd after removing optional boot unit files | ansible.builtin.systemd_service | True |
+
 #### File: tasks/storage_optional_boot_validate.yml
 
 | Name | Module | Has Conditions |
@@ -560,6 +574,7 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage optional boot ¦ Reject duplicate optional dataset mounts | ansible.builtin.assert | False |
 | Storage optional boot ¦ Validate optional startup ordering units | ansible.builtin.assert | False |
 | Storage optional boot ¦ Reject overlap with core storage boot configuration | ansible.builtin.assert | True |
+| Storage optional boot ¦ Reject nested or overlapping cross-scope mountpoints | ansible.builtin.assert | True |
 
 #### File: tasks/storage_validate.yml
 
@@ -617,6 +632,7 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | System ¦ Validate enabled storage before baseline changes | ansible.builtin.include_tasks | True |  |
 | System ¦ Validate exact-GUID storage boot schema before baseline changes | ansible.builtin.include_tasks | True |  |
 | System ¦ Validate optional storage boot schema before baseline changes | ansible.builtin.include_tasks | True |  |
+| System ¦ Validate disabled optional storage boot retirement safety before baseline changes | ansible.builtin.assert | True |  |
 | System ¦ Validate nfsd configuration before baseline changes | ansible.builtin.include_tasks | True |  |
 | System ¦ Validate restricted backup SFTP receiver schema before baseline changes | ansible.builtin.include_tasks | True |  |
 | System ¦ Reject unsupported cache maintenance | ansible.builtin.assert | True |  |
