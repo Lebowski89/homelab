@@ -198,6 +198,70 @@ def verify_pool(name, guid, read_only=False):
         raise RuntimeError(f"zpool status did not confirm healthy pool {name}")
 
 
+def verify_imported_pool_devices(name, expected_devices):
+    output = run(["zpool", "status", "-P", name], env={"ZPOOL_VDEV_NAME_PATH": "1"})
+    in_config = False
+    found_pool = False
+    leaves = set()
+    for raw in output.splitlines():
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if re.match(r"^config:\s*$", stripped):
+            in_config = True
+            continue
+        if not in_config:
+            continue
+        if stripped.startswith("errors:"):
+            break
+        fields = stripped.split()
+        if not fields:
+            continue
+        label = fields[0]
+        state = fields[1] if len(fields) >= 2 else None
+        if label == "NAME":
+            continue
+        if label == name:
+            found_pool = True
+            if state != "ONLINE":
+                raise RuntimeError(f"Imported pool {name} status is not ONLINE: {state or 'unknown'}")
+            continue
+        if _VDEV_NAME.match(label):
+            if state is not None and state != "ONLINE":
+                raise RuntimeError(f"Imported pool {name} has non-ONLINE vdev {label}: {state}")
+            continue
+        normalized = label if label.startswith("/dev/") else f"/dev/disk/by-id/{label}"
+        if normalized != os.path.normpath(normalized) or not normalized.startswith("/dev/"):
+            raise RuntimeError(f"Imported pool {name} reported unnormalized or non-/dev leaf path: {label}")
+        if state is not None and state != "ONLINE":
+            raise RuntimeError(f"Imported pool {name} has non-ONLINE leaf {normalized}: {state}")
+        leaves.add(normalized)
+    if not found_pool:
+        raise RuntimeError(f"zpool status -P did not report pool {name}")
+    expected_identities = {}
+    for device in sorted(expected_devices):
+        identity = device_identity(device)
+        if identity in expected_identities:
+            raise RuntimeError(
+                f"Imported pool {name} approved devices contain multiple aliases for one block device: "
+                f"{expected_identities[identity]} and {device}"
+            )
+        expected_identities[identity] = device
+    actual_identities = {}
+    for device in sorted(leaves):
+        identity = device_identity(device)
+        actual_identities.setdefault(identity, []).append(device)
+    if set(actual_identities) != set(expected_identities):
+        missing = sorted(expected_identities[identity] for identity in set(expected_identities) - set(actual_identities))
+        unexpected = sorted(
+            device for identity in set(actual_identities) - set(expected_identities) for device in actual_identities[identity]
+        )
+        raise RuntimeError(
+            f"Imported pool {name} device identities do not match the approved declaration"
+            f" (missing: {missing or 'none'}; unexpected: {unexpected or 'none'})"
+        )
+
+
 def discover_importable_pools(devices):
     if not isinstance(devices, (list, tuple)) or isinstance(devices, str) or not devices:
         raise RuntimeError("Explicit non-empty device paths are required for ZFS discovery")
@@ -350,6 +414,8 @@ def ensure_pools(pools, scope="core"):
             if current[name] != guid:
                 raise RuntimeError(f"Pool {name} is already imported with GUID {current[name]}; expected {guid}")
             verify_pool(name, guid, read_only=read_only)
+            if scope == "optional":
+                verify_imported_pool_devices(name, pool["devices"])
             continue
         for imported_name, imported_guid in current.items():
             if imported_guid == guid:

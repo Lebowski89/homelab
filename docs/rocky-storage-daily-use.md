@@ -53,12 +53,69 @@ asynchronous oneshot service to succeed, a missing, failed, degraded or
 read-only optional pool cannot block the core storage-boot unit, core targets
 or any core Rocky service.
 
-Consumers of optional storage must declare an explicit dependency on
-`skynet-storage-optional-boot.service` (`Wants=` or `Requires=` plus `After=` as
-appropriate) and retain the `/usr/local/bin/skynet-require-zfs` pre-start mount
-guard for the exact dataset and mountpoint. The guard verifies the exact ZFS
-source and effective mount before the consumer starts; it prevents a service
-from starting against an empty mountpoint when the optional pool is absent.
+### Asynchronous optional consumer activation
+
+Optional consumers MUST NOT be enabled under `multi-user.target`
+(`WantedBy=multi-user.target`) while depending on
+`skynet-storage-optional-boot.service`: systemd would pull the optional boot
+service synchronously into core boot, defeating the timer-isolated failure
+domain.
+
+Use one of these two supported asynchronous activation patterns instead.
+Both retain the `/usr/local/bin/skynet-require-zfs` pre-start mount guard for
+the exact dataset and mountpoint. The guard verifies the exact ZFS source and
+effective mount before the consumer starts and prevents a service from starting
+against an empty mountpoint when the optional pool is absent.
+
+**Long-running optional consumer:** declare `Requires=` and `After=` on the
+optional boot service, and install it under
+`WantedBy=skynet-storage-optional-boot.service` — never
+`WantedBy=multi-user.target`. It is activated asynchronously only when the boot
+timer triggers `skynet-storage-optional-boot.service` and fails closed if
+optional storage fails.
+
+```ini
+[Unit]
+Description=Example long-running optional storage consumer
+Requires=skynet-storage-optional-boot.service
+After=skynet-storage-optional-boot.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/skynet-require-zfs <dataset> <mountpoint> <path>
+ExecStart=/usr/local/bin/<optional-consumer-command>
+
+[Install]
+WantedBy=skynet-storage-optional-boot.service
+```
+
+**Timer-triggered optional consumer (for example, off-site backup):** install
+only the `.timer` under `WantedBy=timers.target`. Its static `.service` unit has
+no `[Install]` section and declares `Requires=`, `After=` and the mount guard.
+
+```ini
+[Unit]
+Description=Example optional off-site backup timer
+
+[Timer]
+OnBootSec=<delay>
+Unit=example-optional-backup.service
+
+[Install]
+WantedBy=timers.target
+```
+
+```ini
+[Unit]
+Description=Example optional off-site backup
+Requires=skynet-storage-optional-boot.service
+After=skynet-storage-optional-boot.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/local/bin/skynet-require-zfs <dataset> <mountpoint> <path>
+ExecStart=/usr/local/bin/<optional-backup-command>
+```
 
 Example synthetic optional declaration (placeholders only; no production
 identities are recorded in the repository):
@@ -102,7 +159,17 @@ disposable device identities:
    synthetic paths;
 6. repeated explicit `-d /dev/disk/by-id/<device>` discovery and import succeed
    on OpenZFS 2.4 and preserve canonical `/dev/disk/by-id/...` vdev paths in
-   `zpool status`, with no broad `/dev/disk/by-id` scan.
+   `zpool status`, with no broad `/dev/disk/by-id` scan;
+7. an actual synthetic asynchronous optional consumer unit
+   (`WantedBy=skynet-storage-optional-boot.service`, with `Requires=`, `After=`
+   and `skynet-require-zfs`), verified with `systemd-analyze verify` and
+   `systemctl list-dependencies multi-user.target` so neither
+   `skynet-storage-optional-boot.service` nor the optional consumer enters
+   `multi-user.target`; prove core boot succeeds when the optional pool is
+   absent or degraded while the optional consumer fails closed;
+8. fail-closed retirement with `system_storage_optional_boot_enabled: false`,
+   proving the optional timer, service and configuration file are removed
+   without unmounting or exporting pools.
 
 Record the rehearsal evidence and keep the production optional boot disabled
 until the operator authorises production commissioning.
@@ -166,9 +233,18 @@ recovery point, and after verifying every consumer that must become writable:
 
 Rollback preserves data and avoids destructive pool operations:
 
-- To stop optional boot automation, disable `skynet-storage-optional-boot.timer`
-  and the optional service unit and restore the previous reviewed optional
-  configuration/unit state; do not export or destroy the pool.
+- Stopping or disabling only `skynet-storage-optional-boot.timer` leaves the
+  static `.service` unit and `/etc/skynet-storage-optional-boot.json` on disk,
+  where a stale consumer `Wants=`/`Requires=` dependency could reactivate
+  optional pool import. Use the fail-closed disable/rollback procedure instead:
+  set `system_storage_optional_boot_enabled: false` in the reviewed role
+  declaration (the role validates safe destinations, disables and stops only
+  the timer when present, removes the `.timer`, `.service` and optional config
+  files, and runs `systemctl daemon-reload`), or perform those exact steps
+  manually. Do this without stopping `skynet-storage-optional-boot.service`,
+  without exporting or unmounting datasets, without changing ZFS properties,
+  and without disrupting active consumers unless explicitly approved by the
+  operator.
 - To return from `C4` to `C1`, first stop all optional-storage writers, then
   declare `read_only: true` on the pool and on every mount for that pool. The
   helper fails closed if the already-imported pool is still writable, so

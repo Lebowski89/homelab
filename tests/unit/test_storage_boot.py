@@ -79,6 +79,7 @@ def fake_backend(
     strip_cachefile_override=False,
     device_identities=None,
     dataset_readonly=None,
+    status_outputs=None,
 ):
     imported = dict(imported or {})
     mounts = dict(mounts or {})
@@ -164,6 +165,20 @@ def fake_backend(
                 lines.append(f"\t  {device}  {leaf_state}")
         return "\n".join(lines)
 
+    def default_status_output(name):
+        lines = [
+            f"  pool: {name}",
+            " state: ONLINE",
+            "config:",
+            "",
+            "\tNAME  STATE  READ WRITE CKSUM",
+            f"\t{name}  ONLINE  0 0 0",
+        ]
+        for device in pools[name]["devices"]:
+            lines.append(f"\t  {device}  ONLINE  0 0 0")
+        lines.extend(["", "errors: No known data errors"])
+        return "\n".join(lines)
+
     def discovery_blocks_for_devices(requested_devices):
         blocks = discovered if discovered is not None else default_discovery()
         requested = set(requested_devices)
@@ -199,6 +214,13 @@ def fake_backend(
                     return f"{name}\t{imported[name]}\tONLINE\t{pools[name]['readonly']}"
             if argv[1:4] == ["get", "-H", "-o"] and argv[4:6] == ["value", "cachefile"]:
                 return cachefiles.get(argv[6], default_import_cachefile)
+            if argv[1:4] == ["status", "-P", argv[3]]:
+                name = argv[3]
+                if status_outputs is not None and name in status_outputs:
+                    return status_outputs[name]
+                if name not in pools:
+                    raise RuntimeError("pool missing")
+                return default_status_output(name)
             if argv[1:3] == ["status", "-x"]:
                 return f"pool '{argv[3]}' is healthy"
             if argv[1] == "import" and (len(argv) < 3 or argv[2] != "-N"):
@@ -294,6 +316,7 @@ def run_boot(
     strip_cachefile_override=False,
     device_identities=None,
     pool_readonly=None,
+    status_outputs=None,
 ):
     config_file = tmp_path / "storage.json"
     config_file.write_text(json.dumps(config))
@@ -324,6 +347,7 @@ def run_boot(
         discovered=discovered,
         strip_cachefile_override=strip_cachefile_override,
         device_identities=device_identities,
+        status_outputs=status_outputs,
     )
     monkeypatch.setattr(sys, "argv", ["skynet-storage-boot", str(config_file)])
     return module.main(), *state
@@ -688,6 +712,7 @@ def test_storage_boot_is_idempotent_when_pools_and_exact_mounts_already_exist(tm
     rc, imported, mounts, commands = run_boot(module, monkeypatch, tmp_path, boot_config(tmp_path), imported=imported, mounts=mounts)
     assert rc == 0
     assert not any(cmd[0] in {"zpool", "zfs"} and cmd[1] in {"import", "mount"} for cmd in commands)
+    assert not any(cmd[:3] == ["zpool", "status", "-P"] for cmd in commands)
 
 
 @pytest.mark.parametrize(
@@ -1034,6 +1059,105 @@ def test_storage_boot_invalid_pool_read_only_boolean_rejected(tmp_path):
         module.load_config(config_file)
 
 
+def pool_status_output(name, leaves, *, pool_state="ONLINE", vdev_states=None):
+    lines = [
+        f"  pool: {name}",
+        f" state: {pool_state}",
+        "config:",
+        "",
+        "\tNAME                       STATE     READ WRITE CKSUM",
+        f"\t{name}  {pool_state}  0 0 0",
+    ]
+    for label, state in (vdev_states or {}).items():
+        lines.append(f"\t  {label}  {state}  0 0 0")
+    for device, state in leaves:
+        lines.append(f"\t    {device}  {state}  0 0 0")
+    lines.extend(["", "errors: No known data errors"])
+    return "\n".join(lines)
+
+
+def test_storage_boot_imported_optional_pool_verifies_vdev_identities(tmp_path, monkeypatch):
+    module = load_boot_module()
+    expected = "/dev/disk/by-id/wwn-0x9999000000000001-part1"
+    config = optional_skynet_config()
+    mounts = {"/mnt/skynet/skynetz1": "skynet/skynetz1 zfs rw,noatime"}
+    status = pool_status_output("skynet", [("wwn-0x9999000000000001-part1", "ONLINE")])
+    rc, imported, mounted, commands = run_boot(
+        module,
+        monkeypatch,
+        tmp_path,
+        config,
+        imported={"skynet": "11112222333344445555"},
+        mounts=mounts,
+        device_identities={expected: (8, 10)},
+        status_outputs={"skynet": status},
+    )
+    assert rc == 0
+    assert imported == {"skynet": "11112222333344445555"}
+    assert mounted == mounts
+    assert ["zpool", "status", "-P", "skynet"] in commands
+    assert not any(cmd[:2] in (["zpool", "import"], ["zpool", "export"]) for cmd in commands)
+    assert not any(cmd[:2] in (["zfs", "unmount"], ["zfs", "mount"], ["zfs", "set"]) for cmd in commands)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_error"),
+    [
+        ("missing", "device identities do not match"),
+        ("unexpected", "device identities do not match"),
+        ("wrong_partition", "device identities do not match"),
+        ("degraded_vdev", "non-ONLINE vdev"),
+        ("faulted_leaf", "non-ONLINE leaf"),
+        ("degraded_pool", "status is not ONLINE"),
+    ],
+)
+def test_storage_boot_imported_optional_pool_rejects_bad_vdev_topology_without_mutation(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    case,
+    expected_error,
+):
+    module = load_boot_module()
+    expected = "/dev/disk/by-id/wwn-0x9999000000000001-part1"
+    wrong = "/dev/disk/by-id/ata-wrong-partition"
+    config = optional_skynet_config()
+    identities = {expected: (8, 10), wrong: (8, 11)}
+    if case == "missing":
+        status = pool_status_output("skynet", [])
+    elif case == "unexpected":
+        status = pool_status_output(
+            "skynet",
+            [(expected, "ONLINE"), ("/dev/disk/by-id/wwn-0x9999000000000009-part1", "ONLINE")],
+        )
+    elif case == "wrong_partition":
+        status = pool_status_output("skynet", [(wrong, "ONLINE")])
+    elif case == "degraded_vdev":
+        status = pool_status_output("skynet", [(expected, "ONLINE")], vdev_states={"mirror-0": "DEGRADED"})
+    elif case == "faulted_leaf":
+        status = pool_status_output("skynet", [(expected, "FAULTED")])
+    else:
+        status = pool_status_output("skynet", [(expected, "ONLINE")], pool_state="DEGRADED")
+
+    rc, imported, mounted, commands = run_boot(
+        module,
+        monkeypatch,
+        tmp_path,
+        config,
+        imported={"skynet": "11112222333344445555"},
+        mounts={"/mnt/skynet/skynetz1": "skynet/skynetz1 zfs rw,noatime"},
+        device_identities=identities,
+        status_outputs={"skynet": status},
+    )
+    assert rc == 1
+    assert imported == {"skynet": "11112222333344445555"}
+    assert mounted == {"/mnt/skynet/skynetz1": "skynet/skynetz1 zfs rw,noatime"}
+    assert expected_error in capsys.readouterr().err
+    assert ["zpool", "status", "-P", "skynet"] in commands
+    assert not any(cmd[:2] in (["zpool", "import"], ["zpool", "export"]) for cmd in commands)
+    assert not any(cmd[0] == "zfs" for cmd in commands)
+
+
 def test_storage_optional_boot_systemd_units_isolate_failure_domain():
     service_template = (REPO_ROOT / "ansible/roles/system/templates/skynet-storage-optional-boot.service.j2").read_text()
     timer_template = (REPO_ROOT / "ansible/roles/system/templates/skynet-storage-optional-boot.timer.j2").read_text()
@@ -1110,12 +1234,12 @@ def test_storage_optional_boot_validation_and_tasks_remain_fail_closed():
     )
     optional_mount_assert = next(task for task in validate_tasks if "Validate declared optional dataset mounts" in task.get("name", ""))
     assert any(
-        "system_storage_optional_boot_mount.dataset is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$')" in condition
+        "system_storage_optional_boot_mount.dataset is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.:-]+)*$')" in condition
         for condition in optional_mount_assert["ansible.builtin.assert"]["that"]
     )
     core_mount_assert = next(task for task in core_tasks if "Validate declared exact dataset mounts" in task.get("name", ""))
     assert any(
-        "system_storage_boot_mount.dataset is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$')" in condition
+        "system_storage_boot_mount.dataset is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.:-]+)*$')" in condition
         for condition in core_mount_assert["ansible.builtin.assert"]["that"]
     )
     disjoint_assert = next(task for task in validate_tasks if task.get("when") == "system_storage_boot_enabled | default(false)")
@@ -1213,6 +1337,7 @@ def valid_optional_boot_ansible_vars(tmp_path):
         "system_storage_boot_config_path": "/etc/skynet-storage-boot.json",
         "system_storage_boot_unit_name": "skynet-storage-boot.service",
         "system_storage_boot_helper_path": str(tmp_path / "helpers" / "skynet-storage-boot"),
+        "system_storage_boot_device_wait_seconds": 0,
         "system_storage_optional_boot_enabled": True,
         "system_storage_optional_boot_pools": [
             {
@@ -1238,21 +1363,18 @@ def valid_optional_boot_ansible_vars(tmp_path):
     }
 
 
-def run_optional_boot_ansible(tmp_path, variables):
-    playbook = tmp_path / "optional-boot-check.yml"
+def run_offline_ansible(tmp_path, variables, task_files, *, check):
+    playbook = tmp_path / "offline-playbook.yml"
     playbook.write_text(
         yaml.safe_dump(
             [
                 {
-                    "name": "Exercise optional storage boot validation and check-mode preview",
+                    "name": "Exercise storage boot tasks offline",
                     "hosts": "localhost",
                     "connection": "local",
                     "gather_facts": False,
                     "vars": variables,
-                    "tasks": [
-                        {"ansible.builtin.import_tasks": str(ROLE_TASKS / "storage_optional_boot_validate.yml")},
-                        {"ansible.builtin.import_tasks": str(ROLE_TASKS / "storage_optional_boot.yml")},
-                    ],
+                    "tasks": [{"ansible.builtin.import_tasks": str(path)} for path in task_files],
                 }
             ],
             sort_keys=False,
@@ -1270,13 +1392,25 @@ def run_optional_boot_ansible(tmp_path, variables):
         "ANSIBLE_REMOTE_TEMP": str(tmp_path / "ansible-remote"),
         "ANSIBLE_NOCOLOR": "1",
     }
+    command = [ANSIBLE_PLAYBOOK, "-i", "localhost,", str(playbook)]
+    if check:
+        command.append("--check")
     return subprocess.run(
-        [ANSIBLE_PLAYBOOK, "-i", "localhost,", "--check", str(playbook)],
+        command,
         cwd=REPO_ROOT,
         env=env,
         capture_output=True,
         text=True,
         check=False,
+    )
+
+
+def run_optional_boot_ansible(tmp_path, variables):
+    return run_offline_ansible(
+        tmp_path,
+        variables,
+        [ROLE_TASKS / "storage_optional_boot_validate.yml", ROLE_TASKS / "storage_optional_boot.yml"],
+        check=True,
     )
 
 
@@ -1310,6 +1444,22 @@ def test_storage_optional_boot_real_ansible_check_mode_passes_without_mutation(t
         ("forbidden_before_unit", "must not reference core boot targets or boot units"),
         ("non_boolean_read_only", "optional strict read_only boolean"),
         ("malformed_dataset", "Each optional mount requires"),
+        ("conflicting_helper_and_optional_config", "Optional storage boot inputs are incomplete or invalid"),
+        ("conflicting_optional_and_core_config", "Optional storage boot inputs are incomplete or invalid"),
+        ("conflicting_optional_config_and_service_unit", "Optional storage boot inputs are incomplete or invalid"),
+        ("redundant_double_slash_optional_config", "Optional storage boot inputs are incomplete or invalid"),
+        ("redundant_dot_segment_optional_config", "Optional storage boot inputs are incomplete or invalid"),
+        ("redundant_parent_segment_optional_config", "Optional storage boot inputs are incomplete or invalid"),
+        ("whitespace_optional_config_path", "Optional storage boot inputs are incomplete or invalid"),
+        ("percent_helper_path", "Optional storage boot inputs are incomplete or invalid"),
+        (
+            "nested_optional_mountpoint_under_core",
+            "Core and optional mountpoints must not be equal or nested in either direction.",
+        ),
+        (
+            "nested_core_mountpoint_under_optional",
+            "Core and optional mountpoints must not be equal or nested in either direction.",
+        ),
     ],
 )
 def test_storage_optional_boot_real_ansible_rejects_invalid_optional_configs(tmp_path, case, expected_error):
@@ -1339,6 +1489,26 @@ def test_storage_optional_boot_real_ansible_rejects_invalid_optional_configs(tmp
         variables["system_storage_optional_boot_pools"][0]["read_only"] = "true"
     elif case == "malformed_dataset":
         variables["system_storage_optional_boot_mounts"][0]["dataset"] = "skynet//skynetz1"
+    elif case == "conflicting_helper_and_optional_config":
+        variables["system_storage_boot_helper_path"] = variables["system_storage_optional_boot_config_path"]
+    elif case == "conflicting_optional_and_core_config":
+        variables["system_storage_optional_boot_config_path"] = "/etc/skynet-storage-boot.json"
+    elif case == "conflicting_optional_config_and_service_unit":
+        variables["system_storage_optional_boot_config_path"] = "/etc/systemd/system/skynet-storage-optional-boot.service"
+    elif case == "redundant_double_slash_optional_config":
+        variables["system_storage_optional_boot_config_path"] = "/etc//skynet-storage-optional-boot.json"
+    elif case == "redundant_dot_segment_optional_config":
+        variables["system_storage_optional_boot_config_path"] = "/etc/./skynet-storage-optional-boot.json"
+    elif case == "redundant_parent_segment_optional_config":
+        variables["system_storage_optional_boot_config_path"] = "/etc/../etc/skynet-storage-optional-boot.json"
+    elif case == "whitespace_optional_config_path":
+        variables["system_storage_optional_boot_config_path"] = "/etc/skynet storage optional.json"
+    elif case == "percent_helper_path":
+        variables["system_storage_boot_helper_path"] = "/usr/local/libexec/skynet-%n-storage-boot"
+    elif case == "nested_optional_mountpoint_under_core":
+        variables["system_storage_optional_boot_mounts"][0]["mountpoint"] = "/mnt/corepool/data/child"
+    elif case == "nested_core_mountpoint_under_optional":
+        variables["system_storage_optional_boot_mounts"][0]["mountpoint"] = "/mnt/corepool"
     else:
         raise AssertionError(f"unhandled case: {case}")
 
@@ -1346,6 +1516,230 @@ def test_storage_optional_boot_real_ansible_rejects_invalid_optional_configs(tmp
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert expected_error in output, output
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("case", ["sibling_prefix", "same_scope_nested", "colon_datasets"])
+def test_storage_optional_boot_real_ansible_accepts_valid_edge_cases(tmp_path, case):
+    variables = valid_optional_boot_ansible_vars(tmp_path)
+    if case == "sibling_prefix":
+        variables["system_storage_optional_boot_mounts"][0]["mountpoint"] = "/mnt/corepool/data2"
+    elif case == "same_scope_nested":
+        variables["system_storage_optional_boot_mounts"].append({"dataset": "skynet", "mountpoint": "/mnt/skynet", "read_only": True})
+    elif case == "colon_datasets":
+        variables["system_storage_boot_mounts"][0]["dataset"] = "corepool/data:v1"
+        variables["system_storage_optional_boot_mounts"][0]["dataset"] = "skynet/archive:2026"
+    else:
+        raise AssertionError(f"unhandled case: {case}")
+    result = run_optional_boot_ansible(tmp_path, variables)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "Would install" in output
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_storage_boot_core_real_ansible_accepts_colon_dataset_names(tmp_path):
+    variables = valid_optional_boot_ansible_vars(tmp_path)
+    variables["system_storage_boot_mounts"][0]["dataset"] = "corepool/data:v1"
+    result = run_offline_ansible(tmp_path, variables, [ROLE_TASKS / "storage_boot_validate.yml"], check=True)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "conflicting_helper_and_config",
+        "conflicting_config_and_unit",
+        "redundant_double_slash",
+        "redundant_dot_segment",
+        "redundant_parent_segment",
+        "whitespace_helper_path",
+        "percent_config_path",
+        "unit_name_starting_with_dash",
+    ],
+)
+def test_storage_boot_core_real_ansible_rejects_unsafe_destinations(tmp_path, case):
+    variables = valid_optional_boot_ansible_vars(tmp_path)
+    if case == "conflicting_helper_and_config":
+        variables["system_storage_boot_helper_path"] = "/etc/skynet-storage-boot.json"
+    elif case == "conflicting_config_and_unit":
+        variables["system_storage_boot_config_path"] = "/etc/systemd/system/skynet-storage-boot.service"
+    elif case == "redundant_double_slash":
+        variables["system_storage_boot_config_path"] = "/etc//skynet-storage-boot.json"
+    elif case == "redundant_dot_segment":
+        variables["system_storage_boot_config_path"] = "/etc/./skynet-storage-boot.json"
+    elif case == "redundant_parent_segment":
+        variables["system_storage_boot_config_path"] = "/etc/../etc/skynet-storage-boot.json"
+    elif case == "whitespace_helper_path":
+        variables["system_storage_boot_helper_path"] = "/usr/local/libexec/skynet storage boot"
+    elif case == "percent_config_path":
+        variables["system_storage_boot_config_path"] = "/etc/skynet-%n-storage-boot.json"
+    elif case == "unit_name_starting_with_dash":
+        variables["system_storage_boot_unit_name"] = "-skynet-storage-boot.service"
+    else:
+        raise AssertionError(f"unhandled case: {case}")
+    result = run_offline_ansible(tmp_path, variables, [ROLE_TASKS / "storage_boot_validate.yml"], check=True)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "Storage boot inputs are incomplete or invalid" in output, output
+
+
+def retire_boot_ansible_vars(tmp_path):
+    return {
+        "system_storage_optional_boot_config_path": str(tmp_path / "etc" / "skynet-storage-optional-boot.json"),
+        "system_storage_optional_boot_unit_name": "skynet-test-optional-retire.service",
+        "system_storage_optional_boot_timer_name": "skynet-test-optional-retire.timer",
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_storage_optional_boot_retire_real_ansible_fresh_host_is_noop(tmp_path):
+    variables = retire_boot_ansible_vars(tmp_path)
+    result = run_offline_ansible(tmp_path, variables, [ROLE_TASKS / "storage_optional_boot_retire.yml"], check=False)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "changed=0" in output
+    assert not Path(variables["system_storage_optional_boot_config_path"]).exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_storage_optional_boot_retire_real_ansible_check_mode_previews_without_mutation(tmp_path):
+    variables = retire_boot_ansible_vars(tmp_path)
+    config_path = Path(variables["system_storage_optional_boot_config_path"])
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text('{"scope": "optional"}\n')
+    before = config_path.read_text()
+    result = run_offline_ansible(
+        tmp_path,
+        variables,
+        [ROLE_TASKS / "storage_optional_boot_retire.yml"],
+        check=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "Would disable and stop optional boot timer" in output
+    assert str(config_path) in output
+    assert config_path.read_text() == before
+
+
+def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
+    def flatten(tasks):
+        for task in tasks:
+            yield task
+            for branch in ("block", "rescue", "always"):
+                yield from flatten(task.get(branch, []))
+
+    retire_path = ROLE_TASKS / "storage_optional_boot_retire.yml"
+    retire_source = retire_path.read_text()
+    retire_tasks = list(flatten(yaml.safe_load(retire_source)))
+    assert "zpool" not in retire_source
+    assert "zfs" not in retire_source
+    stats = [task for task in retire_tasks if "ansible.builtin.stat" in task]
+    assert len(stats) == 3
+    assert all(task["ansible.builtin.stat"]["follow"] is False for task in stats)
+    assert {task["ansible.builtin.stat"]["path"] for task in stats} == {
+        "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}",
+        "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}",
+        "{{ system_storage_optional_boot_config_path }}",
+    }
+    preview = next(task for task in retire_tasks if "ansible.builtin.debug" in task)
+    assert "ansible_check_mode" in str(preview["when"])
+    assert "Would disable and stop optional boot timer" in preview["ansible.builtin.debug"]["msg"]
+    block_task = next(task for task in retire_tasks if "block" in task)
+    assert "not ansible_check_mode" in str(block_task["when"])
+    nested = list(flatten(block_task["block"]))
+    timer_disable = next(
+        task
+        for task in nested
+        if "ansible.builtin.systemd_service" in task and task["ansible.builtin.systemd_service"].get("enabled") is False
+    )
+    assert timer_disable["ansible.builtin.systemd_service"]["name"] == "{{ system_storage_optional_boot_timer_name }}"
+    assert timer_disable["ansible.builtin.systemd_service"]["state"] == "stopped"
+    assert "system_storage_optional_boot_timer_file.stat.exists" in str(timer_disable["when"])
+    removal = next(task for task in nested if "ansible.builtin.file" in task)
+    assert removal["ansible.builtin.file"]["state"] == "absent"
+    assert set(removal["loop"]) == {
+        "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}",
+        "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}",
+        "{{ system_storage_optional_boot_config_path }}",
+    }
+    assert removal["loop_control"]["loop_var"] == "system_storage_optional_boot_removed_path"
+    daemon_reload = next(
+        task
+        for task in nested
+        if "ansible.builtin.systemd_service" in task and task["ansible.builtin.systemd_service"].get("daemon_reload") is True
+    )
+    assert "system_storage_optional_boot_timer_file.stat.exists" in str(daemon_reload["when"])
+    assert "system_storage_optional_boot_service_file.stat.exists" in str(daemon_reload["when"])
+    systemd_tasks = [task for task in nested if "ansible.builtin.systemd_service" in task]
+    assert not any(
+        task["ansible.builtin.systemd_service"].get("name") == "{{ system_storage_optional_boot_unit_name }}" for task in systemd_tasks
+    )
+    assert not any(
+        module in task for task in retire_tasks for module in ("ansible.builtin.command", "ansible.builtin.shell", "ansible.builtin.script")
+    )
+
+    main_tasks = yaml.safe_load((ROLE_TASKS / "main.yml").read_text())
+    optional_install = next(
+        task for task in main_tasks if task.get("ansible.builtin.include_tasks", {}).get("file") == "storage_optional_boot.yml"
+    )
+    retire_include = next(
+        task for task in main_tasks if task.get("ansible.builtin.include_tasks", {}).get("file") == "storage_optional_boot_retire.yml"
+    )
+    assert retire_include["when"] == "not system_storage_optional_boot_enabled"
+    assert {"system", "system_storage", "system_storage_boot"} <= set(retire_include["tags"])
+    assert {"system", "system_storage", "system_storage_boot"} <= set(retire_include["ansible.builtin.include_tasks"]["apply"]["tags"])
+    assert main_tasks.index(optional_install) < main_tasks.index(retire_include)
+
+    validate_tasks = yaml.safe_load((ROLE_TASKS / "validate.yml").read_text())
+    disabled_assert = next(task for task in validate_tasks if "disabled optional storage boot retirement safety" in task.get("name", ""))
+    assert disabled_assert["when"] == "not system_storage_optional_boot_enabled"
+    assert {"system", "system_storage", "system_storage_boot"} <= set(disabled_assert["tags"])
+    disabled_that = " ".join(disabled_assert["ansible.builtin.assert"]["that"])
+    assert "unique | length == 3" in disabled_that
+    assert "unique | length == 6" in disabled_that
+    assert "match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$')" in disabled_that
+    assert "intersect(['.', '..'])" in disabled_that
+
+
+def test_storage_optional_boot_docs_document_async_consumers_and_safe_retirement():
+    docs = (REPO_ROOT / "docs/rocky-storage-daily-use.md").read_text()
+    assert "MUST NOT be enabled under `multi-user.target`" in docs
+    assert "(`WantedBy=multi-user.target`)" in docs
+    assert "WantedBy=skynet-storage-optional-boot.service" in docs
+    assert "WantedBy=timers.target" in docs
+    assert "systemctl list-dependencies multi-user.target" in docs
+    assert "system_storage_optional_boot_enabled: false" in docs
+    assert "without stopping `skynet-storage-optional-boot.service`" in docs
+    assert "without exporting or unmounting datasets" in docs
+    section = None
+    exec_start_pre_lines = 0
+    for line in docs.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            section = None
+            continue
+        if stripped in {"[Unit]", "[Service]", "[Install]", "[Timer]"}:
+            section = stripped
+            continue
+        if stripped.startswith("ExecStartPre="):
+            exec_start_pre_lines += 1
+            assert section == "[Service]", f"ExecStartPre= must be under [Service], found under {section}"
+    assert exec_start_pre_lines == 2
+    service_template = (REPO_ROOT / "ansible/roles/system/templates/skynet-storage-optional-boot.service.j2").read_text()
+    timer_template = (REPO_ROOT / "ansible/roles/system/templates/skynet-storage-optional-boot.timer.j2").read_text()
+    assert "multi-user.target" not in service_template
+    assert "multi-user.target" not in timer_template
+    optional_validate = (ROLE_TASKS / "storage_optional_boot_validate.yml").read_text()
+    assert "'multi-user.target'" in optional_validate
+    assert "must not reference core boot targets or boot units" in optional_validate
 
 
 def test_rocky_host_declares_only_reviewed_boot_pools_and_mounts():

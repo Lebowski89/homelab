@@ -24,19 +24,37 @@
       - 0 <= system_storage_optional_boot_device_wait_seconds <= 60
       - >-
         system_storage_boot_helper_path is string and
-        system_storage_boot_helper_path is match('^/[^\r\n]+$')
+        system_storage_boot_helper_path is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$')
+      - system_storage_boot_helper_path.split('/') | intersect(['.', '..']) | length == 0
+      - >-
+        system_storage_boot_config_path is string and
+        system_storage_boot_config_path is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$')
+      - system_storage_boot_config_path.split('/') | intersect(['.', '..']) | length == 0
       - >-
         system_storage_optional_boot_config_path is string and
-        system_storage_optional_boot_config_path is match('^/[^\r\n]+$')
+        system_storage_optional_boot_config_path is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$')
+      - >-
+        system_storage_optional_boot_config_path.split('/')
+        | intersect(['.', '..']) | length == 0
       - system_storage_optional_boot_config_path != system_storage_boot_config_path
       - >-
+        system_storage_boot_unit_name is string and
+        system_storage_boot_unit_name is match('^[A-Za-z0-9_][A-Za-z0-9_.@-]*\.service$')
+      - >-
         system_storage_optional_boot_unit_name is string and
-        system_storage_optional_boot_unit_name is match('^[A-Za-z0-9_.@-]+\.service$')
+        system_storage_optional_boot_unit_name is match('^[A-Za-z0-9_][A-Za-z0-9_.@-]*\.service$')
       - >-
         system_storage_optional_boot_timer_name is string and
-        system_storage_optional_boot_timer_name is match('^[A-Za-z0-9_.@-]+\.timer$')
+        system_storage_optional_boot_timer_name is match('^[A-Za-z0-9_][A-Za-z0-9_.@-]*\.timer$')
       - system_storage_optional_boot_unit_name != system_storage_boot_unit_name
       - system_storage_optional_boot_timer_name != system_storage_boot_unit_name
+      - >-
+        [system_storage_boot_helper_path,
+         system_storage_boot_config_path,
+         system_storage_optional_boot_config_path,
+         '/etc/systemd/system/' ~ system_storage_boot_unit_name,
+         '/etc/systemd/system/' ~ system_storage_optional_boot_unit_name,
+         '/etc/systemd/system/' ~ system_storage_optional_boot_timer_name] | unique | length == 6
       - >-
         system_storage_optional_boot_timer_on_boot_sec is string and
         system_storage_optional_boot_timer_on_boot_sec is match('^[1-9][0-9]*s$')
@@ -97,7 +115,7 @@
       - system_storage_optional_boot_mount.dataset is string
       - >-
         system_storage_optional_boot_mount.dataset
-        is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$')
+        is match('^[A-Za-z][A-Za-z0-9_.-]*(/[A-Za-z0-9_.:-]+)*$')
       - >-
         system_storage_optional_boot_mount.dataset.split('/') | first
         in (system_storage_optional_boot_pools | map(attribute='name') | list)
@@ -185,3 +203,21 @@
     fail_msg: >-
       Optional and core storage boot configurations must not overlap in pools,
       GUIDs, devices, datasets, mountpoints or startup ordering units.
+
+- name: Storage optional boot | Reject nested or overlapping cross-scope mountpoints
+  when: system_storage_boot_enabled | default(false)
+  ansible.builtin.assert:
+    that:
+      - system_storage_mountpoint_pair.0 != system_storage_mountpoint_pair.1
+      - not system_storage_mountpoint_pair.0.startswith(system_storage_mountpoint_pair.1 ~ '/')
+      - not system_storage_mountpoint_pair.1.startswith(system_storage_mountpoint_pair.0 ~ '/')
+    fail_msg: >-
+      Core and optional mountpoints must not be equal or nested in either
+      direction.
+  loop: >-
+    {{ (system_storage_optional_boot_mounts | map(attribute='mountpoint') | list)
+       | product(system_storage_boot_mounts | map(attribute='mountpoint') | list)
+       | list }}
+  loop_control:
+    loop_var: system_storage_mountpoint_pair
+    label: "{{ system_storage_mountpoint_pair.0 }} vs {{ system_storage_mountpoint_pair.1 }}"

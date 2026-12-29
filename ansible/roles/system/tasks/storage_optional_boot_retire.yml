@@ -1,0 +1,79 @@
+---
+
+- name: Storage optional boot | Inspect optional boot timer unit file
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}"
+    follow: false
+  register: system_storage_optional_boot_timer_file
+
+- name: Storage optional boot | Inspect optional boot service unit file
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}"
+    follow: false
+  register: system_storage_optional_boot_service_file
+
+- name: Storage optional boot | Inspect optional boot configuration file
+  ansible.builtin.stat:
+    path: "{{ system_storage_optional_boot_config_path }}"
+    follow: false
+  register: system_storage_optional_boot_config_file
+
+- name: Storage optional boot | Preview disabled optional boot retirement in check mode
+  when:
+    - ansible_check_mode
+    - >-
+      system_storage_optional_boot_timer_file.stat.exists or
+      system_storage_optional_boot_service_file.stat.exists or
+      system_storage_optional_boot_config_file.stat.exists
+  vars:
+    system_storage_optional_boot_present_paths: >-
+      {{ [
+        ('/etc/systemd/system/' ~ system_storage_optional_boot_timer_name)
+          if system_storage_optional_boot_timer_file.stat.exists else none,
+        ('/etc/systemd/system/' ~ system_storage_optional_boot_unit_name)
+          if system_storage_optional_boot_service_file.stat.exists else none,
+        system_storage_optional_boot_config_path
+          if system_storage_optional_boot_config_file.stat.exists else none
+      ] | select | list }}
+  ansible.builtin.debug:
+    msg: >-
+      Would disable and stop optional boot timer
+      {{ '/etc/systemd/system/' ~ system_storage_optional_boot_timer_name }}
+      if present and remove
+      {{ system_storage_optional_boot_present_paths | join(', ') }}.
+      No service stop, pool export, dataset unmount, ZFS property change or
+      active consumer disruption would occur.
+
+- name: Storage optional boot | Retire disabled optional boot automation
+  when:
+    - not ansible_check_mode
+    - >-
+      system_storage_optional_boot_timer_file.stat.exists or
+      system_storage_optional_boot_service_file.stat.exists or
+      system_storage_optional_boot_config_file.stat.exists
+  block:
+    - name: Storage optional boot | Disable and stop only the optional boot timer unit
+      when: system_storage_optional_boot_timer_file.stat.exists
+      ansible.builtin.systemd_service:
+        name: "{{ system_storage_optional_boot_timer_name }}"
+        enabled: false
+        state: stopped
+
+    - name: Storage optional boot | Remove managed optional boot units and configuration
+      ansible.builtin.file:
+        path: "{{ system_storage_optional_boot_removed_path }}"
+        state: absent
+      loop:
+        - "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}"
+        - "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}"
+        - "{{ system_storage_optional_boot_config_path }}"
+      loop_control:
+        loop_var: system_storage_optional_boot_removed_path
+        label: "{{ system_storage_optional_boot_removed_path }}"
+
+    - name: Storage optional boot | Reload systemd after removing optional boot unit files
+      when: >-
+        system_storage_optional_boot_timer_file.stat.exists or
+        system_storage_optional_boot_service_file.stat.exists
+      ansible.builtin.systemd_service:
+        daemon_reload: true
