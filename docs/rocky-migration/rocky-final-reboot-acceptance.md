@@ -6,11 +6,13 @@ PostgreSQL/HBA, DNS/VRRP, NFS, monitoring, UniFi, Forgejo and source-boundary
 checks passed, but nine retained rootless applications were not healthy.
 Operational recovery completed later the same day through existing managed
 units, fresh recovery evidence was generated and all previously enabled backup,
-replication, restore-validation and maintenance timers were restored. The
-failed reboot has not been repeated and the two repository causes remain
-pending focused fixes, separate deployment approval and a passing repeat. This
-remains the controlled procedure for that future repeat after remediation. Do
-not execute Gate F or reboot Rocky again from this record.
+replication, restore-validation and maintenance timers were restored. Focused
+storage-ordering and PostgreSQL-readiness fixes (PRs #853 and #854, merged as
+`7c28290b`) were then deployed through managed paths and verified for the
+pre-reboot state; fresh protected recovery cycles passed again on 29 December
+2026. The failed reboot has not been repeated and the next controlled repeat
+requires separate approval. This remains the controlled procedure for that
+repeat. Do not execute Gate F or reboot Rocky again from this record.
 
 ## Execution result — 29 December 2026 (FAILED)
 
@@ -109,6 +111,67 @@ was mutated. Full evidence remains private outside Git.
   reboot acceptance has occurred; Gate F remains **NO-GO** until separate
   approval for deployment and a passing repeat.
 
+## Pre-reboot remediation deployment — 29–30 December 2026
+
+After synchronizing `main` to `origin/main` `7c28290b` (PRs #853 and #854),
+scoped check-mode previews were run before managed deployment. Preview exposed a
+pre-existing compatibility gap in the merged readiness validation: service
+firewall identity-only caller preparation passes partial PostgreSQL metadata
+(`enable` only) to `podman_services`, which the new readiness resolver treated
+as a full declaration. A narrow worktree fix in
+`ansible/roles/podman_services/tasks/sub_tasks/init.yml` skips readiness-target
+resolution for `podman_services_prepare_execution_only`; its regression case
+and the complete non-integration unit suite passed (`2619 passed, 6 skipped`).
+This additional correction was applied from the protected worktree and is not
+yet published to `main`; publish it in a follow-up PR before relying on a fresh
+checkout of `main` for another deployment.
+
+- **Storage boot ordering:** `system_storage_boot` was previewed and deployed
+  through the managed system role. `skynet-storage-boot.service` remains
+  `active`/`exited` with `Result=success` and `ExecMainStatus=0`; its installed
+  `Before=` now adds `user@24137..24143.service`. Every managed Rocky rootless
+  account (43 entries, including the role-owned Infisical and NetBox accounts)
+  is present in `Before=`, its `user@<uid>.service` manager reports
+  `After=skynet-storage-boot.service`, and the persistent
+  `user@1021..1026.service` firewall dependencies remain governed by the
+  existing `45-skynet-mgt-firewall.conf` drop-ins. Pre-existing legacy
+  `podman-p1-*`/`podman-rocky-haproxy` accounts remain outside this managed
+  set, as before.
+- **PostgreSQL startup readiness:** managed deployment updated the generated
+  Quadlets for all 17 rootless catalog PostgreSQL services and Infisical (18
+  units total), installing `/usr/local/bin/skynet-require-postgres` with the
+  repository SHA-256. Every guarded unit has the readiness `ExecStartPre` after
+  its existing ZFS guards and retains `WantedBy=default.target`; no other
+  rootless unit gained the readiness guard. Credential-free readiness probes
+  succeeded for every guarded catalog account and the Infisical account.
+- **Image preservation and generated state:** all 44 managed rootless Quadlet
+  `Image=` references are unchanged from the pre-deployment capture. Managed
+  deployment added the current repository ZFS rootful guard where missing and
+  refreshed only the expected service Quadlets/Traefik configuration; no image
+  pull/update task changed an image.
+- **Health and protection:** all managed rootless containers remain running
+  (healthy where health checks exist), the three rootful containers remain
+  active, all 76 Prometheus targets are UP, and firewall policy remains
+  `compliant: true` with no pending entries. Private HTTP checks returned 200
+  for Adminer, Autobrr, Homepage, Syncthing, The Lounge, Wallos, ZNC,
+  Radarr-4K and Whisparr. The only active Alertmanager alert is the pre-existing
+  `HostSwapHigh` warning for Rocky that began at 07:49 UTC before this work;
+  the two suppressed `HostDiskSpaceHigh` warnings remain.
+- **Fresh protected recovery cycles:** managed units completed successfully at
+  13:27:04–13:34:27 UTC on 29 December 2026: Rocky applications publish
+  (13:27:04–13:27:31), Plex protected mirror (13:27:31–13:28:18), sampled
+  restore validation (13:28:18–13:28:30), Plex Fedora-media publish
+  (13:28:31–13:28:50), Blacktop mirror (13:28:50–13:30:12), Blacktop restore
+  validation (13:30:12–13:31:49), pg96 logical backup (13:31:49–13:32:21),
+  remote upload (13:32:22–13:32:26), and pg95 isolated restore validation
+  (13:32:27–13:34:27, `VALIDATED`, 42 databases). All backup, replication,
+  restore-validation and maintenance timers remain enabled/active/waiting with
+  future next-elapse; no catch-up maintenance ran. Private evidence is retained
+  outside Git.
+
+The next action is a separate explicit approval for one controlled repeat of
+this acceptance procedure. Gate F remains **NO-GO**.
+
 The storage, boot-unit, pool and snapshot checks in
 [Rocky VM9100 reboot acceptance](rocky-reboot-acceptance.md) remain the detailed
 baseline procedure; this addendum records the final post-Gate-E acceptance
@@ -145,14 +208,14 @@ artifacts throughout.
    firewall check and hashes, Prometheus targets/rules, PostgreSQL cluster/HBA,
    DNS/VIP answers, backup receipts and timers. Never access or import `skynet`
    or `skynetz1`.
-7. Before scheduling a repeat after remediation, verify under separate approvals
-   that the focused fixes are merged and deployed through supported managed
-   paths: Rocky rootless storage-dependent accounts have explicit `host_id`
-   values and ordered `user@<uid>.service` entries (including
-   `user@24137..24143.service`) with deployment-time fail-closed validation, and
-   every applicable rootless PostgreSQL service renders the bounded provider
-   protocol-readiness guard (including Infisical). Confirm the failed boot
-   evidence and preserved recovery/source artifacts are still intact.
+7. The focused fixes are merged as `7c28290b` and were deployed and verified
+   as recorded above. Before the reboot, confirm the installed
+   `skynet-storage-boot.service`, readiness helper/Quadlets, image references,
+   firewall compliance, application health and fresh recovery cycles remain
+   valid. The narrow identity-only preflight compatibility fix recorded above
+   must be published in a follow-up PR before another fresh-checkout deployment.
+   Confirm the failed boot evidence and preserved recovery/source artifacts
+   remain intact.
 
 ## Reboot window
 
