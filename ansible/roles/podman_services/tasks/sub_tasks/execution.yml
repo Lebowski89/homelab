@@ -348,7 +348,6 @@
 
 - name: Execution | Validate managed storage boot ordering setting
   when:
-    - not ansible_check_mode
     - podman_services_execution.mode == 'rootless'
     - podman_services_common_action in ['deploy', 'update', 'recreate', 'bootstrap']
     - system_storage_boot_enabled is defined

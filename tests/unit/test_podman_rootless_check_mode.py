@@ -1653,18 +1653,21 @@ def test_drift_rewrites_quadlets_with_host_zfs_startup_guards(tmp_path, mode):
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("setting", "account_exists", "uid", "ordered_units", "success"),
+    ("check_mode", "setting", "account_exists", "uid", "ordered_units", "success"),
     [
-        (True, True, "24137", ["user@24137.service"], True),
-        (True, True, "24137", [], False),
-        (True, False, "24137", ["user@24137.service"], True),
-        (True, False, None, ["user@24137.service"], False),
-        (False, True, "24137", [], True),
-        ("true", True, "24137", ["user@24137.service"], False),
+        (False, True, True, "24137", ["user@24137.service"], True),
+        (False, True, True, "24137", [], False),
+        (False, True, False, "24137", ["user@24137.service"], True),
+        (False, True, False, None, ["user@24137.service"], False),
+        (False, False, True, "24137", [], True),
+        (False, "true", True, "24137", ["user@24137.service"], False),
+        (True, True, True, "24137", [], True),
+        (True, True, False, None, [], True),
+        (True, "true", True, "24137", ["user@24137.service"], False),
     ],
 )
 def test_managed_storage_boot_ordering_fails_closed_before_rootless_account_mutation(
-    tmp_path, setting, account_exists, uid, ordered_units, success
+    tmp_path, check_mode, setting, account_exists, uid, ordered_units, success
 ):
     execution_path = REPO_ROOT / "ansible/roles/podman_services/tasks/sub_tasks/execution.yml"
     tasks = yaml.safe_load(execution_path.read_text())
@@ -1681,6 +1684,14 @@ def test_managed_storage_boot_ordering_fails_closed_before_rootless_account_muta
     assert len(validation_tasks) == 2
     for task in validation_tasks:
         assert {"deploy", "update", "recreate", "bootstrap"} <= set(task["tags"])
+    setting_task = next(task for task in validation_tasks if task["name"] == "Execution | Validate managed storage boot ordering setting")
+    ordering_task = next(
+        task for task in validation_tasks if task["name"] == "Execution | Require rootless account ordering after managed storage boot"
+    )
+    assert "not ansible_check_mode" not in setting_task["when"]
+    assert "not ansible_check_mode" in ordering_task["when"]
+    assert "ansible_facts.getent_passwd" not in str(setting_task)
+    assert "ansible_facts.getent_passwd" in str(ordering_task["vars"])
     assert (
         task_names.index("Execution | Check selected rootless account")
         < task_names.index("Execution | Validate managed storage boot ordering setting")
@@ -1720,6 +1731,6 @@ def test_managed_storage_boot_ordering_fails_closed_before_rootless_account_muta
                 "tasks": validation_tasks,
             }
         ],
-        check_mode=False,
+        check_mode=check_mode,
     )
     assert (result.returncode == 0) is success, result.stdout + result.stderr
