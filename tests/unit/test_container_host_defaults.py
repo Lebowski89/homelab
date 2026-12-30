@@ -15,6 +15,11 @@ from ansible.errors import AnsibleFilterError
 from jinja2 import StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
+from scripts.ci.check_repo_policy_guards import (
+    find_opencloud_host_field_violations,
+    find_removed_container_host_field_violations,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FILTER_PATH = REPO_ROOT / "ansible/filter_plugins/container_host.py"
 CATALOG_PATH = REPO_ROOT / "ansible/filter_plugins/service_catalog.py"
@@ -505,20 +510,7 @@ def test_real_arr_targets_use_canonical_host_values_and_preserve_inheritance(ser
 
 @pytest.mark.integration
 def test_removed_container_host_field_names_are_absent_from_tracked_repository():
-    tracked = subprocess.run(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
-    references = {
-        path
-        for path in tracked
-        if (REPO_ROOT / path).is_file() and any(name in (REPO_ROOT / path).read_text(errors="ignore") for name in REMOVED_FIELD_NAMES)
-    }
-
-    assert references == set()
+    assert find_removed_container_host_field_violations(REPO_ROOT) == ()
 
 
 def test_service_common_operational_code_has_no_runtime_or_legacy_host_variables():
@@ -543,22 +535,4 @@ def test_podman_operational_code_has_no_legacy_container_host_dependency():
 
 @pytest.mark.integration
 def test_opencloud_specific_host_custom_fields_are_not_reintroduced():
-    forbidden = ("docker_" + "host_" + "opencloud_", "container_host_" + "opencloud_")
-    tracked = subprocess.run(
-        ["git", "ls-files"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
-    offenders = []
-
-    for relative_path in tracked:
-        path = REPO_ROOT / relative_path
-        if not path.is_file():
-            continue
-        source = path.read_text(errors="ignore")
-        if any(marker in source for marker in forbidden):
-            offenders.append(relative_path)
-
-    assert offenders == []
+    assert find_opencloud_host_field_violations(REPO_ROOT) == ()

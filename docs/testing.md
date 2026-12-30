@@ -214,17 +214,97 @@ not available locally. No dependencies or generated documentation changed.
 
 ## CI events and required checks
 
-Feature branches validate on `pull_request` (including PR updates), not on
-`push`. Push validation is restricted to `main`. Both events keep the existing
-path filters. Concurrency uses the workflow name plus PR number, falling back to
-the branch ref for pushes: a newer revision cancels its superseded run without
-cancelling another PR or branch. The Renovate Docker tag-only fast path is
-unchanged.
+Feature branches validate on `pull_request` (`opened`, `synchronize`, `reopened`
+and `labeled`), not on `push`. Push validation is restricted to `main`. Push and
+pull-request path filters are identical and include the advertised `docs_only`
+paths plus excluded operational/test-referenced docs: root `README.md`,
+`AI_DISCLOSURE.md`, `AGENTS.md`/`**/AGENTS.md`, `docs/**`,
+`ansible/**`, `molecule/**`, `terraform/**/README.md`, `terraform/README.md`,
+and `.github/workflows/README.md`, along with the existing CI/Ansible paths.
+Concurrency uses the workflow name plus PR number, falling back to the branch
+ref for pushes: a newer revision cancels its superseded run without cancelling
+another PR or branch.
 
-The final required `lint` job runs with `always()` and requires successful
-`quality` and test-matrix results. Failed, cancelled or unexpectedly skipped
-required jobs fail the gate. Intentional Renovate fast-path step skips still
-finish their classifier jobs successfully.
+`scripts/ci/classify_ci_changes.py` classifies the complete change set and emits
+a fail-closed plan. The `plan` job installs Python 3.14.9 and pinned PyYAML from
+`ansible/requirements.txt` before classification. Positive-allowlist reductions
+only select work for the paths they prove safe:
+
+- `renovate_tag_only`: verified Renovate container image tag-only pull requests.
+- `docs_only`: safe Markdown allowlist (`README.md`, `AI_DISCLOSURE.md`,
+  `docs/**/*.md`, `ansible/roles/<role>/README.md`, `terraform/**/README.md`)
+  excluding `AGENTS.md`/`**/AGENTS.md` and operationally significant docs
+  (`docs/testing.md`, `docs/service-firewall.md`,
+  `docs/rocky-storage-daily-use.md`, `docs/mgt-native-operator.md`,
+  `docs/ansible/collection-bundles.md`, `docs/ansible/requirements.md`,
+  `docs/cheat_sheets/workstation-setup.md`,
+  `ansible/group_vars/all/services/README.md`, `.github/workflows/README.md`,
+  `molecule/README.md`). Pushes only use this exemption for verified docs.
+- `ci_utility`: verified independent CI utility bundles (currently only
+  `coderabbit_retry`); classifier, orchestration and shared test infrastructure
+  are deliberately not allowlisted.
+- `service_definition`: strict in-place modifications of 21 ordinary declarative
+  container service definitions. Both base and head are parsed with a strict
+  single-document YAML loader that rejects explicit tags, anchors, aliases,
+  merge keys, non-string keys and duplicate keys. Top-level and target `runtime`
+  values must be strictly `docker` or `podman`; disallowed nested fields
+  (`prepare`, `firewall`, `protected`, `privileged`, capability/namespace and
+  related security fields) are rejected; `network_mode` must be a plain
+  non-template, non-`host` string. A semantic base-vs-head diff permits only
+  safe changes to `image`, `description`, `tags`, `healthcheck` and `shm_size`
+  (plain non-template values, with healthcheck limited to plain scalars/lists),
+  plus identical `targets` names. Any change to `volumes`, `deploy`, `paths`,
+  `ports`, `traefik`, `environment`, `infisical`, `env_file`, `templates`,
+  `postgres`, `runtime`, `enabled`, `user`, `devices`, `named_networks`,
+  `network_mode`, `hostname`, `no_new_privileges`, `systemd`,
+  `operational_requirements`, `command`, `name`, target membership, or any
+  unknown field selects `full_regression`. Pure comments or whitespace remain
+  safe. Special services and added, renamed or deleted service files require
+  full regression.
+- `isolated_role`: verified isolated roles only (currently `hugo`); shared,
+  storage, backup, security, firewall, network and runtime roles require full
+  regression.
+- `full_regression`: the default for mixed categories, unknown paths, deletions
+  of non-doc files, renames across boundaries, invalid/missing comparison data,
+  `workflow_dispatch`, and any other uncertainty.
+
+Manual overrides always force full regression: add the `ci:full-regression` PR
+label (applies to PRs matching `lint.yml` path filters; the `labeled` trigger
+re-runs the PR head), dispatch the workflow with
+`gh workflow run lint.yml --ref <branch>` (runs `full_regression` on any branch
+regardless of path filters), or pass `--force-full-regression` to the classifier.
+Renames/copies evaluate both paths and deletions of non-doc files fail closed.
+
+Quality runs `scripts/ci/check_repo_policy_guards.py` for all non-Renovate
+profiles (`profile != 'renovate_tag_only'`), including `docs_only`, preserving
+the Renovate fast path. The guards check tracked/eligible untracked files for
+forbidden private LAN CIDR values, removed legacy container-host fields and
+OpenCloud-specific host custom fields, emitting only guard names and offending
+relative paths.
+
+Documentation validation (`docs_only`) runs
+`python3 scripts/ci/classify_ci_changes.py --validate-docs`. Hand-written files
+use strict `git diff --check`; generated Docsible role and Terraform READMEs
+allow trailing spaces only on Markdown table rows while still rejecting CRLF,
+tab/space-before-tab indentation, trailing whitespace on non-table lines and
+merge conflict markers. Every added/modified/copied/renamed Markdown file must
+exist in the checkout and contain no conflict markers.
+
+The final required `lint` job runs with `always()` and requires a successful
+`plan`, valid `plan` profile, successful `quality`, and for `run_tests=true`
+successful tests. Only `docs_only` and `renovate_tag_only` may legitimately use
+`run_tests=false` with skipped tests; any other result fails the gate. Intentional
+reduced-profile step skips still finish their `plan` and `quality` jobs
+successfully.
+
+For local developer guidance, run the read-only advisory helper (it reports the
+profile, reason, evaluated paths and recommended `pytest`, `ruff`, `yamllint`
+and `ansible-lint` commands without executing them):
+
+```bash
+python scripts/ci/classify_ci_changes.py --local
+python scripts/ci/classify_ci_changes.py --local --base-ref origin/main --json
+```
 
 ## Fast tests and integration tests
 
@@ -235,14 +315,26 @@ fake-kernel tests stay unmarked. A function-scoped process guard rejects an
 unmocked `subprocess.Popen` in fast tests; it does not replace the kernel
 isolation used by operator tests.
 
-CI runs these four groups concurrently on separate GitHub runners:
+Full regression runs these six groups concurrently on separate GitHub runners:
 
 ```bash
 python -m pytest tests/unit -m 'not integration' --durations=30 --durations-min=1
 python -m pytest tests/unit/test_haproxy_operator_workflow.py -m integration --durations=30 --durations-min=1
-python -m pytest tests/unit -m integration --ignore=tests/unit/test_haproxy_operator_workflow.py --integration-shard=0/2 --durations=30 --durations-min=1
-python -m pytest tests/unit -m integration --ignore=tests/unit/test_haproxy_operator_workflow.py --integration-shard=1/2 --durations=30 --durations-min=1
+python -m pytest tests/unit -m integration --ignore=tests/unit/test_haproxy_operator_workflow.py --integration-shard=0/4 --durations=30 --durations-min=1
+python -m pytest tests/unit -m integration --ignore=tests/unit/test_haproxy_operator_workflow.py --integration-shard=1/4 --durations=30 --durations-min=1
+python -m pytest tests/unit -m integration --ignore=tests/unit/test_haproxy_operator_workflow.py --integration-shard=2/4 --durations=30 --durations-min=1
+python -m pytest tests/unit -m integration --ignore=tests/unit/test_haproxy_operator_workflow.py --integration-shard=3/4 --durations=30 --durations-min=1
 ```
+
+Reduced profiles select smaller matrices: `service_definition` runs unit plus
+service/firewall integration modules including the Qui rendering node
+`tests/unit/test_service_firewall_preflight.py::test_real_swarm_environment_preview_uses_current_service_context[qui]`,
+`isolated_role` runs unit plus the role's
+integration targets, and `ci_utility` runs only its verified bundle tests.
+`docs_only` and `renovate_tag_only` emit a non-empty skipped `none` sentinel
+matrix so workflow matrix expansion always succeeds while `tests` is skipped.
+No changed filename is ever interpolated into `pytest_args` or shell commands;
+matrix arguments are passed as JSON and validated as a non-empty list of strings.
 
 The dominant HAProxy operator module has its own runner. Other integration
 modules are assigned largest-estimate-first to the least-loaded shard, with
@@ -250,17 +342,19 @@ module path and shard index breaking ties. `tests/integration-durations.json`
 records summed JUnit case durations from the prior validated run. It is a load
 estimate, not a selection allowlist: every collected module is assigned, and
 unseen modules use a one-second estimate. Stale entries are ignored. All
-parameters and module-scoped fixtures stay together. Both shards must use the
-same collection/selection arguments. No third-party scheduler is needed;
-without selection arguments, pytest still runs every test. Keep estimates fixed
-through a validation round; refresh them from measured JUnit reports when load
-changes materially, not from test counts.
+parameters and module-scoped fixtures stay together. All four shards must use
+the same collection/selection arguments and cover `0/4..3/4` completely and
+disjointly. No third-party scheduler is needed; without selection arguments,
+pytest still runs every test. Keep estimates fixed through a validation round;
+refresh them from measured JUnit reports when load changes materially, not from
+test counts.
 
-The existing required `lint` check depends on both `quality` and the entire test
-matrix. It runs even after failures/cancellation and rejects anything except
-successful dependencies. Matrix fail-fast is disabled so one failing group does
-not cancel evidence from others. The existing Renovate tag-only classifier still
-permits its original fast path; normal code changes run both test categories.
+The existing required `lint` check depends on `plan`, `quality` and the entire
+test matrix. It runs even after failures/cancellation and rejects anything except
+the authorized results described above. Matrix fail-fast is disabled so one
+failing group does not cancel evidence from others. The existing Renovate
+tag-only classifier still permits its original fast path; normal code changes run
+both test categories.
 
 Separate runners isolate environment, filesystem paths and processes. Within a
 group tests remain sequential. Mutable inventories, files, kernel simulators,

@@ -90,31 +90,77 @@ def test_retry_clock_only_shortens_synthetic_backoffs(tmp_path, monkeypatch):
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "quality,tests",
+    ("plan_result", "profile", "run_tests", "quality_result", "test_result", "expected"),
     [
-        ("success", "success"),
-        ("failure", "success"),
-        ("cancelled", "success"),
-        ("skipped", "success"),
-        ("success", "failure"),
-        ("success", "cancelled"),
-        ("success", "skipped"),
+        ("success", "full_regression", "true", "success", "success", True),
+        ("success", "ci_utility", "true", "success", "success", True),
+        ("success", "service_definition", "true", "success", "success", True),
+        ("success", "isolated_role", "true", "success", "success", True),
+        ("success", "docs_only", "true", "success", "success", True),
+        ("success", "docs_only", "false", "success", "skipped", True),
+        ("success", "renovate_tag_only", "false", "success", "skipped", True),
+        ("failure", "full_regression", "true", "success", "success", False),
+        ("cancelled", "full_regression", "true", "success", "success", False),
+        ("skipped", "full_regression", "true", "success", "success", False),
+        ("success", "full_regression", "true", "failure", "success", False),
+        ("success", "full_regression", "true", "cancelled", "success", False),
+        ("success", "full_regression", "true", "skipped", "success", False),
+        ("success", "full_regression", "true", "success", "failure", False),
+        ("success", "full_regression", "true", "success", "cancelled", False),
+        ("success", "full_regression", "true", "success", "skipped", False),
+        ("success", "docs_only", "false", "success", "success", False),
+        ("success", "docs_only", "false", "success", "failure", False),
+        ("success", "docs_only", "false", "success", "cancelled", False),
+        ("success", "docs_only", "false", "failure", "skipped", False),
+        ("success", "docs_only", "false", "cancelled", "skipped", False),
+        ("success", "docs_only", "false", "skipped", "skipped", False),
+        ("success", "renovate_tag_only", "false", "success", "success", False),
+        ("success", "renovate_tag_only", "false", "success", "failure", False),
+        ("success", "invalid_profile", "true", "success", "success", False),
+        ("success", "", "true", "success", "success", False),
+        ("success", "full_regression", "false", "success", "skipped", False),
+        ("success", "ci_utility", "false", "success", "skipped", False),
+        ("success", "service_definition", "false", "success", "skipped", False),
+        ("success", "isolated_role", "false", "success", "skipped", False),
+        ("success", "full_regression", "maybe", "success", "skipped", False),
+        ("success", "full_regression", "", "success", "skipped", False),
+        ("success", "full_regression", "false", "success", "success", False),
     ],
 )
-def test_existing_required_lint_gate_propagates_all_group_failures(quality, tests):
+def test_existing_required_lint_gate_propagates_all_group_failures(
+    plan_result,
+    profile,
+    run_tests,
+    quality_result,
+    test_result,
+    expected,
+):
     workflow = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text())
     gate = workflow["jobs"]["lint"]
-    assert gate["if"] == "always()" and set(gate["needs"]) == {"quality", "tests"}
+    assert gate["if"] == "always()" and set(gate["needs"]) == {"plan", "quality", "tests"}
     assert workflow["jobs"]["tests"]["strategy"]["fail-fast"] is False
     step = gate["steps"][0]
-    assert step["env"] == {"QUALITY_RESULT": "${{ needs.quality.result }}", "TEST_RESULT": "${{ needs.tests.result }}"}
+    assert step["env"] == {
+        "PLAN_RESULT": "${{ needs.plan.result }}",
+        "PLAN_PROFILE": "${{ needs.plan.outputs.profile }}",
+        "RUN_TESTS": "${{ needs.plan.outputs.run_tests }}",
+        "QUALITY_RESULT": "${{ needs.quality.result }}",
+        "TEST_RESULT": "${{ needs.tests.result }}",
+    }
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
-        env={**os.environ, "QUALITY_RESULT": quality, "TEST_RESULT": tests},
+        env={
+            **os.environ,
+            "PLAN_RESULT": plan_result,
+            "PLAN_PROFILE": profile,
+            "RUN_TESTS": run_tests,
+            "QUALITY_RESULT": quality_result,
+            "TEST_RESULT": test_result,
+        },
         capture_output=True,
         text=True,
     )
-    assert (result.returncode == 0) is (quality == tests == "success")
+    assert (result.returncode == 0) is expected
 
 
 def test_workflow_filters_feature_pushes_but_keeps_pr_updates_and_main_validation():
@@ -123,14 +169,28 @@ def test_workflow_filters_feature_pushes_but_keeps_pr_updates_and_main_validatio
     triggers = workflow["on"]
     assert set(triggers) == {"push", "pull_request", "workflow_dispatch"}
     assert triggers["push"]["branches"] == ["main"]
-    assert set(triggers["pull_request"]) == {"paths"}  # Includes synchronize/reopened by default.
+    assert set(triggers["pull_request"]) == {"types", "paths"}
+    assert triggers["pull_request"]["types"] == ["opened", "synchronize", "reopened", "labeled"]
     assert triggers["push"]["paths"] == triggers["pull_request"]["paths"]
+    assert ".coderabbit.yaml" in triggers["pull_request"]["paths"]
+    assert ".github/workflows/coderabbit-review-retry.yml" in triggers["pull_request"]["paths"]
     for event, branch, path, expected in [
         ("push", "feat/mgt-podman-migration", "ansible/playbook.yml", False),
         ("pull_request", "feat/mgt-podman-migration", "ansible/playbook.yml", True),
         ("push", "main", "ansible/playbook.yml", True),
         ("pull_request", "other-feature", "tests/unit/test_test_execution.py", True),
         ("pull_request", "other-feature", ".github/workflows/lint.yml", True),
+        ("pull_request", "other-feature", ".coderabbit.yaml", True),
+        ("push", "main", ".coderabbit.yaml", True),
+        ("pull_request", "other-feature", ".github/workflows/coderabbit-review-retry.yml", True),
+        ("push", "main", ".github/workflows/coderabbit-review-retry.yml", True),
+        ("push", "feat/mgt-podman-migration", ".coderabbit.yaml", False),
+        ("push", "main", "docs/testing.md", True),
+        ("pull_request", "other-feature", "docs/testing.md", True),
+        ("pull_request", "other-feature", ".github/workflows/README.md", True),
+        ("push", "main", "README.md", True),
+        ("pull_request", "other-feature", "AI_DISCLOSURE.md", True),
+        ("pull_request", "other-feature", "terraform/module/README.md", True),
         ("push", "main", "unrelated.txt", False),
     ]:
         trigger = triggers[event]
@@ -138,6 +198,59 @@ def test_workflow_filters_feature_pushes_but_keeps_pr_updates_and_main_validatio
             fnmatchcase(path, pattern) for pattern in trigger["paths"]
         )
         assert selected is expected, (event, branch, path)
+
+
+def test_workflow_path_filters_cover_advertised_and_excluded_documentation_paths():
+    workflow = yaml.load((ROOT / ".github/workflows/lint.yml").read_text(), Loader=yaml.BaseLoader)
+    triggers = workflow["on"]
+    assert triggers["push"]["paths"] == triggers["pull_request"]["paths"]
+    paths = triggers["pull_request"]["paths"]
+    for path in [
+        "README.md",
+        "AI_DISCLOSURE.md",
+        "docs/guide.md",
+        "docs/nested/guide.md",
+        "docs/coderabbit-review-automation.md",
+        "ansible/roles/hugo/README.md",
+        "terraform/README.md",
+        "terraform/module/README.md",
+        "AGENTS.md",
+        "ansible/AGENTS.md",
+        "ansible/group_vars/all/services/README.md",
+        ".github/workflows/README.md",
+        "molecule/README.md",
+        "docs/ansible/collection-bundles.md",
+        "docs/ansible/requirements.md",
+        "docs/mgt-native-operator.md",
+        "docs/rocky-storage-daily-use.md",
+        "docs/service-firewall.md",
+        "docs/cheat_sheets/workstation-setup.md",
+        "docs/testing.md",
+    ]:
+        assert any(fnmatchcase(path, pattern) for pattern in paths), path
+    assert not any(fnmatchcase("unrelated.txt", pattern) for pattern in paths)
+
+
+def test_workflow_plan_installs_pinned_pyyaml_and_quality_runs_policy_guards():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text())
+    plan_steps = workflow["jobs"]["plan"]["steps"]
+    setup_index = next(index for index, step in enumerate(plan_steps) if step.get("uses") == "actions/setup-python@v7.0.0")
+    setup_step = plan_steps[setup_index]
+    assert setup_step["with"] == {
+        "python-version": "3.14.9",
+        "cache": "pip",
+        "cache-dependency-path": "ansible/requirements.txt",
+    }
+    install_index = next(index for index, step in enumerate(plan_steps) if step.get("name") == "Install pinned PyYAML")
+    assert plan_steps[install_index]["run"].strip() == "python -m pip install --constraint ansible/requirements.txt pyyaml"
+    classify_index = next(index for index, step in enumerate(plan_steps) if step.get("id") == "classify")
+    assert setup_index < install_index < classify_index
+
+    quality_steps = workflow["jobs"]["quality"]["steps"]
+    policy_guards = [step for step in quality_steps if step.get("name") == "Repository-wide policy guards"]
+    assert len(policy_guards) == 1
+    assert policy_guards[0]["if"] == "needs.plan.outputs.profile != 'renovate_tag_only'"
+    assert "python3 scripts/ci/check_repo_policy_guards.py" in policy_guards[0]["run"]
 
 
 def test_superseded_runs_share_a_concurrency_group_without_cancelling_other_prs():
