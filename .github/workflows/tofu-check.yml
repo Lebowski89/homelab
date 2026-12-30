@@ -34,8 +34,10 @@ jobs:
         root:
           - terraform/cloudflare/homelab
           - terraform/cloudflare/hugo
+          - terraform/cloudflare/site
           - terraform/github/hugo
           - terraform/github/homelab
+          - terraform/github/site
           - terraform/netbox
           - terraform/proxmox/containers/dns03
           - terraform/proxmox/mappings/resources

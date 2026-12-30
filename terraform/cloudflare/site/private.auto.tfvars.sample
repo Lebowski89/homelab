@@ -1,0 +1,4 @@
+cloudflare_account_id = ""
+cloudflare_zone_id    = ""
+domain_name           = ""
+worker_name           = ""
