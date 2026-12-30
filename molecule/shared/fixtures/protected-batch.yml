@@ -1,0 +1,76 @@
+---
+
+svcfiles:
+  # Reference the Compose-labelled caller already running in the network fixture.
+  batch_caller:
+    enabled: true
+    runtime: docker
+    tags: [molecule_batch_caller]
+    name: allow
+    stack: 'molecule-{{ molecule_vm_run_id[:12] }}'
+    image: &molecule_batch_image docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4
+    deploy:
+      type: container
+      hosts: [subject]
+
+  batch_01_first:
+    <<: &molecule_batch_service
+      enabled: true
+      runtime: docker
+      image: *molecule_batch_image
+      user: '1000:1000'
+      named_networks:
+        batch:
+          driver: overlay
+          external: false
+      traefik:
+        enable: false
+      operational_requirements:
+        acl: []
+        ownership_transition: false
+      deploy:
+        type: swarm
+        hosts: [subject]
+    name: 'molecule-{{ molecule_vm_run_id[:12] }}-batch-01'
+    tags: &molecule_batch_outer_tags [molecule_swarm_batch, molecule_swarm_batch_outer]
+    command: &molecule_batch_command
+      - /bin/sh
+      - -ec
+      - >-
+        printf '%s' '{{ molecule_vm_run_id }}' > /tmp/index.html;
+        exec httpd -f -p 8080 -h /tmp
+    ports:
+      http:
+        <<: &molecule_batch_publication
+          exposure: private
+          callers: [batch_caller]
+          target: 8080
+          protocol: tcp
+          mode: host
+        published: 18083
+
+  batch_02_middle:
+    <<: *molecule_batch_service
+    name: 'molecule-{{ molecule_vm_run_id[:12] }}-batch-02'
+    tags: [molecule_swarm_batch]
+    command:
+      - /bin/sh
+      - -ec
+      - >-
+        if {{ 'true' if molecule_vm_fail_middle | default(false) else 'false' }}; then exec sleep 86400; fi;
+        printf '%s' '{{ molecule_vm_run_id }}' > /tmp/index.html;
+        exec httpd -f -p 8080 -h /tmp
+    ports:
+      http:
+        <<: *molecule_batch_publication
+        published: 18084
+
+  batch_03_last:
+    <<: *molecule_batch_service
+    name: 'molecule-{{ molecule_vm_run_id[:12] }}-batch-03'
+    tags: *molecule_batch_outer_tags
+    command: *molecule_batch_command
+    ports:
+      http:
+        <<: *molecule_batch_publication
+        published: 18085

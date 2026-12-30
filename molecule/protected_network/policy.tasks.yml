@@ -7,7 +7,7 @@
       runtime: docker
       phase: docker
       compose:
-        project: 'molecule-{{ molecule_vm_run_id[:12] }}'
+        project: 'molecule-{{ molecule_vm_run_id[:12] }}-subject'
         service: allow
     molecule_vm_net_endpoints:
       - ids: [molecule/http]
