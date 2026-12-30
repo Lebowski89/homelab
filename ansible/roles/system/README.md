@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/24 |
+| Readme update        | 2026/12/30 |
 
 
 
@@ -49,76 +49,85 @@
 | [system_storage_boot_helper_path](defaults/main.yml#L30)   | str | `/usr/local/libexec/skynet-storage-boot` |    
 | [system_storage_boot_config_path](defaults/main.yml#L31)   | str | `/etc/skynet-storage-boot.json` |    
 | [system_storage_boot_unit_name](defaults/main.yml#L32)   | str | `skynet-storage-boot.service` |    
-| [system_storage_sftp_receivers](defaults/main.yml#L35)   | list | `[]` |    
-| [system_storage_sftp_receivers_state_path](defaults/main.yml#L36)   | str | `/etc/skynet-storage-sftp-receivers.json` |    
-| [system_storage_nfsd_settings](defaults/main.yml#L40)   | dict | `{}` |    
-| [system_storage_nfsd_config_path](defaults/main.yml#L41)   | str | `/etc/nfs.conf.d/90-skynet-plex.conf` |    
-| [system_storage_nfsd_legacy_dropin_path](defaults/main.yml#L42)   | str | `/etc/systemd/system/nfs-server.service.d/90-skynet-plex.conf` |    
-| [system_sysctl_file](defaults/main.yml#L45)   | str | `/etc/sysctl.d/99-ubuntu-tuning.conf` |    
-| [system_limits_file](defaults/main.yml#L46)   | str | `/etc/security/limits.d/99-ubuntu.conf` |    
-| [system_limits](defaults/main.yml#L47)   | list | `[]` |    
-| [system_limits.**0**](defaults/main.yml#L48)   | dict | `{}` |    
-| [system_limits.0.**domain**](defaults/main.yml#L48)   | str | `*` |    
-| [system_limits.0.**type**](defaults/main.yml#L49)   | str | `-` |    
-| [system_limits.0.**item**](defaults/main.yml#L50)   | str | `nofile` |    
-| [system_limits.0.**value**](defaults/main.yml#L51)   | int | `100000` |    
-| [system_swap_enabled](defaults/main.yml#L55)   | bool | `False` |    
-| [system_swap_path](defaults/main.yml#L56)   | str | `/swapfile` |    
-| [system_swap_size_mb](defaults/main.yml#L57)   | int | `2048` |    
-| [system_nic_interfaces](defaults/main.yml#L60)   | dict | `{}` |    
-| [system_nic_migrate_legacy](defaults/main.yml#L62)   | bool | `False` |    
-| [system_updates_upgrade](defaults/main.yml#L65)   | bool | `True` |    
-| [system_updates_autoremove](defaults/main.yml#L66)   | bool | `False` |    
-| [system_updates_autoclean](defaults/main.yml#L67)   | bool | `False` |    
-| [system_resolved_enabled](defaults/main.yml#L71)   | bool | `False` |    
-| [system_resolved_disable_stub](defaults/main.yml#L72)   | bool | `False` |    
-| [system_resolved_manage_resolv_conf](defaults/main.yml#L73)   | str | `{{ system_resolved_disable_stub }}` |    
-| [system_resolved_manage_nsswitch](defaults/main.yml#L74)   | str | `{{ ansible_facts.pkg_mgr ¦ default('') == 'apt' }}` |    
-| [system_resolved_nsswitch_path](defaults/main.yml#L75)   | str | `/etc/nsswitch.conf` |    
-| [system_resolved_nsswitch_backup](defaults/main.yml#L76)   | bool | `True` |    
-| [system_resolved_nsswitch_hosts_line](defaults/main.yml#L77)   | str | `hosts:          files resolve [!UNAVAIL=return] dns` |    
-| [system_resolved_packages](defaults/main.yml#L78)   | str | `{{ ['libnss-resolve'] if ansible_facts.pkg_mgr == 'apt' else ['systemd-resolved'] }}` |    
-| [system_resolved_service_name](defaults/main.yml#L79)   | str | `systemd-resolved` |    
-| [system_resolved_config_dir](defaults/main.yml#L80)   | str | `/etc/systemd/resolved.conf.d` |    
-| [system_resolved_dropin_path](defaults/main.yml#L81)   | str | `{{ system_resolved_config_dir }}/99-skynet.conf` |    
-| [system_resolved_resolv_conf_path](defaults/main.yml#L82)   | str | `/etc/resolv.conf` |    
-| [system_resolved_resolv_conf_target](defaults/main.yml#L83)   | str | `<multiline value: folded_strip>` |    
-| [system_resolved_fallback_dns](defaults/main.yml#L87)   | list | `[]` |    
-| [system_resolved_fallback_dns.**0**](defaults/main.yml#L87)   | str | `1.1.1.1` |    
-| [system_resolved_fallback_dns.**1**](defaults/main.yml#L87)   | str | `9.9.9.9` |    
-| [system_resolved_cleanup_dropins](defaults/main.yml#L88)   | str | `{{ ['/etc/systemd/resolved.conf.d/no-stub-listener.conf'] if ansible_facts.pkg_mgr == 'apt' else [] }}` |    
-| [system_apt_environment](defaults/main.yml#L90)   | dict | `{}` |    
-| [system_apt_environment.**DEBIAN_FRONTEND**](defaults/main.yml#L91)   | str | `noninteractive` |    
-| [system_apt_environment.**DEBIAN_PRIORITY**](defaults/main.yml#L92)   | str | `critical` |    
-| [system_sysctl_settings](defaults/main.yml#L94)   | dict | `{}` |    
-| [system_sysctl_settings.fs.inotify.**max_user_watches**](defaults/main.yml#L95)   | int | `524288` |    
-| [system_sysctl_settings.net.core.**default_qdisc**](defaults/main.yml#L96)   | str | `fq` |    
-| [system_sysctl_settings.net.core.**rmem_max**](defaults/main.yml#L97)   | int | `67108864` |    
-| [system_sysctl_settings.net.core.**somaxconn**](defaults/main.yml#L98)   | int | `4096` |    
-| [system_sysctl_settings.net.core.**wmem_max**](defaults/main.yml#L99)   | int | `67108864` |    
-| [system_sysctl_settings.net.ipv4.conf.all.**accept_redirects**](defaults/main.yml#L100)   | int | `0` |    
-| [system_sysctl_settings.net.ipv4.conf.all.**accept_source_route**](defaults/main.yml#L101)   | int | `0` |    
-| [system_sysctl_settings.net.ipv4.conf.all.**secure_redirects**](defaults/main.yml#L102)   | int | `0` |    
-| [system_sysctl_settings.net.ipv4.**tcp_congestion_control**](defaults/main.yml#L103)   | str | `bbr` |    
-| [system_sysctl_settings.net.ipv4.**tcp_fin_timeout**](defaults/main.yml#L104)   | int | `10` |    
-| [system_sysctl_settings.net.ipv4.**tcp_max_syn_backlog**](defaults/main.yml#L105)   | int | `30000` |    
-| [system_sysctl_settings.net.ipv4.**tcp_max_tw_buckets**](defaults/main.yml#L106)   | int | `2000000` |    
-| [system_sysctl_settings.net.ipv4.**tcp_mtu_probing**](defaults/main.yml#L107)   | int | `1` |    
-| [system_sysctl_settings.net.ipv4.**tcp_rfc1337**](defaults/main.yml#L108)   | int | `1` |    
-| [system_sysctl_settings.net.ipv4.**tcp_rmem**](defaults/main.yml#L109)   | str | `4096 87380 33554432` |    
-| [system_sysctl_settings.net.ipv4.**tcp_sack**](defaults/main.yml#L110)   | int | `1` |    
-| [system_sysctl_settings.net.ipv4.**tcp_slow_start_after_idle**](defaults/main.yml#L111)   | int | `0` |    
-| [system_sysctl_settings.net.ipv4.**tcp_tw_reuse**](defaults/main.yml#L112)   | int | `2` |    
-| [system_sysctl_settings.net.ipv4.**tcp_window_scaling**](defaults/main.yml#L113)   | int | `1` |    
-| [system_sysctl_settings.net.ipv4.**tcp_wmem**](defaults/main.yml#L114)   | str | `4096 87380 33554432` |    
-| [system_sysctl_settings.net.ipv4.**udp_rmem_min**](defaults/main.yml#L115)   | int | `8192` |    
-| [system_sysctl_settings.net.ipv4.**udp_wmem_min**](defaults/main.yml#L116)   | int | `8192` |    
-| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh1**](defaults/main.yml#L117)   | int | `1024` |    
-| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh2**](defaults/main.yml#L118)   | int | `2048` |    
-| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh3**](defaults/main.yml#L119)   | int | `4096` |    
-| [system_sysctl_settings.vm.**dirty_background_ratio**](defaults/main.yml#L120)   | int | `10` |    
-| [system_sysctl_settings.vm.**dirty_ratio**](defaults/main.yml#L121)   | int | `15` |    
-| [system_sysctl_settings.vm.**swappiness**](defaults/main.yml#L122)   | int | `10` |    
+| [system_storage_optional_boot_enabled](defaults/main.yml#L35)   | bool | `False` |    
+| [system_storage_optional_boot_pools](defaults/main.yml#L36)   | list | `[]` |    
+| [system_storage_optional_boot_mounts](defaults/main.yml#L37)   | list | `[]` |    
+| [system_storage_optional_boot_before_units](defaults/main.yml#L38)   | list | `[]` |    
+| [system_storage_optional_boot_device_wait_seconds](defaults/main.yml#L39)   | int | `30` |    
+| [system_storage_optional_boot_config_path](defaults/main.yml#L40)   | str | `/etc/skynet-storage-optional-boot.json` |    
+| [system_storage_optional_boot_unit_name](defaults/main.yml#L41)   | str | `skynet-storage-optional-boot.service` |    
+| [system_storage_optional_boot_timer_name](defaults/main.yml#L42)   | str | `skynet-storage-optional-boot.timer` |    
+| [system_storage_optional_boot_timer_on_boot_sec](defaults/main.yml#L43)   | str | `15s` |    
+| [system_storage_sftp_receivers](defaults/main.yml#L46)   | list | `[]` |    
+| [system_storage_sftp_receivers_state_path](defaults/main.yml#L47)   | str | `/etc/skynet-storage-sftp-receivers.json` |    
+| [system_storage_nfsd_settings](defaults/main.yml#L51)   | dict | `{}` |    
+| [system_storage_nfsd_config_path](defaults/main.yml#L52)   | str | `/etc/nfs.conf.d/90-skynet-plex.conf` |    
+| [system_storage_nfsd_legacy_dropin_path](defaults/main.yml#L53)   | str | `/etc/systemd/system/nfs-server.service.d/90-skynet-plex.conf` |    
+| [system_sysctl_file](defaults/main.yml#L56)   | str | `/etc/sysctl.d/99-ubuntu-tuning.conf` |    
+| [system_limits_file](defaults/main.yml#L57)   | str | `/etc/security/limits.d/99-ubuntu.conf` |    
+| [system_limits](defaults/main.yml#L58)   | list | `[]` |    
+| [system_limits.**0**](defaults/main.yml#L59)   | dict | `{}` |    
+| [system_limits.0.**domain**](defaults/main.yml#L59)   | str | `*` |    
+| [system_limits.0.**type**](defaults/main.yml#L60)   | str | `-` |    
+| [system_limits.0.**item**](defaults/main.yml#L61)   | str | `nofile` |    
+| [system_limits.0.**value**](defaults/main.yml#L62)   | int | `100000` |    
+| [system_swap_enabled](defaults/main.yml#L66)   | bool | `False` |    
+| [system_swap_path](defaults/main.yml#L67)   | str | `/swapfile` |    
+| [system_swap_size_mb](defaults/main.yml#L68)   | int | `2048` |    
+| [system_nic_interfaces](defaults/main.yml#L71)   | dict | `{}` |    
+| [system_nic_migrate_legacy](defaults/main.yml#L73)   | bool | `False` |    
+| [system_updates_upgrade](defaults/main.yml#L76)   | bool | `True` |    
+| [system_updates_autoremove](defaults/main.yml#L77)   | bool | `False` |    
+| [system_updates_autoclean](defaults/main.yml#L78)   | bool | `False` |    
+| [system_resolved_enabled](defaults/main.yml#L82)   | bool | `False` |    
+| [system_resolved_disable_stub](defaults/main.yml#L83)   | bool | `False` |    
+| [system_resolved_manage_resolv_conf](defaults/main.yml#L84)   | str | `{{ system_resolved_disable_stub }}` |    
+| [system_resolved_manage_nsswitch](defaults/main.yml#L85)   | str | `{{ ansible_facts.pkg_mgr ¦ default('') == 'apt' }}` |    
+| [system_resolved_nsswitch_path](defaults/main.yml#L86)   | str | `/etc/nsswitch.conf` |    
+| [system_resolved_nsswitch_backup](defaults/main.yml#L87)   | bool | `True` |    
+| [system_resolved_nsswitch_hosts_line](defaults/main.yml#L88)   | str | `hosts:          files resolve [!UNAVAIL=return] dns` |    
+| [system_resolved_packages](defaults/main.yml#L89)   | str | `{{ ['libnss-resolve'] if ansible_facts.pkg_mgr == 'apt' else ['systemd-resolved'] }}` |    
+| [system_resolved_service_name](defaults/main.yml#L90)   | str | `systemd-resolved` |    
+| [system_resolved_config_dir](defaults/main.yml#L91)   | str | `/etc/systemd/resolved.conf.d` |    
+| [system_resolved_dropin_path](defaults/main.yml#L92)   | str | `{{ system_resolved_config_dir }}/99-skynet.conf` |    
+| [system_resolved_resolv_conf_path](defaults/main.yml#L93)   | str | `/etc/resolv.conf` |    
+| [system_resolved_resolv_conf_target](defaults/main.yml#L94)   | str | `<multiline value: folded_strip>` |    
+| [system_resolved_fallback_dns](defaults/main.yml#L98)   | list | `[]` |    
+| [system_resolved_fallback_dns.**0**](defaults/main.yml#L98)   | str | `1.1.1.1` |    
+| [system_resolved_fallback_dns.**1**](defaults/main.yml#L98)   | str | `9.9.9.9` |    
+| [system_resolved_cleanup_dropins](defaults/main.yml#L99)   | str | `{{ ['/etc/systemd/resolved.conf.d/no-stub-listener.conf'] if ansible_facts.pkg_mgr == 'apt' else [] }}` |    
+| [system_apt_environment](defaults/main.yml#L101)   | dict | `{}` |    
+| [system_apt_environment.**DEBIAN_FRONTEND**](defaults/main.yml#L102)   | str | `noninteractive` |    
+| [system_apt_environment.**DEBIAN_PRIORITY**](defaults/main.yml#L103)   | str | `critical` |    
+| [system_sysctl_settings](defaults/main.yml#L105)   | dict | `{}` |    
+| [system_sysctl_settings.fs.inotify.**max_user_watches**](defaults/main.yml#L106)   | int | `524288` |    
+| [system_sysctl_settings.net.core.**default_qdisc**](defaults/main.yml#L107)   | str | `fq` |    
+| [system_sysctl_settings.net.core.**rmem_max**](defaults/main.yml#L108)   | int | `67108864` |    
+| [system_sysctl_settings.net.core.**somaxconn**](defaults/main.yml#L109)   | int | `4096` |    
+| [system_sysctl_settings.net.core.**wmem_max**](defaults/main.yml#L110)   | int | `67108864` |    
+| [system_sysctl_settings.net.ipv4.conf.all.**accept_redirects**](defaults/main.yml#L111)   | int | `0` |    
+| [system_sysctl_settings.net.ipv4.conf.all.**accept_source_route**](defaults/main.yml#L112)   | int | `0` |    
+| [system_sysctl_settings.net.ipv4.conf.all.**secure_redirects**](defaults/main.yml#L113)   | int | `0` |    
+| [system_sysctl_settings.net.ipv4.**tcp_congestion_control**](defaults/main.yml#L114)   | str | `bbr` |    
+| [system_sysctl_settings.net.ipv4.**tcp_fin_timeout**](defaults/main.yml#L115)   | int | `10` |    
+| [system_sysctl_settings.net.ipv4.**tcp_max_syn_backlog**](defaults/main.yml#L116)   | int | `30000` |    
+| [system_sysctl_settings.net.ipv4.**tcp_max_tw_buckets**](defaults/main.yml#L117)   | int | `2000000` |    
+| [system_sysctl_settings.net.ipv4.**tcp_mtu_probing**](defaults/main.yml#L118)   | int | `1` |    
+| [system_sysctl_settings.net.ipv4.**tcp_rfc1337**](defaults/main.yml#L119)   | int | `1` |    
+| [system_sysctl_settings.net.ipv4.**tcp_rmem**](defaults/main.yml#L120)   | str | `4096 87380 33554432` |    
+| [system_sysctl_settings.net.ipv4.**tcp_sack**](defaults/main.yml#L121)   | int | `1` |    
+| [system_sysctl_settings.net.ipv4.**tcp_slow_start_after_idle**](defaults/main.yml#L122)   | int | `0` |    
+| [system_sysctl_settings.net.ipv4.**tcp_tw_reuse**](defaults/main.yml#L123)   | int | `2` |    
+| [system_sysctl_settings.net.ipv4.**tcp_window_scaling**](defaults/main.yml#L124)   | int | `1` |    
+| [system_sysctl_settings.net.ipv4.**tcp_wmem**](defaults/main.yml#L125)   | str | `4096 87380 33554432` |    
+| [system_sysctl_settings.net.ipv4.**udp_rmem_min**](defaults/main.yml#L126)   | int | `8192` |    
+| [system_sysctl_settings.net.ipv4.**udp_wmem_min**](defaults/main.yml#L127)   | int | `8192` |    
+| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh1**](defaults/main.yml#L128)   | int | `1024` |    
+| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh2**](defaults/main.yml#L129)   | int | `2048` |    
+| [system_sysctl_settings.net.ipv4.neigh.default.**gc_thresh3**](defaults/main.yml#L130)   | int | `4096` |    
+| [system_sysctl_settings.vm.**dirty_background_ratio**](defaults/main.yml#L131)   | int | `10` |    
+| [system_sysctl_settings.vm.**dirty_ratio**](defaults/main.yml#L132)   | int | `15` |    
+| [system_sysctl_settings.vm.**swappiness**](defaults/main.yml#L133)   | int | `10` |    
 
 
 ### Vars
@@ -243,6 +252,8 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | System ¦ Install baseline packages | ansible.builtin.include_tasks | True |  |
 | System ¦ Configure explicitly enabled ZFS storage | ansible.builtin.include_tasks | True |  |
 | System ¦ Configure exact-GUID ZFS boot import and mount sequencing | ansible.builtin.include_tasks | True |  |
+| System ¦ Configure isolated optional daily-use ZFS boot import and mount sequencing | ansible.builtin.include_tasks | True |  |
+| System ¦ Retire disabled optional daily-use ZFS boot automation | ansible.builtin.include_tasks | True |  |
 | System ¦ Correct the nfsd configuration location when declared | ansible.builtin.include_tasks | True |  |
 | System ¦ Retire removed restricted ZFS backup SFTP receivers | ansible.builtin.include_tasks | False |  |
 | System ¦ Configure restricted ZFS backup SFTP receivers | ansible.builtin.include_tasks | True |  |
@@ -474,6 +485,7 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage boot ¦ Validate declared exact GUID pools | ansible.builtin.assert | False |
 | Storage boot ¦ Reject duplicate pool and device selections | ansible.builtin.assert | False |
 | Storage boot ¦ Validate declared exact dataset mounts | ansible.builtin.assert | False |
+| Storage boot ¦ Require read-only mounts for read-only pools | ansible.builtin.assert | False |
 | Storage boot ¦ Reject duplicate dataset mounts | ansible.builtin.assert | False |
 | Storage boot ¦ Validate explicit startup ordering units | ansible.builtin.assert | False |
 
@@ -521,6 +533,66 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage ¦ Remove the retired mount guard | ansible.builtin.file | False |
 | Storage ¦ Load the NFS unit without the retired guard | ansible.builtin.systemd_service | True |
 | Storage ¦ Clear the completed withdrawal checkpoint | ansible.builtin.file | True |
+
+#### File: tasks/storage_optional_boot.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Storage optional boot ¦ Preview the managed optional boot sequence in check mode | ansible.builtin.debug | True |
+| Storage optional boot ¦ Install isolated optional pool import and mount timer | block | True |
+| Storage optional boot ¦ Ensure helper directory exists | ansible.builtin.file | False |
+| Storage optional boot ¦ Install exact-GUID helper | ansible.builtin.copy | False |
+| Storage optional boot ¦ Write reviewed optional boot configuration | ansible.builtin.copy | False |
+| Storage optional boot ¦ Install optional boot service unit | ansible.builtin.template | False |
+| Storage optional boot ¦ Install optional boot trigger timer unit | ansible.builtin.template | False |
+| Storage optional boot ¦ Flush the optional boot unit reload before starting units | ansible.builtin.meta | False |
+| Storage optional boot ¦ Enable and start the optional boot trigger timer | ansible.builtin.systemd_service | False |
+| Storage optional boot ¦ Run the idempotent optional storage boot check | ansible.builtin.systemd_service | False |
+
+#### File: tasks/storage_optional_boot_retire.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Storage optional boot ¦ Inspect optional boot timer unit file | ansible.builtin.stat | False |
+| Storage optional boot ¦ Inspect optional boot service unit file | ansible.builtin.stat | False |
+| Storage optional boot ¦ Inspect optional boot configuration file | ansible.builtin.stat | False |
+| Storage optional boot ¦ Inspect optional boot pending reload marker file | ansible.builtin.stat | False |
+| Storage optional boot ¦ Validate and retire managed optional boot artifacts | block | True |
+| Storage optional boot ¦ Require existing optional boot artifacts to be regular files | ansible.builtin.assert | True |
+| Storage optional boot ¦ Slurp optional boot timer unit file when present | ansible.builtin.slurp | True |
+| Storage optional boot ¦ Slurp optional boot service unit file when present | ansible.builtin.slurp | True |
+| Storage optional boot ¦ Slurp optional boot configuration file when present | ansible.builtin.slurp | True |
+| Storage optional boot ¦ Slurp optional boot pending reload marker when present | ansible.builtin.slurp | True |
+| Storage optional boot ¦ Verify optional boot timer content markers | ansible.builtin.assert | True |
+| Storage optional boot ¦ Verify optional boot service content markers | ansible.builtin.assert | True |
+| Storage optional boot ¦ Verify optional boot configuration content markers | ansible.builtin.assert | True |
+| Storage optional boot ¦ Verify optional boot pending reload marker content | ansible.builtin.assert | True |
+| Storage optional boot ¦ Reject pending reload marker path collision | ansible.builtin.assert | False |
+| Storage optional boot ¦ Require root-owned mode and ownership for existing artifacts | ansible.builtin.assert | True |
+| Storage optional boot ¦ Preview validated disabled optional boot retirement in check mode | ansible.builtin.debug | True |
+| Storage optional boot ¦ Inspect optional boot service state before retirement | ansible.builtin.command | True |
+| Storage optional boot ¦ Require optional boot service idle and unqueued before retirement | ansible.builtin.assert | True |
+| Storage optional boot ¦ Disable and stop only the optional boot timer unit | ansible.builtin.systemd_service | True |
+| Storage optional boot ¦ Inspect optional boot service state after stopping the timer | ansible.builtin.command | True |
+| Storage optional boot ¦ Require optional boot service idle and unqueued after timer stop | ansible.builtin.assert | True |
+| Storage optional boot ¦ Record pending systemd reload marker before unlinking units | ansible.builtin.copy | True |
+| Storage optional boot ¦ Remove verified optional boot artifacts non-recursively | ansible.builtin.command | True |
+| Storage optional boot ¦ Complete pending systemd reload after unlinking optional boot unit files | ansible.builtin.systemd_service | True |
+| Storage optional boot ¦ Remove pending systemd reload marker after successful daemon reload | ansible.builtin.command | True |
+
+#### File: tasks/storage_optional_boot_validate.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| Storage optional boot ¦ Validate optional boot inputs before changes | ansible.builtin.assert | False |
+| Storage optional boot ¦ Validate declared optional pools | ansible.builtin.assert | False |
+| Storage optional boot ¦ Reject duplicate optional pool and device selections | ansible.builtin.assert | False |
+| Storage optional boot ¦ Validate declared optional dataset mounts | ansible.builtin.assert | False |
+| Storage optional boot ¦ Require read-only mounts for read-only optional pools | ansible.builtin.assert | False |
+| Storage optional boot ¦ Reject duplicate optional dataset mounts | ansible.builtin.assert | False |
+| Storage optional boot ¦ Validate optional startup ordering units | ansible.builtin.assert | False |
+| Storage optional boot ¦ Reject overlap with core storage boot configuration | ansible.builtin.assert | True |
+| Storage optional boot ¦ Reject nested or overlapping cross-scope mountpoints | ansible.builtin.assert | True |
 
 #### File: tasks/storage_validate.yml
 
@@ -577,6 +649,8 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | System ¦ Validate boolean feature flags | ansible.builtin.assert | False |  |
 | System ¦ Validate enabled storage before baseline changes | ansible.builtin.include_tasks | True |  |
 | System ¦ Validate exact-GUID storage boot schema before baseline changes | ansible.builtin.include_tasks | True |  |
+| System ¦ Validate optional storage boot schema before baseline changes | ansible.builtin.include_tasks | True |  |
+| System ¦ Validate disabled optional storage boot retirement safety before baseline changes | ansible.builtin.assert | True |  |
 | System ¦ Validate nfsd configuration before baseline changes | ansible.builtin.include_tasks | True |  |
 | System ¦ Validate restricted backup SFTP receiver schema before baseline changes | ansible.builtin.include_tasks | True |  |
 | System ¦ Reject unsupported cache maintenance | ansible.builtin.assert | True |  |
