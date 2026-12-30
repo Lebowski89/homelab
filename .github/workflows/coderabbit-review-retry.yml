@@ -1,0 +1,163 @@
+---
+name: CodeRabbit Deferred Review Retry
+
+# Deferred CodeRabbit review retries run only from trusted main. The
+# workflow_dispatch inputs are validated read-only/controlled commissioning
+# selectors; no pull-request head is checked out or executed.
+# checkov:skip=CKV_GHA_7:workflow_dispatch inputs (mode, pr_number) are validated read-only/controlled commissioning selectors running strictly on trusted main and never check out untrusted PR code.
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Dry-run assessment or live review-request submission"
+        required: true
+        type: choice
+        default: "dry-run"
+        options:
+          - "dry-run"
+          - "live"
+      pr_number:
+        description: "Optional positive pull request number to assess"
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: coderabbit-review-retry
+  cancel-in-progress: false
+
+jobs:
+  assess:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'Lebowski89/homelab' &&
+      (github.event_name == 'workflow_dispatch' || vars.CODERABBIT_RETRY_SCHEDULE_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      should_post: ${{ steps.assess.outputs.should_post }}
+      selected_pr: ${{ steps.assess.outputs.selected_pr }}
+      selected_head_sha: ${{ steps.assess.outputs.selected_head_sha }}
+      decision_reason: ${{ steps.assess.outputs.decision_reason }}
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.14.9"
+
+      - name: Assess deferred CodeRabbit retries
+        id: assess
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number || '' }}
+          DISPATCH_MODE: ${{ inputs.mode || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          CODERABBIT_RETRY_ENABLED: ${{ vars.CODERABBIT_RETRY_ENABLED || 'false' }}
+          SCHEDULE_ENABLED: ${{ vars.CODERABBIT_RETRY_SCHEDULE_ENABLED || 'false' }}
+          COOLDOWN_MINUTES: ${{ vars.CODERABBIT_RETRY_COOLDOWN_MINUTES || '65' }}
+          MAX_ATTEMPTS_PER_HEAD: ${{ vars.CODERABBIT_RETRY_MAX_ATTEMPTS_PER_HEAD || '3' }}
+          SETTLE_MINUTES: ${{ vars.CODERABBIT_RETRY_SETTLE_MINUTES || '10' }}
+          OPT_OUT_LABEL: ${{ vars.CODERABBIT_RETRY_OPT_OUT_LABEL || 'coderabbit:skip' }}
+          REQUIRE_LABEL: ${{ vars.CODERABBIT_RETRY_REQUIRE_LABEL || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PR_NUMBER" ]; then
+            if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::PR_NUMBER must be a positive integer." >&2
+              exit 1
+            fi
+            pr_args=(--pr-number "$PR_NUMBER")
+          else
+            pr_args=()
+          fi
+          live_enabled="false"
+          if [ "$CODERABBIT_RETRY_ENABLED" = "true" ]; then
+            if { [ "$EVENT_NAME" = "schedule" ] && [ "$SCHEDULE_ENABLED" = "true" ]; } || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_MODE" = "live" ]; }; then
+              live_enabled="true"
+            fi
+          fi
+          python scripts/ci/coderabbit_retry.py assess \
+            --repo "$REPO" \
+            "${pr_args[@]}" \
+            --cooldown-minutes "$COOLDOWN_MINUTES" \
+            --max-attempts-per-head "$MAX_ATTEMPTS_PER_HEAD" \
+            --settle-minutes "$SETTLE_MINUTES" \
+            --opt-out-label "$OPT_OUT_LABEL" \
+            --require-label "$REQUIRE_LABEL" \
+            --live-enabled "$live_enabled" \
+            --github-output "$GITHUB_OUTPUT"
+
+  request_review:
+    needs: [assess]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'Lebowski89/homelab' &&
+      vars.CODERABBIT_RETRY_ENABLED == 'true' &&
+      needs.assess.outputs.should_post == 'true' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'live') ||
+       (github.event_name == 'schedule' && vars.CODERABBIT_RETRY_SCHEDULE_ENABLED == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: read
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.14.9"
+
+      - name: Revalidate and submit deferred CodeRabbit review request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CODERABBIT_RETRY_ENABLED: ${{ vars.CODERABBIT_RETRY_ENABLED || 'false' }}
+          REPO: ${{ github.repository }}
+          SELECTED_PR: ${{ needs.assess.outputs.selected_pr }}
+          SELECTED_HEAD_SHA: ${{ needs.assess.outputs.selected_head_sha }}
+          COOLDOWN_MINUTES: ${{ vars.CODERABBIT_RETRY_COOLDOWN_MINUTES || '65' }}
+          MAX_ATTEMPTS_PER_HEAD: ${{ vars.CODERABBIT_RETRY_MAX_ATTEMPTS_PER_HEAD || '3' }}
+          SETTLE_MINUTES: ${{ vars.CODERABBIT_RETRY_SETTLE_MINUTES || '10' }}
+          OPT_OUT_LABEL: ${{ vars.CODERABBIT_RETRY_OPT_OUT_LABEL || 'coderabbit:skip' }}
+          REQUIRE_LABEL: ${{ vars.CODERABBIT_RETRY_REQUIRE_LABEL || '' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SELECTED_PR" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::SELECTED_PR must be a positive integer." >&2
+            exit 1
+          fi
+          if [[ ! "$SELECTED_HEAD_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]]; then
+            echo "::error::SELECTED_HEAD_SHA must be a 40-64 character hex SHA." >&2
+            exit 1
+          fi
+          python scripts/ci/coderabbit_retry.py submit \
+            --execute \
+            --repo "$REPO" \
+            --pr-number "$SELECTED_PR" \
+            --expected-head-sha "$SELECTED_HEAD_SHA" \
+            --cooldown-minutes "$COOLDOWN_MINUTES" \
+            --max-attempts-per-head "$MAX_ATTEMPTS_PER_HEAD" \
+            --settle-minutes "$SETTLE_MINUTES" \
+            --opt-out-label "$OPT_OUT_LABEL" \
+            --require-label "$REQUIRE_LABEL"
