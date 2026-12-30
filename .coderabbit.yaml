@@ -1,0 +1,75 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+---
+language: "en-US"
+early_access: false
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  collapse_walkthrough: true
+  changed_files_summary: true
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  poem: false
+  in_progress_fortune: false
+  review_status: true
+  commit_status: true
+  suggested_labels: false
+  suggested_reviewers: false
+  related_issues: false
+  related_prs: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: false
+    drafts: false
+    labels:
+      - "!coderabbit:skip"
+    ignore_usernames:
+      - "renovate[bot]"
+      - "dependabot[bot]"
+      - "github-actions[bot]"
+  finishing_touches:
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: false
+  path_instructions:
+    - path: "{ansible/**,molecule/**}"
+      instructions: >-
+        Review for idempotency, check-mode safety, handler and task ordering, role input
+        validation, explicit host and service targeting, preserved security boundaries,
+        fail-closed behaviour, safe handling of existing filesystem objects, and non-destructive
+        retirement or rollback. Tasks that handle secrets must use no_log: true and diff: false
+        without exposing values.
+    - path: "{ansible/roles/system/**,docs/*storage*,tests/unit/test_storage_boot.py}"
+      instructions: >-
+        Verify ZFS pool and dataset identity, stable device identities, mount ordering and
+        consumer guards, preservation of existing datasets and data, read-only versus read-write
+        semantics, and avoidance of destructive or recursive deletion or incorrect
+        import/export/mount/unmount. Keep implementation separate from production commissioning.
+    - path: "{ansible/roles/podman*/**,ansible/roles/service_*/**,ansible/roles/native_services/**}"
+      instructions: >-
+        Check rootless execution, Quadlet conventions, service ordering and dependencies, correct
+        unit section placement, least privilege, credential handling, and preservation of
+        existing application state.
+    - path: "{terraform/**,opentofu/**,**/*.tf}"
+      instructions: >-
+        Check safe plans and state handling, explicit approval for destructive actions, pinned
+        provider and resource conventions, and avoidance of accidental infrastructure replacement.
+    - path: "{scripts/**,tests/**,ansible/**/filter_plugins/**,ansible/**/library/**,ansible/action_plugins/**}"
+      instructions: >-
+        Check meaningful regression tests, behavioural coverage rather than structural-only
+        assertions, clear error handling, test isolation, and compatibility with Ruff and pytest
+        conventions.
+    - path: "{.github/workflows/**,.github/actions/**}"
+      instructions: >-
+        Check least-privilege permissions, safe handling of untrusted PR titles, bodies, labels,
+        and comments, prevention of expression and shell injection, appropriate concurrency,
+        reproducible execution, and no credentials in logs.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+
+chat:
+  auto_reply: true
