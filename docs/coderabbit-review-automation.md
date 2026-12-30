@@ -33,7 +33,9 @@ low-noise:
 The workflow runs on a schedule at `17,47 * * * *` and on manual
 `workflow_dispatch`. Both jobs run only on trusted `main` in
 `Lebowski89/homelab`, check out `main` with `persist-credentials: false`, and
-never check out or execute pull-request head code.
+never check out or execute pull-request head code. Both jobs receive read-only
+`actions: read` permission so they can inspect this workflow's prior runs for
+cross-run submission inhibition.
 
 ### Eligibility
 
@@ -45,15 +47,22 @@ notice. A PR is skipped when it is:
 - labeled with the opt-out label (`opted_out_label`) or missing an optional
   required label (`missing_required_label`);
 - updated more recently than the settle window (`pr_recently_updated`, default
-  10 minutes);
+  10 minutes), checked against both the head commit timestamp and the PR's
+  `updated_at` timestamp;
 - already actively reviewing or already reviewed for the current head
   (`coderabbit_review_in_progress`, `already_reviewed_current_head`);
 - only changed by Docsible/automated docs commits since its last completed
   review (`docsible_only_since_last_review`);
 - missing an authentic rate-limit signal (`not_rate_limited`), rate-limited for
-  a different head (`rate_limit_head_mismatch`), or carrying an unparseable wait
-  duration (`rate_limit_wait_unparseable`);
+  a different head (`rate_limit_head_mismatch`), carrying a rate-limit notice
+  without an explicit commit-range link to the current head
+  (`rate_limit_head_unverified`), or carrying an unparseable wait duration
+  (`rate_limit_wait_unparseable`);
+- superseded by a same-or-newer authentic CodeRabbit skip-review notice
+  (`review_skipped_by_coderabbit`);
 - carrying malformed trusted retry state (`malformed_retry_state`);
+- inhibited by an unresolved or active prior workflow run
+  (`unresolved_submission_attempt`, `submission_run_in_progress`);
 - waiting on a manual or automated request (`manual_request_outstanding`,
   `automated_request_outstanding`), or out of retry budget
   (`retry_budget_exhausted`);
@@ -62,10 +71,12 @@ notice. A PR is skipped when it is:
   (`global_cooldown_active`, 65 minutes from the last automated retry or manual
   request anywhere in the repository).
 
-Spoofed bot identities, skipped-review comments, generic mentions of rate
-limits, empty-body inline CodeRabbit thread replies, and commands inside fenced
-code blocks are ignored. Malformed or ambiguous trusted state, API errors,
-pagination truncation, timeouts, and rate-limit responses fail closed.
+Spoofed bot identities, generic mentions of rate limits, unrelated CodeRabbit
+chat replies, empty-body inline CodeRabbit thread replies, and commands inside
+fenced code blocks are ignored. Authentic CodeRabbit skip-review notices are
+authoritative decisions: a skip notice at or after the latest rate-limit notice
+supersedes it. Malformed or ambiguous trusted state, API errors, pagination
+truncation, timeouts, and rate-limit responses fail closed.
 
 ### Fairness, budget, and state
 
@@ -84,10 +95,35 @@ skipped as `automated_request_outstanding`, even if CodeRabbit has not yet
 responded. The review command is always the first line, plain text:
 `@coderabbitai review`.
 
-Live submission (`submit`) revalidates the PR immediately before posting and
-skips with `revalidation_skipped:<reason>` if anything changed. A POST timeout,
-network failure, or 5xx response is treated as ambiguous and is never retried
-automatically.
+Live submission (`submit`) revalidates the PR and repository state again
+immediately before posting and skips with `revalidation_skipped:<reason>` if
+anything changed. The final pre-POST revalidation refreshes PR state, labels,
+settle window, repository cooldown, workflow-run inhibition, retry markers,
+manual requests, CodeRabbit skip/in-progress notices, and check runs. GitHub's
+REST API does not provide an atomic compare-and-swap comment POST, so a minimal
+non-atomic window remains between that final pre-POST revalidation and the POST
+request itself. A POST timeout, network failure, or 5xx response is treated as
+ambiguous and is never retried automatically.
+
+### Cross-run submission inhibition and recovery
+
+Because an ambiguous POST cannot be retried safely, the workflow inspects
+GitHub Actions run history through the read-only Actions API. For the same
+workflow on `main`, any active overlapping run inhibits submission with
+`submission_run_in_progress`. A completed non-success run while
+`request_review` was attempted (or the job history is empty/ambiguous) inhibits
+with `unresolved_submission_attempt` unless an authentic
+`github-actions[bot]` retry comment with `marker.run_id` matching that run is
+visible in repository comments. A failed read-only `assess` run whose
+`request_review` job was skipped does not inhibit future runs.
+
+When inhibition blocks operation, the logs identify the blocking `run_id` and
+decision code. Inspect that workflow run and the target PR on GitHub to
+determine whether a retry comment was actually posted. To acknowledge the
+reconciled state without deleting workflow history or modifying code, set
+repository variable `CODERABBIT_RETRY_ACK_FAILED_RUN_ID=<run_id>`. Runs with IDs
+at or below the acknowledged value no longer inhibit; any newer unresolved
+failure still inhibits until separately reconciled and acknowledged.
 
 ### Labels
 
@@ -120,8 +156,10 @@ Repository variables control all live behavior:
 - Optional tuning variables: `CODERABBIT_RETRY_COOLDOWN_MINUTES` (default `65`),
   `CODERABBIT_RETRY_MAX_ATTEMPTS_PER_HEAD` (default `3`),
   `CODERABBIT_RETRY_SETTLE_MINUTES` (default `10`),
-  `CODERABBIT_RETRY_OPT_OUT_LABEL` (default `coderabbit:skip`), and
-  `CODERABBIT_RETRY_REQUIRE_LABEL` (default empty).
+  `CODERABBIT_RETRY_OPT_OUT_LABEL` (default `coderabbit:skip`),
+  `CODERABBIT_RETRY_REQUIRE_LABEL` (default empty), and
+  `CODERABBIT_RETRY_ACK_FAILED_RUN_ID` (default `0`; see cross-run recovery
+  above).
 
 For a controlled live check, set `CODERABBIT_RETRY_ENABLED=true` with
 `CODERABBIT_RETRY_SCHEDULE_ENABLED` still unset/false, then manually dispatch
@@ -143,10 +181,14 @@ The `assess` job emits one decision line per PR and a summary with
 Common reason codes:
 
 `selected_for_retry`, `deferred_single_request_limit`, `no_open_pull_requests`,
-`no_eligible_pull_requests`, `fail_closed_error`, plus the skip codes listed
-above. Live `request_review` logs either `submission_status="posted"`, a
-`revalidation_skipped:<reason>` line with `submission_status="skipped"`, or a
-non-zero failure with `submission_status="ambiguous"` / `"failed"`.
+`no_eligible_pull_requests`, `fail_closed_error`, `unresolved_submission_attempt`,
+`submission_run_in_progress`, `rate_limit_head_unverified`,
+`review_skipped_by_coderabbit`, plus the other skip codes listed above. Live
+`request_review` logs either `submission_status="posted"`, a
+`revalidation_skipped:<reason>` line (with `blocking_run_id` when relevant) and
+`submission_status="skipped"`, or a non-zero failure with
+`submission_status="ambiguous"` / `"failed"`. With `--json`, `submit` emits one
+valid JSON object on stdout for every outcome and sends diagnostics to stderr.
 
 ## Troubleshooting: CodeRabbit ignoring bot comments
 

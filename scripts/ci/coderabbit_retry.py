@@ -73,6 +73,11 @@ DOCSIBLE_SUBJECT_PREFIXES = (
     "docs(terraform):",
     "docs(tofu):",
 )
+ACTIVE_WORKFLOW_RUN_STATUSES = ("in_progress", "queued", "waiting", "requested", "pending")
+NON_SUCCESS_WORKFLOW_RUN_CONCLUSIONS = ("failure", "cancelled", "timed_out", "action_required", "stale")
+WORKFLOW_RUN_QUERY_STATUSES = (*ACTIVE_WORKFLOW_RUN_STATUSES, *NON_SUCCESS_WORKFLOW_RUN_CONCLUSIONS)
+WORKFLOW_NON_SUCCESS_CONCLUSIONS = (*NON_SUCCESS_WORKFLOW_RUN_CONCLUSIONS, "startup_failure", None)
+FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 
 
 class CoderabbitRetryError(RuntimeError):
@@ -151,6 +156,12 @@ class PullRequestAssessment:
         }
 
 
+@dataclass(frozen=True)
+class RepositoryRetryState:
+    cooldown_active: bool
+    observed_retry_run_ids: frozenset[str]
+
+
 @dataclass
 class AssessmentReport:
     examined: int
@@ -160,6 +171,7 @@ class AssessmentReport:
     decision_reason: str
     selected: PullRequestAssessment | None
     pull_requests: list[PullRequestAssessment]
+    blocking_run_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -168,6 +180,7 @@ class AssessmentReport:
             "live_enabled": self.live_enabled,
             "would_post": self.would_post,
             "decision_reason": self.decision_reason,
+            "blocking_run_id": self.blocking_run_id,
             "selected": self.selected.to_dict() if self.selected is not None else None,
             "pull_requests": [item.to_dict() for item in self.pull_requests],
         }
@@ -181,9 +194,10 @@ class SubmitResult:
     head_sha: str | None = None
     attempt: int | None = None
     comment_id: int | None = None
+    blocking_run_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "submission_status": self.status,
             "reason": self.reason,
             "pr_number": self.pr_number,
@@ -191,6 +205,9 @@ class SubmitResult:
             "attempt": self.attempt,
             "comment_id": self.comment_id,
         }
+        if self.blocking_run_id is not None:
+            result["blocking_run_id"] = self.blocking_run_id
+        return result
 
 
 def parse_iso8601_utc(value: object) -> datetime | None:
@@ -340,17 +357,32 @@ def parse_wait_seconds(text: str | None) -> int | None:
 def body_has_manual_review_request(body: str) -> bool:
     if not isinstance(body, str):
         return False
-    fence: str | None = None
-    for line in body.splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            marker = stripped[:3]
-            if fence is None:
-                fence = marker
-            elif fence == marker:
-                fence = None
+    fence_char: str | None = None
+    fence_len = 0
+    for raw_line in body.splitlines():
+        line = raw_line.rstrip("\r")
+        if fence_char is not None:
+            leading = line.lstrip(" \t")
+            if leading.startswith(fence_char * fence_len):
+                run_len = 0
+                for character in leading:
+                    if character != fence_char:
+                        break
+                    run_len += 1
+                if run_len >= fence_len and leading[run_len:].strip(" \t") == "":
+                    fence_char = None
+                    fence_len = 0
             continue
-        if fence is None and MANUAL_REVIEW_LINE_RE.match(line) is not None:
+        opening = FENCE_OPEN_RE.match(line)
+        if opening is not None:
+            marker = opening.group(1)
+            info = opening.group(2)
+            if marker[0] == "`" and "`" in info:
+                continue
+            fence_char = marker[0]
+            fence_len = len(marker)
+            continue
+        if MANUAL_REVIEW_LINE_RE.match(line) is not None:
             return True
     return False
 
@@ -432,9 +464,10 @@ def _within_cooldown(timestamp: datetime, now: datetime, delta: timedelta) -> bo
     return now - timestamp < delta
 
 
-def scan_repository_retry_state(comments: list[Any], *, now: datetime, config: RetryConfig) -> bool:
+def scan_repository_retry_state_details(comments: list[Any], *, now: datetime, config: RetryConfig) -> RepositoryRetryState:
     delta = timedelta(minutes=config.cooldown_minutes)
     cooldown_active = False
+    observed_retry_run_ids: set[str] = set()
     for comment in comments:
         if not isinstance(comment, dict):
             raise InvalidResponseError("GitHub API returned a non-object issue comment")
@@ -446,6 +479,7 @@ def scan_repository_retry_state(comments: list[Any], *, now: datetime, config: R
                 if created_at is None:
                     raise MalformedRetryStateError("retry state comment has a missing or malformed created_at")
                 for marker in markers:
+                    observed_retry_run_ids.add(marker.run_id)
                     if _within_cooldown(created_at, now, delta) or _within_cooldown(marker.requested_at, now, delta):
                         cooldown_active = True
             continue
@@ -458,7 +492,90 @@ def scan_repository_retry_state(comments: list[Any], *, now: datetime, config: R
             raise InvalidResponseError("manual review request comment has a missing or malformed timestamp")
         if _within_cooldown(timestamp, now, delta):
             cooldown_active = True
-    return cooldown_active
+    return RepositoryRetryState(
+        cooldown_active=cooldown_active,
+        observed_retry_run_ids=frozenset(observed_retry_run_ids),
+    )
+
+
+def scan_repository_retry_state(comments: list[Any], *, now: datetime, config: RetryConfig) -> bool:
+    return scan_repository_retry_state_details(comments, now=now, config=config).cooldown_active
+
+
+def _fetch_workflow_run_jobs(client: Any, run_id: int) -> list[dict[str, Any]]:
+    jobs = client.list_workflow_run_jobs(run_id)
+    if not isinstance(jobs, list):
+        raise InvalidResponseError("GitHub API returned a non-list workflow run jobs payload")
+    for job in jobs:
+        if not isinstance(job, dict):
+            raise InvalidResponseError("GitHub API returned a non-object workflow run job")
+    return jobs
+
+
+def check_recent_submission_runs(
+    client: Any,
+    *,
+    workflow_file: str,
+    current_run_id: int | None,
+    ack_failed_run_id: int,
+    observed_retry_run_ids: set[str] | frozenset[str],
+    branch: str = "main",
+) -> tuple[str | None, int | None]:
+    if isinstance(ack_failed_run_id, bool) or not isinstance(ack_failed_run_id, int) or ack_failed_run_id < 0:
+        raise ValueError("ack_failed_run_id must be a non-negative integer")
+    if current_run_id is not None and (isinstance(current_run_id, bool) or not isinstance(current_run_id, int) or current_run_id <= 0):
+        raise ValueError("current_run_id must be a positive integer or None")
+    runs_by_id: dict[int, dict[str, Any]] = {}
+    for status in WORKFLOW_RUN_QUERY_STATUSES:
+        runs = client.list_workflow_runs(workflow_file, branch=branch, status=status)
+        if not isinstance(runs, list):
+            raise InvalidResponseError("GitHub API returned a non-list workflow runs payload")
+        for run in runs:
+            if not isinstance(run, dict):
+                raise InvalidResponseError("GitHub API returned a non-object workflow run")
+            raw_run_id = run.get("id")
+            if isinstance(raw_run_id, bool) or not isinstance(raw_run_id, int) or raw_run_id <= 0:
+                raise InvalidResponseError("GitHub API returned a workflow run without a valid id")
+            runs_by_id.setdefault(raw_run_id, run)
+    for run_id in sorted(runs_by_id, reverse=True):
+        if current_run_id is not None and run_id == current_run_id:
+            continue
+        run = runs_by_id[run_id]
+        run_status = run.get("status")
+        if not isinstance(run_status, str):
+            raise InvalidResponseError("GitHub API returned a workflow run without a string status")
+        if run_status != "completed" or run_status in ACTIVE_WORKFLOW_RUN_STATUSES:
+            return "submission_run_in_progress", run_id
+        if run_id <= ack_failed_run_id:
+            continue
+        conclusion = run.get("conclusion")
+        if conclusion not in WORKFLOW_NON_SUCCESS_CONCLUSIONS:
+            continue
+        jobs = _fetch_workflow_run_jobs(client, run_id)
+        request_jobs = [job for job in jobs if job.get("name") == "request_review"]
+        assess_jobs = [job for job in jobs if job.get("name") == "assess"]
+        request_job = request_jobs[-1] if request_jobs else None
+        assess_job = assess_jobs[-1] if assess_jobs else None
+        if jobs:
+            if request_job is not None and request_job.get("status") == "completed" and request_job.get("conclusion") == "skipped":
+                continue
+            if (
+                request_job is None
+                and assess_job is not None
+                and assess_job.get("conclusion")
+                in {
+                    "failure",
+                    "cancelled",
+                    "timed_out",
+                }
+            ):
+                continue
+        if request_job is not None and request_job.get("status") == "completed" and request_job.get("conclusion") == "success":
+            continue
+        if str(run_id) in observed_retry_run_ids:
+            continue
+        return "unresolved_submission_attempt", run_id
+    return None, None
 
 
 def _validate_labels(pr: dict[str, Any]) -> list[str] | None:
@@ -586,6 +703,22 @@ def _manual_request_timestamps(comments: list[dict[str, Any]]) -> list[datetime]
     return timestamps
 
 
+def _skip_review_entries(comments: list[dict[str, Any]]) -> list[tuple[datetime, int]]:
+    entries: list[tuple[datetime, int]] = []
+    for comment in comments:
+        if not _is_authentic_coderabbit(comment):
+            continue
+        body = _comment_body(comment)
+        if SKIP_REVIEW_MARKER not in body and SKIP_REVIEW_HEADING not in body:
+            continue
+        timestamp = _comment_observed_at(comment)
+        comment_id = comment.get("id")
+        if timestamp is None or isinstance(comment_id, bool) or not isinstance(comment_id, int) or comment_id <= 0:
+            raise ReviewMetadataError("skip-review notice has a missing or malformed timestamp or id")
+        entries.append((timestamp, comment_id))
+    return entries
+
+
 def _skipped(
     pr_number: int,
     head_sha: str | None,
@@ -652,6 +785,13 @@ def evaluate_pr(
     head_index, head_commit_time = _find_head_commit(commits, head_sha)
     if head_index is None or head_commit_time is None:
         return _skipped(pr_number, head_sha, "unknown_review_state")
+    pr_updated_at_raw = pr.get("updated_at")
+    if pr_updated_at_raw is not None:
+        pr_updated_at = parse_iso8601_utc(pr_updated_at_raw)
+        if pr_updated_at is None:
+            return _skipped(pr_number, head_sha, "unknown_review_state")
+        if now - pr_updated_at < timedelta(minutes=config.settle_minutes):
+            return _skipped(pr_number, head_sha, "pr_recently_updated")
     if now - head_commit_time < timedelta(minutes=config.settle_minutes):
         return _skipped(pr_number, head_sha, "pr_recently_updated")
 
@@ -682,6 +822,8 @@ def evaluate_pr(
 
     for comment in coderabbit_comments:
         body = _comment_body(comment)
+        if SKIP_REVIEW_MARKER in body or SKIP_REVIEW_HEADING in body:
+            continue
         is_rate_limited, _ = extract_rate_limit_text(body)
         if is_rate_limited:
             continue
@@ -718,6 +860,8 @@ def evaluate_pr(
     rate_limit_entries: list[tuple[datetime, int, dict[str, Any], str | None]] = []
     for comment in coderabbit_comments:
         body = _comment_body(comment)
+        if SKIP_REVIEW_MARKER in body or SKIP_REVIEW_HEADING in body:
+            continue
         is_rate_limited, block = extract_rate_limit_text(body)
         if not is_rate_limited:
             continue
@@ -728,7 +872,21 @@ def evaluate_pr(
         rate_limit_entries.append((observed_at, comment_id, comment, block))
     if not rate_limit_entries:
         return _skipped(pr_number, head_sha, "not_rate_limited")
-    observed, rate_limit_comment_id, rate_limit_comment, rate_limit_block = max(rate_limit_entries, key=lambda item: (item[0], item[1]))
+    observed, rate_limit_comment_id, _rate_limit_comment, rate_limit_block = max(rate_limit_entries, key=lambda item: (item[0], item[1]))
+    try:
+        skip_entries = _skip_review_entries(comments)
+    except ReviewMetadataError:
+        return _skipped(pr_number, head_sha, "unknown_review_state")
+    if skip_entries:
+        skip_observed, skip_comment_id = max(skip_entries, key=lambda item: (item[0], item[1]))
+        if (skip_observed, skip_comment_id) >= (observed, rate_limit_comment_id):
+            return _skipped(
+                pr_number,
+                head_sha,
+                "review_skipped_by_coderabbit",
+                observed=observed,
+                comment_id=rate_limit_comment_id,
+            )
     wait_seconds = parse_wait_seconds(rate_limit_block)
     if wait_seconds is None:
         return _skipped(
@@ -739,17 +897,16 @@ def evaluate_pr(
             comment_id=rate_limit_comment_id,
         )
     range_matches = COMMIT_RANGE_RE.findall(rate_limit_block or "")
-    if range_matches:
-        if any(target.lower() != head_sha for _, target in range_matches):
-            return _skipped(
-                pr_number,
-                head_sha,
-                "rate_limit_head_mismatch",
-                observed=observed,
-                wait_seconds=wait_seconds,
-                comment_id=rate_limit_comment_id,
-            )
-    elif head_commit_time > observed:
+    if not range_matches:
+        return _skipped(
+            pr_number,
+            head_sha,
+            "rate_limit_head_unverified",
+            observed=observed,
+            wait_seconds=wait_seconds,
+            comment_id=rate_limit_comment_id,
+        )
+    if any(target.lower() != head_sha for _, target in range_matches):
         return _skipped(
             pr_number,
             head_sha,
@@ -859,13 +1016,37 @@ def assess_repository(
     now: datetime,
     pr_number: int | None = None,
     live_enabled: bool = False,
+    workflow_file: str = "",
+    current_run_id: int | None = None,
+    ack_failed_run_id: int = 0,
 ) -> AssessmentReport:
     validate_repo(repo)
     since = now - timedelta(minutes=max(config.cooldown_minutes * 2, 180))
     repo_comments = client.list_repo_issue_comments(since=since)
     if not isinstance(repo_comments, list):
         raise InvalidResponseError("GitHub API returned a non-list repository issue comments payload")
-    global_cooldown_active = scan_repository_retry_state(repo_comments, now=now, config=config)
+    retry_state = scan_repository_retry_state_details(repo_comments, now=now, config=config)
+    global_cooldown_active = retry_state.cooldown_active
+    if workflow_file:
+        inhibit_reason, blocking_run_id = check_recent_submission_runs(
+            client,
+            workflow_file=workflow_file,
+            current_run_id=current_run_id,
+            ack_failed_run_id=ack_failed_run_id,
+            observed_retry_run_ids=retry_state.observed_retry_run_ids,
+            branch="main",
+        )
+        if inhibit_reason is not None:
+            return AssessmentReport(
+                examined=0,
+                eligible_count=0,
+                live_enabled=live_enabled,
+                would_post=False,
+                decision_reason=inhibit_reason,
+                selected=None,
+                pull_requests=[],
+                blocking_run_id=blocking_run_id,
+            )
     if pr_number is not None:
         pr = client.get_pull(pr_number)
         if not isinstance(pr, dict):
@@ -949,6 +1130,125 @@ def build_retry_comment_body(
     return f"@coderabbitai review\n\n{RETRY_MARKER_PREFIX}v1 {marker} -->"
 
 
+def _pre_post_revalidate(
+    client: Any,
+    *,
+    pr_number: int,
+    expected_head_sha: str,
+    config: RetryConfig,
+    now: datetime,
+    observed: datetime,
+    rate_limit_comment_id: int,
+    workflow_file: str,
+    current_run_id: int | None,
+    ack_failed_run_id: int,
+) -> tuple[str | None, int | None]:
+    since = now - timedelta(minutes=max(config.cooldown_minutes * 2, 180))
+    latest_repo_comments = client.list_repo_issue_comments(since=since)
+    if not isinstance(latest_repo_comments, list):
+        raise InvalidResponseError("GitHub API returned a non-list repository issue comments payload")
+    retry_state = scan_repository_retry_state_details(latest_repo_comments, now=now, config=config)
+    if retry_state.cooldown_active:
+        return "global_cooldown_active", None
+    if workflow_file:
+        inhibit_reason, blocking_run_id = check_recent_submission_runs(
+            client,
+            workflow_file=workflow_file,
+            current_run_id=current_run_id,
+            ack_failed_run_id=ack_failed_run_id,
+            observed_retry_run_ids=retry_state.observed_retry_run_ids,
+            branch="main",
+        )
+        if inhibit_reason is not None:
+            return inhibit_reason, blocking_run_id
+
+    latest_comments = client.list_pull_issue_comments(pr_number)
+    if not isinstance(latest_comments, list):
+        raise InvalidResponseError("GitHub API returned a non-list issue comments payload")
+    for comment in latest_comments:
+        if not isinstance(comment, dict):
+            raise InvalidResponseError("GitHub API returned a non-object issue comment")
+    try:
+        retry_entries = parse_pr_retry_markers(latest_comments)
+    except MalformedRetryStateError:
+        return "malformed_retry_state", None
+    attempts_for_head = 0
+    automated_outstanding = False
+    for marker, comment_created_at in retry_entries:
+        if marker.head_sha != expected_head_sha:
+            continue
+        attempts_for_head += 1
+        if marker.requested_at >= observed or comment_created_at >= observed:
+            automated_outstanding = True
+    if automated_outstanding:
+        return "automated_request_outstanding", None
+    if attempts_for_head >= config.max_attempts_per_head:
+        return "retry_budget_exhausted", None
+    try:
+        manual_timestamps = _manual_request_timestamps(latest_comments)
+    except ReviewMetadataError:
+        return "unknown_review_state", None
+    if any(timestamp >= observed for timestamp in manual_timestamps):
+        return "manual_request_outstanding", None
+    try:
+        skip_entries = _skip_review_entries(latest_comments)
+    except ReviewMetadataError:
+        return "unknown_review_state", None
+    if skip_entries:
+        skip_observed, skip_comment_id = max(skip_entries, key=lambda item: (item[0], item[1]))
+        if (skip_observed, skip_comment_id) >= (observed, rate_limit_comment_id):
+            return "review_skipped_by_coderabbit", None
+    coderabbit_comments = [comment for comment in latest_comments if _is_authentic_coderabbit(comment)]
+    for comment in coderabbit_comments:
+        body = _comment_body(comment)
+        if SKIP_REVIEW_MARKER in body or SKIP_REVIEW_HEADING in body:
+            continue
+        is_rate_limited, _ = extract_rate_limit_text(body)
+        if is_rate_limited:
+            continue
+        if any(marker in body for marker in WALKTHROUGH_IN_PROGRESS_MARKERS):
+            return "coderabbit_review_in_progress", None
+
+    latest_check_runs = client.list_commit_check_runs(expected_head_sha)
+    if not isinstance(latest_check_runs, list):
+        raise InvalidResponseError("GitHub API returned a non-list check runs payload")
+    if _has_active_coderabbit_check_run(latest_check_runs):
+        return "coderabbit_review_in_progress", None
+
+    latest_pr = client.get_pull(pr_number)
+    if not isinstance(latest_pr, dict):
+        raise InvalidResponseError("GitHub API returned a non-object pull request")
+    state = latest_pr.get("state")
+    merged = latest_pr.get("merged")
+    merged_at = latest_pr.get("merged_at")
+    if not isinstance(state, str) or (merged is not None and not isinstance(merged, bool)):
+        return "unknown_review_state", None
+    if state != "open" or merged is True or merged_at is not None:
+        return "pr_not_open", None
+    draft = latest_pr.get("draft")
+    if not isinstance(draft, bool):
+        return "unknown_review_state", None
+    if draft:
+        return "pr_draft", None
+    if _head_sha_from_pr(latest_pr) != expected_head_sha:
+        return "head_sha_changed", None
+    labels = _validate_labels(latest_pr)
+    if labels is None:
+        return "unknown_review_state", None
+    if config.opt_out_label and config.opt_out_label in labels:
+        return "opted_out_label", None
+    if config.require_label and config.require_label not in labels:
+        return "missing_required_label", None
+    updated_at_raw = latest_pr.get("updated_at")
+    if updated_at_raw is not None:
+        updated_at = parse_iso8601_utc(updated_at_raw)
+        if updated_at is None:
+            return "unknown_review_state", None
+        if now - updated_at < timedelta(minutes=config.settle_minutes):
+            return "pr_recently_updated", None
+    return None, None
+
+
 def submit_retry(
     client: Any,
     *,
@@ -957,6 +1257,9 @@ def submit_retry(
     config: RetryConfig,
     now: datetime,
     run_id: str,
+    workflow_file: str = "",
+    current_run_id: int | None = None,
+    ack_failed_run_id: int = 0,
 ) -> SubmitResult:
     if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
         raise ValueError("pr_number must be a positive integer")
@@ -973,13 +1276,30 @@ def submit_retry(
     repo_comments = client.list_repo_issue_comments(since=since)
     if not isinstance(repo_comments, list):
         raise InvalidResponseError("GitHub API returned a non-list repository issue comments payload")
-    global_cooldown_active = scan_repository_retry_state(repo_comments, now=now, config=config)
+    retry_state = scan_repository_retry_state_details(repo_comments, now=now, config=config)
+    if workflow_file:
+        inhibit_reason, blocking_run_id = check_recent_submission_runs(
+            client,
+            workflow_file=workflow_file,
+            current_run_id=current_run_id,
+            ack_failed_run_id=ack_failed_run_id,
+            observed_retry_run_ids=retry_state.observed_retry_run_ids,
+            branch="main",
+        )
+        if inhibit_reason is not None:
+            return SubmitResult(
+                "skipped",
+                inhibit_reason,
+                pr_number,
+                actual_head_sha,
+                blocking_run_id=blocking_run_id,
+            )
     assessment = evaluate_pr(
         pr,
         client=client,
         now=now,
         config=config,
-        global_cooldown_active=global_cooldown_active,
+        global_cooldown_active=retry_state.cooldown_active,
     )
     if assessment.decision != "eligible":
         return SubmitResult("skipped", assessment.reason, pr_number, assessment.head_sha)
@@ -996,6 +1316,26 @@ def submit_retry(
         requested_at=now,
         run_id=run_id,
     )
+    pre_post_reason, blocking_run_id = _pre_post_revalidate(
+        client,
+        pr_number=pr_number,
+        expected_head_sha=expected_head_sha,
+        config=config,
+        now=now,
+        observed=assessment.rate_limit_observed_at,
+        rate_limit_comment_id=assessment.rate_limit_comment_id,
+        workflow_file=workflow_file,
+        current_run_id=current_run_id,
+        ack_failed_run_id=ack_failed_run_id,
+    )
+    if pre_post_reason is not None:
+        return SubmitResult(
+            "skipped",
+            pre_post_reason,
+            pr_number,
+            expected_head_sha,
+            blocking_run_id=blocking_run_id,
+        )
     comment = client.post_issue_comment(pr_number, body)
     if not isinstance(comment, dict):
         raise AmbiguousSubmissionError("GitHub API POST returned an unexpected comment payload; outcome is ambiguous")
@@ -1220,6 +1560,23 @@ class GitHubClient:
         since_text = urllib.parse.quote(format_utc(since), safe=":-Z")
         return self._request_paginated(f"/repos/{self.repo}/issues/comments?sort=created&direction=desc&per_page=100&since={since_text}")
 
+    def list_workflow_runs(self, workflow_file: str, *, branch: str = "main", status: str) -> list[Any]:
+        workflow = urllib.parse.quote(workflow_file, safe="")
+        branch_text = urllib.parse.quote(branch, safe="-._~")
+        status_text = urllib.parse.quote(status, safe="-._~")
+        return self._request_paginated(
+            f"/repos/{self.repo}/actions/workflows/{workflow}/runs?branch={branch_text}&status={status_text}&per_page=100",
+            item_key="workflow_runs",
+        )
+
+    def list_workflow_run_jobs(self, run_id: int) -> list[Any]:
+        if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+            raise ValueError("run_id must be a positive integer")
+        return self._request_paginated(
+            f"/repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=100",
+            item_key="jobs",
+        )
+
     def post_issue_comment(self, pr_number: int, body: str) -> dict[str, Any]:
         path = f"/repos/{self.repo}/issues/{pr_number}/comments"
         payload, _ = self._request_json(
@@ -1254,6 +1611,8 @@ def render_report(report: AssessmentReport) -> str:
     else:
         lines.append("Selected: none")
     lines.append(f"would_post={'true' if report.would_post else 'false'} decision_reason={report.decision_reason}")
+    if report.blocking_run_id is not None:
+        lines.append(f"blocking_run_id={report.blocking_run_id}")
     return "\n".join(lines)
 
 
@@ -1289,6 +1648,9 @@ def build_parser() -> argparse.ArgumentParser:
         target.add_argument("--settle-minutes", type=_non_negative_int, default=10)
         target.add_argument("--opt-out-label", default="coderabbit:skip")
         target.add_argument("--require-label", default="")
+        target.add_argument("--workflow-file", default="")
+        target.add_argument("--current-run-id", type=_positive_int, default=None)
+        target.add_argument("--ack-failed-run-id", type=_non_negative_int, default=0)
         target.add_argument("--json", action="store_true")
 
     assess_parser = subparsers.add_parser("assess", help="Assess pull requests without posting comments")
@@ -1329,6 +1691,9 @@ def _main_assess(args: argparse.Namespace) -> int:
             now=datetime.now(UTC),
             pr_number=args.pr_number,
             live_enabled=live_enabled,
+            workflow_file=args.workflow_file,
+            current_run_id=args.current_run_id,
+            ack_failed_run_id=args.ack_failed_run_id,
         )
     except (CoderabbitRetryError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
@@ -1366,15 +1731,47 @@ def _main_assess(args: argparse.Namespace) -> int:
     return 0
 
 
+def _emit_submit_json(payload: dict[str, Any]) -> None:
+    print(json.dumps(payload, sort_keys=True))
+
+
+def _refuse_submit(args: argparse.Namespace, reason: str, message: str) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    if args.json:
+        _emit_submit_json({"pr_number": args.pr_number, "reason": reason, "submission_status": "refused"})
+    else:
+        print('submission_status="refused"')
+    return 2
+
+
 def _main_submit(args: argparse.Namespace) -> int:
     if not args.execute:
-        print("error: --execute is required to submit a review request", file=sys.stderr)
-        print('submission_status="refused"')
-        return 2
+        return _refuse_submit(args, "execute_required", "--execute is required to submit a review request")
     if os.environ.get("CODERABBIT_RETRY_ENABLED") != "true":
-        print("error: CODERABBIT_RETRY_ENABLED must be 'true'; refusing to post", file=sys.stderr)
-        print('submission_status="refused"')
-        return 2
+        return _refuse_submit(args, "automation_disabled", "CODERABBIT_RETRY_ENABLED must be 'true'; refusing to post")
+    event_name = os.environ.get("EVENT_NAME", "")
+    in_gha = os.environ.get("GITHUB_ACTIONS") == "true"
+    if in_gha or event_name:
+        if event_name == "workflow_dispatch":
+            if os.environ.get("DISPATCH_MODE") != "live":
+                return _refuse_submit(
+                    args,
+                    "dispatch_mode_not_live",
+                    "workflow_dispatch submission requires DISPATCH_MODE=live; refusing to post",
+                )
+        elif event_name == "schedule":
+            if os.environ.get("SCHEDULE_ENABLED") != "true":
+                return _refuse_submit(
+                    args,
+                    "schedule_not_enabled",
+                    "scheduled submission requires SCHEDULE_ENABLED=true; refusing to post",
+                )
+        else:
+            return _refuse_submit(
+                args,
+                "unsupported_event_name",
+                "unsupported workflow event for submission; refusing to post",
+            )
     try:
         repo = validate_repo(args.repo)
         if SHA_RE.fullmatch(args.expected_head_sha) is None:
@@ -1388,49 +1785,52 @@ def _main_submit(args: argparse.Namespace) -> int:
             config=config,
             now=datetime.now(UTC),
             run_id=os.environ.get("GITHUB_RUN_ID") or "local",
+            workflow_file=args.workflow_file,
+            current_run_id=args.current_run_id,
+            ack_failed_run_id=args.ack_failed_run_id,
         )
     except AmbiguousSubmissionError as error:
         print(f"error: {error}", file=sys.stderr)
-        print('submission_status="ambiguous"')
         if args.json:
-            print(
-                json.dumps(
-                    {
-                        "submission_status": "ambiguous",
-                        "reason": "ambiguous_submission",
-                        "pr_number": args.pr_number,
-                    },
-                    sort_keys=True,
-                )
+            _emit_submit_json(
+                {
+                    "pr_number": args.pr_number,
+                    "reason": "ambiguous_submission",
+                    "submission_status": "ambiguous",
+                }
             )
+        else:
+            print('submission_status="ambiguous"')
         return 3
     except (CoderabbitRetryError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
-        print('submission_status="failed"')
         if args.json:
-            print(
-                json.dumps(
-                    {
-                        "submission_status": "failed",
-                        "reason": "api_or_state_error",
-                        "pr_number": args.pr_number,
-                    },
-                    sort_keys=True,
-                )
+            _emit_submit_json(
+                {
+                    "pr_number": args.pr_number,
+                    "reason": "api_or_state_error",
+                    "submission_status": "failed",
+                }
             )
+        else:
+            print('submission_status="failed"')
         return 2
     if result.status == "posted":
-        print('submission_status="posted"')
-        print(f"pr_number={result.pr_number} head_sha={result.head_sha} attempt={result.attempt}")
-        if result.comment_id is not None:
-            print(f"comment_id={result.comment_id}")
         if args.json:
-            print(json.dumps(result.to_dict(), sort_keys=True))
+            _emit_submit_json(result.to_dict())
+        else:
+            print('submission_status="posted"')
+            print(f"pr_number={result.pr_number} head_sha={result.head_sha} attempt={result.attempt}")
+            if result.comment_id is not None:
+                print(f"comment_id={result.comment_id}")
         return 0
-    print(f"revalidation_skipped:{result.reason}")
-    print('submission_status="skipped"')
     if args.json:
-        print(json.dumps(result.to_dict(), sort_keys=True))
+        _emit_submit_json(result.to_dict())
+    else:
+        print(f"revalidation_skipped:{result.reason}")
+        if result.blocking_run_id is not None:
+            print(f"blocking_run_id={result.blocking_run_id}")
+        print('submission_status="skipped"')
     return 0
 
 

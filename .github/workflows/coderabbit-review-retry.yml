@@ -42,6 +42,7 @@ jobs:
       contents: read
       pull-requests: read
       checks: read
+      actions: read
     outputs:
       should_post: ${{ steps.assess.outputs.should_post }}
       selected_pr: ${{ steps.assess.outputs.selected_pr }}
@@ -69,6 +70,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           CODERABBIT_RETRY_ENABLED: ${{ vars.CODERABBIT_RETRY_ENABLED || 'false' }}
           SCHEDULE_ENABLED: ${{ vars.CODERABBIT_RETRY_SCHEDULE_ENABLED || 'false' }}
+          WORKFLOW_FILE: coderabbit-review-retry.yml
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          ACK_FAILED_RUN_ID: ${{ vars.CODERABBIT_RETRY_ACK_FAILED_RUN_ID || '0' }}
           COOLDOWN_MINUTES: ${{ vars.CODERABBIT_RETRY_COOLDOWN_MINUTES || '65' }}
           MAX_ATTEMPTS_PER_HEAD: ${{ vars.CODERABBIT_RETRY_MAX_ATTEMPTS_PER_HEAD || '3' }}
           SETTLE_MINUTES: ${{ vars.CODERABBIT_RETRY_SETTLE_MINUTES || '10' }}
@@ -76,6 +80,10 @@ jobs:
           REQUIRE_LABEL: ${{ vars.CODERABBIT_RETRY_REQUIRE_LABEL || '' }}
         run: |
           set -euo pipefail
+          if [[ ! "$ACK_FAILED_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::ACK_FAILED_RUN_ID must be a non-negative integer." >&2
+            exit 1
+          fi
           if [ -n "$PR_NUMBER" ]; then
             if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
               echo "::error::PR_NUMBER must be a positive integer." >&2
@@ -99,6 +107,9 @@ jobs:
             --settle-minutes "$SETTLE_MINUTES" \
             --opt-out-label "$OPT_OUT_LABEL" \
             --require-label "$REQUIRE_LABEL" \
+            --workflow-file "$WORKFLOW_FILE" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --ack-failed-run-id "$ACK_FAILED_RUN_ID" \
             --live-enabled "$live_enabled" \
             --github-output "$GITHUB_OUTPUT"
 
@@ -117,6 +128,7 @@ jobs:
       contents: read
       pull-requests: write
       checks: read
+      actions: read
     steps:
       - name: Check out trusted main
         uses: actions/checkout@v7.0.1
@@ -133,9 +145,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CODERABBIT_RETRY_ENABLED: ${{ vars.CODERABBIT_RETRY_ENABLED || 'false' }}
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ inputs.mode || '' }}
+          SCHEDULE_ENABLED: ${{ vars.CODERABBIT_RETRY_SCHEDULE_ENABLED || 'false' }}
           REPO: ${{ github.repository }}
           SELECTED_PR: ${{ needs.assess.outputs.selected_pr }}
           SELECTED_HEAD_SHA: ${{ needs.assess.outputs.selected_head_sha }}
+          WORKFLOW_FILE: coderabbit-review-retry.yml
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          ACK_FAILED_RUN_ID: ${{ vars.CODERABBIT_RETRY_ACK_FAILED_RUN_ID || '0' }}
           COOLDOWN_MINUTES: ${{ vars.CODERABBIT_RETRY_COOLDOWN_MINUTES || '65' }}
           MAX_ATTEMPTS_PER_HEAD: ${{ vars.CODERABBIT_RETRY_MAX_ATTEMPTS_PER_HEAD || '3' }}
           SETTLE_MINUTES: ${{ vars.CODERABBIT_RETRY_SETTLE_MINUTES || '10' }}
@@ -143,6 +161,10 @@ jobs:
           REQUIRE_LABEL: ${{ vars.CODERABBIT_RETRY_REQUIRE_LABEL || '' }}
         run: |
           set -euo pipefail
+          if [[ ! "$ACK_FAILED_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::ACK_FAILED_RUN_ID must be a non-negative integer." >&2
+            exit 1
+          fi
           if [[ ! "$SELECTED_PR" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::SELECTED_PR must be a positive integer." >&2
             exit 1
@@ -160,4 +182,7 @@ jobs:
             --max-attempts-per-head "$MAX_ATTEMPTS_PER_HEAD" \
             --settle-minutes "$SETTLE_MINUTES" \
             --opt-out-label "$OPT_OUT_LABEL" \
-            --require-label "$REQUIRE_LABEL"
+            --require-label "$REQUIRE_LABEL" \
+            --workflow-file "$WORKFLOW_FILE" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --ack-failed-run-id "$ACK_FAILED_RUN_ID"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import re
 import urllib.error
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -81,8 +82,9 @@ def make_pr(
     merged_at: str | None = None,
     title: str = "",
     body: str = "",
+    updated_at: datetime | str | None = None,
 ) -> dict[str, Any]:
-    return {
+    pr: dict[str, Any] = {
         "number": number,
         "state": state,
         "draft": draft,
@@ -93,6 +95,9 @@ def make_pr(
         "title": title,
         "body": body,
     }
+    if updated_at is not None:
+        pr["updated_at"] = updated_at if isinstance(updated_at, str) else iso(updated_at)
+    return pr
 
 
 def make_comment(
@@ -187,6 +192,14 @@ class FakeGitHubClient:
         self.post_created_at = NOW
         self.calls: list[str] = []
         self._next_comment_id = 900000
+        self.get_pull_sequence: list[dict[str, Any]] = []
+        self.repo_comments_sequence: list[list[dict[str, Any]]] = []
+        self.pr_comments_sequence: dict[int, list[list[dict[str, Any]]]] = {}
+        self.check_runs_sequence: list[list[dict[str, Any]]] = []
+        self.workflow_runs: list[dict[str, Any]] = []
+        self.workflow_run_jobs: dict[int, list[dict[str, Any]]] = {}
+        self.workflow_runs_visible_after_query_call: int | None = None
+        self._workflow_run_query_calls = 0
 
     def _raise_list_error(self) -> None:
         if self.list_error is not None:
@@ -195,6 +208,8 @@ class FakeGitHubClient:
     def get_pull(self, pr_number: int) -> dict[str, Any]:
         self.calls.append("get_pull")
         self._raise_list_error()
+        if self.get_pull_sequence:
+            return copy.deepcopy(self.get_pull_sequence.pop(0))
         return copy.deepcopy(self.pulls[pr_number])
 
     def list_open_pull_requests(self) -> list[dict[str, Any]]:
@@ -215,16 +230,46 @@ class FakeGitHubClient:
     def list_pull_issue_comments(self, pr_number: int) -> list[dict[str, Any]]:
         self.calls.append("list_pull_issue_comments")
         self._raise_list_error()
+        sequence = self.pr_comments_sequence.get(pr_number)
+        if sequence:
+            return copy.deepcopy(sequence.pop(0))
         return copy.deepcopy(self.comments.get(pr_number, []))
 
     def list_commit_check_runs(self, head_sha: str) -> list[dict[str, Any]]:
         self.calls.append("list_commit_check_runs")
         self._raise_list_error()
+        if self.check_runs_sequence:
+            return copy.deepcopy(self.check_runs_sequence.pop(0))
         return copy.deepcopy(self.check_runs.get(head_sha, []))
+
+    def list_workflow_runs(self, workflow_file: str, *, branch: str = "main", status: str) -> list[dict[str, Any]]:
+        self.calls.append("list_workflow_runs")
+        self._raise_list_error()
+        self._workflow_run_query_calls += 1
+        if (
+            self.workflow_runs_visible_after_query_call is not None
+            and self._workflow_run_query_calls < self.workflow_runs_visible_after_query_call
+        ):
+            return []
+        runs = []
+        for run in self.workflow_runs:
+            run_branch = run.get("head_branch")
+            if run_branch is not None and run_branch != branch:
+                continue
+            if status == run.get("status") or status == run.get("conclusion"):
+                runs.append(copy.deepcopy(run))
+        return runs
+
+    def list_workflow_run_jobs(self, run_id: int) -> list[dict[str, Any]]:
+        self.calls.append("list_workflow_run_jobs")
+        self._raise_list_error()
+        return copy.deepcopy(self.workflow_run_jobs.get(run_id, []))
 
     def list_repo_issue_comments(self, since: datetime) -> list[dict[str, Any]]:
         self.calls.append("list_repo_issue_comments")
         self._raise_list_error()
+        if self.repo_comments_sequence:
+            return copy.deepcopy(self.repo_comments_sequence.pop(0))
         result = []
         for comment in self.repo_comments:
             timestamp = cr.parse_iso8601_utc(comment.get("updated_at") or comment.get("created_at"))
@@ -272,12 +317,15 @@ def add_rate_limit_comment(
     observed_at: datetime = NOW - timedelta(hours=2),
     wait_text: str = DEFAULT_WAIT,
     target_sha: str | None = None,
+    head_sha: str = HEAD,
+    bind_head: bool = True,
     body: str | None = None,
     user: dict[str, Any] = CODERABBIT_USER,
     repo_wide: bool = True,
 ) -> dict[str, Any]:
     if body is None:
-        body = rate_limit_body(wait_text, target_sha=target_sha)
+        effective_target_sha = target_sha if target_sha is not None else (head_sha if bind_head else None)
+        body = rate_limit_body(wait_text, target_sha=effective_target_sha)
     comment = make_comment(
         comment_id,
         user,
@@ -298,6 +346,7 @@ def add_retry_comment(
     observed_at: datetime = NOW - timedelta(hours=2),
     requested_at: datetime | None = None,
     created_at: datetime | None = None,
+    run_id: str = "42",
     user: dict[str, Any] = ACTIONS_USER,
     body: str | None = None,
     repo_wide: bool = True,
@@ -313,6 +362,7 @@ def add_retry_comment(
             rate_limit_comment_id=1001,
             observed_at=observed_at,
             requested_at=requested_at,
+            run_id=run_id,
         )
     comment = make_comment(
         comment_id,
@@ -332,6 +382,7 @@ def setup_pr(
     observed_at: datetime = NOW - timedelta(hours=2),
     wait_text: str = DEFAULT_WAIT,
     target_sha: str | None = None,
+    bind_rate_limit_head: bool = True,
     head_commit_time: datetime | None = None,
     labels: list[str] | None = None,
     draft: bool = False,
@@ -347,7 +398,9 @@ def setup_pr(
     check_runs: list[dict[str, Any]] | None = None,
     title: str = "",
     body: str = "",
+    pr_updated_at: datetime | str | None = None,
 ) -> dict[str, Any]:
+    effective_updated_at: datetime | str = pr_updated_at if pr_updated_at is not None else observed_at + timedelta(minutes=5)
     pr = make_pr(
         number,
         head_sha,
@@ -358,6 +411,7 @@ def setup_pr(
         merged_at=merged_at,
         title=title,
         body=body,
+        updated_at=effective_updated_at,
     )
     client.pulls[number] = pr
     if commits is None:
@@ -371,13 +425,15 @@ def setup_pr(
             add_comment(client, number, copy.deepcopy(comment))
     if rate_limit:
         cid = rate_limit_comment_id if rate_limit_comment_id is not None else 1000 + number
+        effective_target_sha = target_sha if target_sha is not None else (head_sha if bind_rate_limit_head else None)
         add_rate_limit_comment(
             client,
             number,
             comment_id=cid,
             observed_at=observed_at,
             wait_text=wait_text,
-            target_sha=target_sha,
+            target_sha=effective_target_sha,
+            bind_head=bind_rate_limit_head,
             body=rate_limit_body_override,
         )
     if check_runs is not None:
@@ -392,6 +448,9 @@ def assess_single(
     now: datetime = NOW,
     config: cr.RetryConfig | None = None,
     live_enabled: bool = True,
+    workflow_file: str = "",
+    current_run_id: int | None = None,
+    ack_failed_run_id: int = 0,
 ) -> cr.AssessmentReport:
     return cr.assess_repository(
         client,
@@ -400,6 +459,9 @@ def assess_single(
         now=now,
         pr_number=pr_number,
         live_enabled=live_enabled,
+        workflow_file=workflow_file,
+        current_run_id=current_run_id,
+        ack_failed_run_id=ack_failed_run_id,
     )
 
 
@@ -409,6 +471,9 @@ def assess_all(
     now: datetime = NOW,
     config: cr.RetryConfig | None = None,
     live_enabled: bool = True,
+    workflow_file: str = "",
+    current_run_id: int | None = None,
+    ack_failed_run_id: int = 0,
 ) -> cr.AssessmentReport:
     return cr.assess_repository(
         client,
@@ -416,6 +481,9 @@ def assess_all(
         config=config or cr.RetryConfig(),
         now=now,
         live_enabled=live_enabled,
+        workflow_file=workflow_file,
+        current_run_id=current_run_id,
+        ack_failed_run_id=ack_failed_run_id,
     )
 
 
@@ -472,6 +540,37 @@ class RouterOpener:
 
 def link_next(url: str) -> str:
     return f'<{url}>; rel="next", <{url}&page=99>; rel="last"'
+
+
+WORKFLOW_FILE = "coderabbit-review-retry.yml"
+
+
+def make_job(name: str, *, status: str = "completed", conclusion: str | None = "success") -> dict[str, Any]:
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def add_workflow_run(
+    client: FakeGitHubClient,
+    run_id: int,
+    *,
+    status: str = "completed",
+    conclusion: str | None = "failure",
+    jobs: list[dict[str, Any]] | None = None,
+    branch: str = "main",
+) -> dict[str, Any]:
+    run = {"id": run_id, "status": status, "conclusion": conclusion, "head_branch": branch}
+    client.workflow_runs.append(run)
+    if jobs is not None:
+        client.workflow_run_jobs[run_id] = copy.deepcopy(jobs)
+    return run
+
+
+def set_valid_submit_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODERABBIT_RETRY_ENABLED", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("DISPATCH_MODE", "live")
+    monkeypatch.setenv("SCHEDULE_ENABLED", "false")
 
 
 # 1. Eligible rate-limited PR becomes retryable after baseline 65m cooldown.
@@ -953,7 +1052,7 @@ def test_submit_cli_logs_revalidation_skip_without_posting(monkeypatch: pytest.M
     setup_pr(fake, 1)
     fake.pulls[1] = make_pr(1, OTHER_HEAD)
     monkeypatch.setattr(cr, "GitHubClient", lambda **kwargs: fake)
-    monkeypatch.setenv("CODERABBIT_RETRY_ENABLED", "true")
+    set_valid_submit_environment(monkeypatch)
     exit_code = cr.main(
         [
             "submit",
@@ -1324,6 +1423,26 @@ def test_github_client_repo_comment_scan_uses_expected_query() -> None:
     assert "token" not in url
 
 
+def test_github_client_workflow_run_endpoints() -> None:
+    opener = RouterOpener(
+        [
+            FakeResponse({"workflow_runs": [{"id": 1}]}, link=link_next("https://api.github.com/workflow-runs?page=2")),
+            FakeResponse({"workflow_runs": [{"id": 2}]}),
+            FakeResponse({"jobs": [{"name": "request_review"}]}),
+        ]
+    )
+    client = cr.GitHubClient("token", "o/r", opener=opener)
+    assert client.list_workflow_runs(WORKFLOW_FILE, status="failure") == [{"id": 1}, {"id": 2}]
+    assert client.list_workflow_run_jobs(500) == [{"name": "request_review"}]
+    runs_url = opener.requests[0].full_url
+    assert "/repos/o/r/actions/workflows/coderabbit-review-retry.yml/runs?" in runs_url
+    assert "branch=main" in runs_url
+    assert "status=failure" in runs_url
+    assert "per_page=100" in runs_url
+    jobs_url = opener.requests[2].full_url
+    assert jobs_url.endswith("/repos/o/r/actions/runs/500/jobs?per_page=100")
+
+
 def test_cross_origin_next_link_raises_invalid_response_without_second_request() -> None:
     opener = RouterOpener(
         [
@@ -1434,7 +1553,7 @@ def test_submit_reports_ambiguous_submission_without_resubmitting(
     setup_pr(fake, 1)
     fake.post_error = cr.AmbiguousSubmissionError("ambiguous outcome")
     monkeypatch.setattr(cr, "GitHubClient", lambda **kwargs: fake)
-    monkeypatch.setenv("CODERABBIT_RETRY_ENABLED", "true")
+    set_valid_submit_environment(monkeypatch)
     exit_code = cr.main(
         [
             "submit",
@@ -1613,6 +1732,696 @@ def test_untrusted_pr_content_is_not_leaked_or_treated_as_manual_request(
     assert fake.post_attempts == 0
 
 
+# Pre-POST submission revalidation and cross-run inhibition regressions.
+def test_submit_success_get_pull_is_immediately_before_post() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+    )
+    assert result.status == "posted"
+    assert client.calls.count("post_issue_comment") == 1
+    post_index = client.calls.index("post_issue_comment")
+    assert post_index > 0
+    assert client.calls[post_index - 1] == "get_pull"
+
+
+def test_submit_pre_post_revalidation_skips_head_change_during_submit() -> None:
+    client = FakeGitHubClient()
+    initial_pr = setup_pr(client, 1)
+    changed_pr = copy.deepcopy(initial_pr)
+    changed_pr["head"]["sha"] = OTHER_HEAD
+    client.get_pull_sequence = [copy.deepcopy(initial_pr), changed_pr]
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+    )
+    assert result.status == "skipped"
+    assert result.reason == "head_sha_changed"
+    assert client.post_attempts == 0
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected_reason"),
+    [
+        ({"draft": True}, "pr_draft"),
+        ({"state": "closed"}, "pr_not_open"),
+        ({"labels": [{"name": "coderabbit:skip"}]}, "opted_out_label"),
+    ],
+)
+def test_submit_pre_post_revalidation_skips_pr_state_changes(changes: dict[str, Any], expected_reason: str) -> None:
+    client = FakeGitHubClient()
+    initial_pr = setup_pr(client, 1)
+    changed_pr = copy.deepcopy(initial_pr)
+    changed_pr.update(changes)
+    client.get_pull_sequence = [copy.deepcopy(initial_pr), changed_pr]
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+    )
+    assert result.status == "skipped"
+    assert result.reason == expected_reason
+    assert client.post_attempts == 0
+
+
+def test_submit_pre_post_revalidation_detects_new_global_cooldown_comment() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    initial_repo_comments = copy.deepcopy(client.repo_comments)
+    cooldown_comment = make_comment(
+        6501,
+        HUMAN_USER,
+        "@coderabbitai review",
+        NOW - timedelta(minutes=20),
+        issue_number=999,
+    )
+    client.repo_comments_sequence = [initial_repo_comments, initial_repo_comments + [cooldown_comment]]
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+    )
+    assert result.status == "skipped"
+    assert result.reason == "global_cooldown_active"
+    assert client.post_attempts == 0
+
+
+def test_submit_pre_post_revalidation_detects_new_active_check_run() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    client.check_runs_sequence = [
+        [],
+        [{"name": "CodeRabbit", "status": "in_progress", "app": {"slug": "coderabbitai"}}],
+    ]
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+    )
+    assert result.status == "skipped"
+    assert result.reason == "coderabbit_review_in_progress"
+    assert client.post_attempts == 0
+
+
+def test_submit_pre_post_revalidation_rechecks_pr_comments() -> None:
+    added_comments = [
+        (
+            make_comment(6601, HUMAN_USER, "@coderabbitai review", NOW - timedelta(minutes=10), issue_number=1),
+            "manual_request_outstanding",
+        ),
+        (
+            make_comment(
+                6602,
+                CODERABBIT_USER,
+                f"{cr.SKIP_REVIEW_MARKER}\n{cr.SKIP_REVIEW_HEADING}",
+                NOW - timedelta(minutes=10),
+                issue_number=1,
+            ),
+            "review_skipped_by_coderabbit",
+        ),
+        (
+            make_comment(
+                6603,
+                ACTIONS_USER,
+                retry_marker_body(
+                    attempt=1,
+                    head_sha=HEAD,
+                    rate_limit_comment_id=1001,
+                    observed_at=NOW - timedelta(hours=2),
+                    requested_at=NOW - timedelta(minutes=10),
+                    run_id="77",
+                ),
+                NOW - timedelta(minutes=10),
+                issue_number=1,
+            ),
+            "automated_request_outstanding",
+        ),
+        (
+            make_comment(
+                6604,
+                CODERABBIT_USER,
+                "<!-- walkthrough_in_progress -->\nCurrently processing new changes",
+                NOW - timedelta(minutes=10),
+                issue_number=1,
+            ),
+            "coderabbit_review_in_progress",
+        ),
+    ]
+    for added_comment, expected_reason in added_comments:
+        client = FakeGitHubClient()
+        setup_pr(client, 1)
+        initial_comments = copy.deepcopy(client.comments[1])
+        updated_comments = copy.deepcopy(initial_comments) + [copy.deepcopy(added_comment)]
+        client.pr_comments_sequence = {1: [initial_comments, updated_comments]}
+        result = cr.submit_retry(
+            client,
+            pr_number=1,
+            expected_head_sha=HEAD,
+            config=cr.RetryConfig(),
+            now=NOW,
+            run_id="42",
+        )
+        assert result.status == "skipped"
+        assert result.reason == expected_reason
+        assert client.post_attempts == 0
+
+
+def test_submit_pre_post_revalidation_rechecks_workflow_inhibition() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    add_workflow_run(
+        client,
+        700,
+        status="completed",
+        conclusion="failure",
+        jobs=[make_job("assess"), make_job("request_review", conclusion="failure")],
+    )
+    client.workflow_runs_visible_after_query_call = len(cr.WORKFLOW_RUN_QUERY_STATUSES) + 1
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+        workflow_file=WORKFLOW_FILE,
+        current_run_id=701,
+    )
+    assert result.status == "skipped"
+    assert result.reason == "unresolved_submission_attempt"
+    assert result.blocking_run_id == 700
+    assert client.post_attempts == 0
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
+def test_failed_request_review_run_without_receipt_inhibits_assess_and_submit(conclusion: str) -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    add_workflow_run(
+        client,
+        500,
+        status="completed",
+        conclusion=conclusion,
+        jobs=[make_job("assess"), make_job("request_review", conclusion=conclusion)],
+    )
+    report = assess_single(client, 1, workflow_file=WORKFLOW_FILE, current_run_id=600)
+    assert report.selected is None
+    assert report.would_post is False
+    assert report.decision_reason == "unresolved_submission_attempt"
+    assert report.blocking_run_id == 500
+    assert client.post_attempts == 0
+
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="600",
+        workflow_file=WORKFLOW_FILE,
+        current_run_id=600,
+    )
+    assert result.status == "skipped"
+    assert result.reason == "unresolved_submission_attempt"
+    assert result.blocking_run_id == 500
+    assert result.to_dict()["blocking_run_id"] == 500
+    assert client.post_attempts == 0
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        [make_job("assess", conclusion="failure"), make_job("request_review", conclusion="skipped")],
+        [make_job("assess", conclusion="failure")],
+    ],
+)
+def test_failed_read_only_assess_run_does_not_inhibit(jobs: list[dict[str, Any]]) -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    add_workflow_run(client, 501, status="completed", conclusion="failure", jobs=jobs)
+    report = assess_single(client, 1, workflow_file=WORKFLOW_FILE, current_run_id=600)
+    assert report.selected is not None
+    assert report.decision_reason == "selected_for_retry"
+
+
+def test_failed_request_review_run_with_visible_comment_receipt_is_reconciled() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1, observed_at=NOW - timedelta(hours=2))
+    add_workflow_run(
+        client,
+        502,
+        status="completed",
+        conclusion="failure",
+        jobs=[make_job("assess"), make_job("request_review", conclusion="failure")],
+    )
+    add_retry_comment(
+        client,
+        1,
+        comment_id=2101,
+        head_sha=HEAD,
+        attempt=1,
+        observed_at=NOW - timedelta(hours=2),
+        requested_at=NOW - timedelta(minutes=150),
+        created_at=NOW - timedelta(minutes=150),
+        run_id="502",
+    )
+    report = assess_single(client, 1, workflow_file=WORKFLOW_FILE, current_run_id=600)
+    assert report.selected is not None
+    assert report.decision_reason == "selected_for_retry"
+    assert report.selected.attempts_for_head == 1
+
+    client_outstanding = FakeGitHubClient()
+    setup_pr(client_outstanding, 1, observed_at=NOW - timedelta(hours=2))
+    add_workflow_run(
+        client_outstanding,
+        503,
+        status="completed",
+        conclusion="failure",
+        jobs=[make_job("assess"), make_job("request_review", conclusion="failure")],
+    )
+    add_retry_comment(
+        client_outstanding,
+        1,
+        comment_id=2102,
+        head_sha=HEAD,
+        attempt=1,
+        observed_at=NOW - timedelta(hours=2),
+        requested_at=NOW - timedelta(minutes=30),
+        created_at=NOW - timedelta(minutes=30),
+        run_id="503",
+    )
+    report_outstanding = assess_single(client_outstanding, 1, workflow_file=WORKFLOW_FILE, current_run_id=600)
+    assert report_outstanding.decision_reason == "automated_request_outstanding"
+
+
+def test_ack_failed_run_id_clears_older_inhibition_and_newer_trips_again() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    add_workflow_run(
+        client,
+        510,
+        status="completed",
+        conclusion="failure",
+        jobs=[make_job("assess"), make_job("request_review", conclusion="failure")],
+    )
+    add_workflow_run(
+        client,
+        520,
+        status="completed",
+        conclusion="failure",
+        jobs=[make_job("assess"), make_job("request_review", conclusion="failure")],
+    )
+    acked_report = assess_single(
+        client,
+        1,
+        workflow_file=WORKFLOW_FILE,
+        current_run_id=600,
+        ack_failed_run_id=520,
+    )
+    assert acked_report.selected is not None
+    assert acked_report.decision_reason == "selected_for_retry"
+
+    newer_report = assess_single(
+        client,
+        1,
+        workflow_file=WORKFLOW_FILE,
+        current_run_id=600,
+        ack_failed_run_id=510,
+    )
+    assert newer_report.selected is None
+    assert newer_report.decision_reason == "unresolved_submission_attempt"
+    assert newer_report.blocking_run_id == 520
+
+
+def test_active_overlapping_workflow_run_inhibits_but_current_run_is_ignored() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    add_workflow_run(
+        client,
+        530,
+        status="in_progress",
+        conclusion=None,
+        jobs=[make_job("assess", status="in_progress", conclusion=None)],
+    )
+    report = assess_single(client, 1, workflow_file=WORKFLOW_FILE, current_run_id=600)
+    assert report.selected is None
+    assert report.decision_reason == "submission_run_in_progress"
+    assert report.blocking_run_id == 530
+    assert "list_workflow_run_jobs" not in client.calls
+
+    acked_active_report = assess_single(
+        client,
+        1,
+        workflow_file=WORKFLOW_FILE,
+        current_run_id=600,
+        ack_failed_run_id=999,
+    )
+    assert acked_active_report.selected is None
+    assert acked_active_report.decision_reason == "submission_run_in_progress"
+    assert acked_active_report.blocking_run_id == 530
+
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="600",
+        workflow_file=WORKFLOW_FILE,
+        current_run_id=600,
+    )
+    assert result.status == "skipped"
+    assert result.reason == "submission_run_in_progress"
+    assert result.blocking_run_id == 530
+    assert client.post_attempts == 0
+
+    current_run_report = assess_single(client, 1, workflow_file=WORKFLOW_FILE, current_run_id=530)
+    assert current_run_report.selected is not None
+
+
+def test_unbound_rate_limit_notice_with_newer_commit_is_unverified() -> None:
+    client = FakeGitHubClient()
+    setup_pr(
+        client,
+        1,
+        observed_at=NOW - timedelta(hours=2),
+        bind_rate_limit_head=False,
+        head_commit_time=NOW - timedelta(hours=1),
+    )
+    report = assess_single(client, 1)
+    assert report.selected is None
+    assert report.pull_requests[0].reason == "rate_limit_head_unverified"
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+    )
+    assert result.status == "skipped"
+    assert result.reason == "rate_limit_head_unverified"
+    assert client.post_attempts == 0
+
+
+def test_recent_pr_updated_at_skips_even_with_old_commit_and_matching_range() -> None:
+    client = FakeGitHubClient()
+    setup_pr(
+        client,
+        1,
+        observed_at=NOW - timedelta(hours=2),
+        head_commit_time=NOW - timedelta(days=1),
+        pr_updated_at=NOW - timedelta(minutes=3),
+    )
+    report = assess_single(client, 1)
+    assert report.selected is None
+    assert report.pull_requests[0].reason == "pr_recently_updated"
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+    )
+    assert result.status == "skipped"
+    assert result.reason == "pr_recently_updated"
+    assert client.post_attempts == 0
+
+
+def test_malformed_pr_updated_at_is_unknown_review_state() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1, pr_updated_at="not-a-timestamp")
+    report = assess_single(client, 1)
+    assert report.selected is None
+    assert report.pull_requests[0].reason == "unknown_review_state"
+
+
+def test_newer_skip_review_notice_supersedes_rate_limit_notice() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    add_comment(
+        client,
+        1,
+        make_comment(
+            6701,
+            CODERABBIT_USER,
+            f"{cr.SKIP_REVIEW_MARKER}\n{cr.SKIP_REVIEW_HEADING}",
+            NOW - timedelta(minutes=30),
+            issue_number=1,
+        ),
+        repo_wide=False,
+    )
+    report = assess_single(client, 1)
+    assert report.selected is None
+    assert report.pull_requests[0].reason == "review_skipped_by_coderabbit"
+    result = cr.submit_retry(
+        client,
+        pr_number=1,
+        expected_head_sha=HEAD,
+        config=cr.RetryConfig(),
+        now=NOW,
+        run_id="42",
+    )
+    assert result.status == "skipped"
+    assert result.reason == "review_skipped_by_coderabbit"
+    assert client.post_attempts == 0
+
+
+def test_spoofed_skip_review_notice_does_not_supersede_rate_limit_notice() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    add_comment(
+        client,
+        1,
+        make_comment(
+            6702,
+            HUMAN_USER,
+            f"{cr.SKIP_REVIEW_MARKER}\n{cr.SKIP_REVIEW_HEADING}",
+            NOW - timedelta(minutes=30),
+            issue_number=1,
+        ),
+        repo_wide=False,
+    )
+    report = assess_single(client, 1)
+    assert report.selected is not None
+
+
+def test_unrelated_coderabbit_chat_reply_does_not_supersede_rate_limit_notice() -> None:
+    client = FakeGitHubClient()
+    setup_pr(client, 1)
+    add_comment(
+        client,
+        1,
+        make_comment(6703, CODERABBIT_USER, "Acknowledged.", NOW - timedelta(minutes=30), issue_number=1),
+        repo_wide=False,
+    )
+    report = assess_single(client, 1)
+    assert report.selected is not None
+
+
+def test_markdown_fence_character_and_length_preservation() -> None:
+    assert cr.body_has_manual_review_request("````\n```\n@coderabbitai review\n```\n````") is False
+    assert cr.body_has_manual_review_request("~~~~\n~~~\n@coderabbitai review\n~~~\n~~~~") is False
+    assert cr.body_has_manual_review_request("~~~~\n```\n@coderabbitai review\n```\n~~~~") is False
+    assert cr.body_has_manual_review_request("````\n@coderabbitai review\n````text\n@coderabbitai review") is False
+    assert cr.body_has_manual_review_request("````\ncode\n````\n@coderabbitai review") is True
+    assert cr.body_has_manual_review_request("~~~~\ncode\n~~~~\n@coderabbitai review") is True
+
+
+def _submit_json_invocation(*, json_output: bool = True) -> list[str]:
+    args = [
+        "submit",
+        "--execute",
+        "--repo",
+        REPO,
+        "--pr-number",
+        "1",
+        "--expected-head-sha",
+        HEAD,
+    ]
+    if json_output:
+        args.append("--json")
+    return args
+
+
+def test_submit_json_single_object_all_outcomes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    # posted
+    fake = FakeGitHubClient()
+    setup_pr(fake, 1)
+    monkeypatch.setattr(cr, "GitHubClient", lambda **kwargs: fake)
+    set_valid_submit_environment(monkeypatch)
+    assert cr.main(_submit_json_invocation()) == 0
+    captured = capsys.readouterr()
+    posted = json.loads(captured.out)
+    assert posted == {
+        "attempt": 1,
+        "comment_id": 900001,
+        "head_sha": HEAD,
+        "pr_number": 1,
+        "reason": "posted",
+        "submission_status": "posted",
+    }
+
+    # skipped
+    fake = FakeGitHubClient()
+    setup_pr(fake, 1, state="closed")
+    monkeypatch.setattr(cr, "GitHubClient", lambda **kwargs: fake)
+    set_valid_submit_environment(monkeypatch)
+    assert cr.main(_submit_json_invocation()) == 0
+    skipped = json.loads(capsys.readouterr().out)
+    assert skipped == {
+        "attempt": None,
+        "comment_id": None,
+        "head_sha": HEAD,
+        "pr_number": 1,
+        "reason": "pr_not_open",
+        "submission_status": "skipped",
+    }
+
+    # refused
+    monkeypatch.setenv("CODERABBIT_RETRY_ENABLED", "false")
+    assert cr.main(_submit_json_invocation()) == 2
+    refused = json.loads(capsys.readouterr().out)
+    assert refused == {
+        "pr_number": 1,
+        "reason": "automation_disabled",
+        "submission_status": "refused",
+    }
+
+    # failed
+    fake = FakeGitHubClient()
+    setup_pr(fake, 1)
+    fake.list_error = cr.GitHubApiError("API failure")
+    monkeypatch.setattr(cr, "GitHubClient", lambda **kwargs: fake)
+    set_valid_submit_environment(monkeypatch)
+    assert cr.main(_submit_json_invocation()) == 2
+    failed = json.loads(capsys.readouterr().out)
+    assert failed == {
+        "pr_number": 1,
+        "reason": "api_or_state_error",
+        "submission_status": "failed",
+    }
+
+    # ambiguous
+    fake = FakeGitHubClient()
+    setup_pr(fake, 1)
+    fake.post_error = cr.AmbiguousSubmissionError("ambiguous outcome")
+    monkeypatch.setattr(cr, "GitHubClient", lambda **kwargs: fake)
+    set_valid_submit_environment(monkeypatch)
+    assert cr.main(_submit_json_invocation()) == 3
+    ambiguous = json.loads(capsys.readouterr().out)
+    assert ambiguous == {
+        "pr_number": 1,
+        "reason": "ambiguous_submission",
+        "submission_status": "ambiguous",
+    }
+
+
+def test_submit_json_includes_blocking_run_id_on_cross_run_inhibition(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeGitHubClient()
+    setup_pr(fake, 1)
+    add_workflow_run(
+        fake,
+        500,
+        status="completed",
+        conclusion="failure",
+        jobs=[make_job("assess"), make_job("request_review", conclusion="failure")],
+    )
+    monkeypatch.setattr(cr, "GitHubClient", lambda **kwargs: fake)
+    set_valid_submit_environment(monkeypatch)
+    args = _submit_json_invocation() + [
+        "--workflow-file",
+        WORKFLOW_FILE,
+        "--current-run-id",
+        "600",
+    ]
+    assert cr.main(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {
+        "attempt": None,
+        "blocking_run_id": 500,
+        "comment_id": None,
+        "head_sha": HEAD,
+        "pr_number": 1,
+        "reason": "unresolved_submission_attempt",
+        "submission_status": "skipped",
+    }
+
+
+def test_submit_human_output_preserved_without_json(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    fake = FakeGitHubClient()
+    setup_pr(fake, 1)
+    monkeypatch.setattr(cr, "GitHubClient", lambda **kwargs: fake)
+    set_valid_submit_environment(monkeypatch)
+    assert cr.main(_submit_json_invocation(json_output=False)) == 0
+    out = capsys.readouterr().out
+    assert 'submission_status="posted"' in out
+    assert "pr_number=1" in out
+    assert f"head_sha={HEAD}" in out
+    assert "attempt=1" in out
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected_reason"),
+    [
+        ({"EVENT_NAME": "workflow_dispatch", "DISPATCH_MODE": "dry-run"}, "dispatch_mode_not_live"),
+        ({"EVENT_NAME": "schedule", "SCHEDULE_ENABLED": "false"}, "schedule_not_enabled"),
+        ({"EVENT_NAME": "pull_request"}, "unsupported_event_name"),
+        ({"EVENT_NAME": None}, "unsupported_event_name"),
+    ],
+)
+def test_submit_event_and_mode_guard_refuses_without_client(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    environment: dict[str, str | None],
+    expected_reason: str,
+) -> None:
+    def fail_constructor(**kwargs: Any) -> Any:
+        raise AssertionError("GitHubClient must not be constructed for refused submission")
+
+    monkeypatch.setattr(cr, "GitHubClient", fail_constructor)
+    monkeypatch.setenv("CODERABBIT_RETRY_ENABLED", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("DISPATCH_MODE", "live")
+    monkeypatch.setenv("SCHEDULE_ENABLED", "false")
+    monkeypatch.setenv("EVENT_NAME", "workflow_dispatch")
+    for key, value in environment.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    assert cr.main(_submit_json_invocation()) == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {
+        "pr_number": 1,
+        "reason": expected_reason,
+        "submission_status": "refused",
+    }
+    assert "GitHubClient must not be constructed" not in captured.err
+
+
 # 25. Workflow static security and contract tests.
 def test_workflow_static_security_and_contracts() -> None:
     workflow_path = REPO_ROOT / ".github/workflows/coderabbit-review-retry.yml"
@@ -1643,7 +2452,12 @@ def test_workflow_static_security_and_contracts() -> None:
     request_review = jobs["request_review"]
     assert assess["runs-on"] == "ubuntu-latest"
     assert assess["timeout-minutes"] == 10
-    assert assess["permissions"] == {"contents": "read", "pull-requests": "read", "checks": "read"}
+    assert assess["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+        "checks": "read",
+        "actions": "read",
+    }
     assert set(assess["outputs"]) == {"should_post", "selected_pr", "selected_head_sha", "decision_reason"}
     assert "github.ref == 'refs/heads/main'" in assess["if"]
     assert "github.repository == 'Lebowski89/homelab'" in assess["if"]
@@ -1653,7 +2467,12 @@ def test_workflow_static_security_and_contracts() -> None:
     assert request_review["needs"] == ["assess"]
     assert request_review["runs-on"] == "ubuntu-latest"
     assert request_review["timeout-minutes"] == 10
-    assert request_review["permissions"] == {"contents": "read", "pull-requests": "write", "checks": "read"}
+    assert request_review["permissions"] == {
+        "contents": "read",
+        "pull-requests": "write",
+        "checks": "read",
+        "actions": "read",
+    }
     assert "vars.CODERABBIT_RETRY_ENABLED == 'true'" in request_review["if"]
     assert "needs.assess.outputs.should_post == 'true'" in request_review["if"]
     assert "inputs.mode == 'live'" in request_review["if"]
@@ -1687,19 +2506,225 @@ def test_workflow_static_security_and_contracts() -> None:
     assert "SCHEDULE_ENABLED" in assess_step["env"]
     assert "SCHEDULE_ENABLED" in assess_step["run"]
     assert '[ "$EVENT_NAME" = "schedule" ] && [ "$SCHEDULE_ENABLED" = "true" ]' in assess_step["run"]
+    for key in ("WORKFLOW_FILE", "CURRENT_RUN_ID", "ACK_FAILED_RUN_ID"):
+        assert key in assess_step["env"]
+        assert f"--{key.lower().replace('_', '-')}" in assess_step["run"]
+    assert assess_step["env"]["WORKFLOW_FILE"] == WORKFLOW_FILE
+    assert assess_step["env"]["CURRENT_RUN_ID"] == "${{ github.run_id }}"
+    assert assess_step["env"]["ACK_FAILED_RUN_ID"] == "${{ vars.CODERABBIT_RETRY_ACK_FAILED_RUN_ID || '0' }}"
+    assert "^[0-9]+$" in assess_step["run"]
 
     submit_step = next(step for step in request_review["steps"] if "run" in step)
     assert {
         "GITHUB_TOKEN",
         "CODERABBIT_RETRY_ENABLED",
+        "EVENT_NAME",
+        "DISPATCH_MODE",
+        "SCHEDULE_ENABLED",
         "SELECTED_PR",
         "SELECTED_HEAD_SHA",
         "OPT_OUT_LABEL",
         "REQUIRE_LABEL",
+        "WORKFLOW_FILE",
+        "CURRENT_RUN_ID",
+        "ACK_FAILED_RUN_ID",
     } <= set(submit_step["env"])
+    for key in ("WORKFLOW_FILE", "CURRENT_RUN_ID", "ACK_FAILED_RUN_ID"):
+        assert key in submit_step["env"]
+        assert f"--{key.lower().replace('_', '-')}" in submit_scripts[0]
+    assert submit_step["env"]["WORKFLOW_FILE"] == WORKFLOW_FILE
+    assert submit_step["env"]["CURRENT_RUN_ID"] == "${{ github.run_id }}"
+    assert submit_step["env"]["ACK_FAILED_RUN_ID"] == "${{ vars.CODERABBIT_RETRY_ACK_FAILED_RUN_ID || '0' }}"
+    assert submit_step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+    assert submit_step["env"]["DISPATCH_MODE"] == "${{ inputs.mode || '' }}"
+    assert submit_step["env"]["SCHEDULE_ENABLED"] == "${{ vars.CODERABBIT_RETRY_SCHEDULE_ENABLED || 'false' }}"
+    assert "^[0-9]+$" in submit_scripts[0]
 
     readme = (REPO_ROOT / ".github/workflows/README.md").read_text(encoding="utf-8")
     assert "`coderabbit-review-retry.yml`" in readme
+
+
+def evaluate_workflow_if(expression: str, context: dict[str, str]) -> bool:
+    tokens = re.findall(r"&&|\|\||\(|\)|==|'[^']*'|[A-Za-z_][A-Za-z0-9_.-]*", expression)
+    position = 0
+
+    def peek() -> str | None:
+        return tokens[position] if position < len(tokens) else None
+
+    def take() -> str:
+        nonlocal position
+        token = tokens[position]
+        position += 1
+        return token
+
+    def literal_or_value(token: str) -> str:
+        if token.startswith("'") and token.endswith("'"):
+            return token[1:-1]
+        return context.get(token, "")
+
+    def parse_or() -> bool:
+        value = parse_and()
+        while peek() == "||":
+            take()
+            right = parse_and()
+            value = value or right
+        return value
+
+    def parse_and() -> bool:
+        value = parse_primary()
+        while peek() == "&&":
+            take()
+            right = parse_primary()
+            value = value and right
+        return value
+
+    def parse_primary() -> bool:
+        if peek() == "(":
+            take()
+            value = parse_or()
+            assert take() == ")"
+            return value
+        left = literal_or_value(take())
+        assert take() == "=="
+        right = literal_or_value(take())
+        return left == right
+
+    result = parse_or()
+    assert position == len(tokens)
+    return result
+
+
+def _workflow_context(**overrides: str) -> dict[str, str]:
+    context = {
+        "github.ref": "refs/heads/main",
+        "github.repository": "Lebowski89/homelab",
+        "github.event_name": "workflow_dispatch",
+        "inputs.mode": "live",
+        "vars.CODERABBIT_RETRY_ENABLED": "true",
+        "vars.CODERABBIT_RETRY_SCHEDULE_ENABLED": "false",
+        "needs.assess.outputs.should_post": "true",
+    }
+    context.update(overrides)
+    return context
+
+
+def test_workflow_gate_boolean_evaluation() -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/coderabbit-review-retry.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    assess_expression = jobs["assess"]["if"]
+    request_expression = jobs["request_review"]["if"]
+
+    def evaluate(expression: str, **overrides: str) -> bool:
+        return evaluate_workflow_if(expression, _workflow_context(**overrides))
+
+    disabled_live_dispatch = _workflow_context(
+        **{
+            "github.event_name": "workflow_dispatch",
+            "inputs.mode": "live",
+            "vars.CODERABBIT_RETRY_ENABLED": "false",
+            "needs.assess.outputs.should_post": "true",
+        }
+    )
+    assert evaluate_workflow_if(assess_expression, disabled_live_dispatch) is True
+    assert evaluate_workflow_if(request_expression, disabled_live_dispatch) is False
+
+    assert (
+        evaluate(
+            request_expression,
+            **{
+                "github.event_name": "workflow_dispatch",
+                "inputs.mode": "dry-run",
+                "vars.CODERABBIT_RETRY_ENABLED": "true",
+                "needs.assess.outputs.should_post": "true",
+            },
+        )
+        is False
+    )
+
+    disabled_schedule = _workflow_context(
+        **{
+            "github.event_name": "schedule",
+            "inputs.mode": "",
+            "vars.CODERABBIT_RETRY_ENABLED": "true",
+            "vars.CODERABBIT_RETRY_SCHEDULE_ENABLED": "false",
+            "needs.assess.outputs.should_post": "true",
+        }
+    )
+    assert evaluate_workflow_if(assess_expression, disabled_schedule) is False
+    assert evaluate_workflow_if(request_expression, disabled_schedule) is False
+
+    schedule_live_disabled = _workflow_context(
+        **{
+            "github.event_name": "schedule",
+            "inputs.mode": "",
+            "vars.CODERABBIT_RETRY_ENABLED": "false",
+            "vars.CODERABBIT_RETRY_SCHEDULE_ENABLED": "true",
+            "needs.assess.outputs.should_post": "true",
+        }
+    )
+    assert evaluate_workflow_if(assess_expression, schedule_live_disabled) is True
+    assert evaluate_workflow_if(request_expression, schedule_live_disabled) is False
+
+    assert (
+        evaluate(
+            request_expression,
+            **{
+                "github.event_name": "workflow_dispatch",
+                "inputs.mode": "live",
+                "vars.CODERABBIT_RETRY_ENABLED": "true",
+                "needs.assess.outputs.should_post": "false",
+            },
+        )
+        is False
+    )
+
+    for overrides in ({"github.ref": "refs/heads/feature"}, {"github.repository": "other/homelab"}):
+        context = _workflow_context(**overrides)
+        assert evaluate_workflow_if(assess_expression, context) is False
+        assert evaluate_workflow_if(request_expression, context) is False
+
+    dry_run = _workflow_context(
+        **{
+            "github.event_name": "workflow_dispatch",
+            "inputs.mode": "dry-run",
+            "vars.CODERABBIT_RETRY_ENABLED": "false",
+            "needs.assess.outputs.should_post": "false",
+        }
+    )
+    assert evaluate_workflow_if(assess_expression, dry_run) is True
+    assert evaluate_workflow_if(request_expression, dry_run) is False
+
+    live_dispatch = _workflow_context(
+        **{
+            "github.event_name": "workflow_dispatch",
+            "inputs.mode": "live",
+            "vars.CODERABBIT_RETRY_ENABLED": "true",
+            "vars.CODERABBIT_RETRY_SCHEDULE_ENABLED": "false",
+            "needs.assess.outputs.should_post": "true",
+        }
+    )
+    assert evaluate_workflow_if(assess_expression, live_dispatch) is True
+    assert evaluate_workflow_if(request_expression, live_dispatch) is True
+
+    enabled_schedule = _workflow_context(
+        **{
+            "github.event_name": "schedule",
+            "inputs.mode": "",
+            "vars.CODERABBIT_RETRY_ENABLED": "true",
+            "vars.CODERABBIT_RETRY_SCHEDULE_ENABLED": "true",
+            "needs.assess.outputs.should_post": "true",
+        }
+    )
+    assert evaluate_workflow_if(assess_expression, enabled_schedule) is True
+    assert evaluate_workflow_if(request_expression, enabled_schedule) is True
+
+    mutated_expression = request_expression.replace(
+        "vars.CODERABBIT_RETRY_ENABLED == 'true' &&",
+        "vars.CODERABBIT_RETRY_ENABLED == 'true' ||",
+        1,
+    )
+    assert mutated_expression != request_expression
+    assert evaluate_workflow_if(mutated_expression, disabled_live_dispatch) is True
 
 
 # 26. .coderabbit.yaml validity and required configuration.
