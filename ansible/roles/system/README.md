@@ -564,8 +564,8 @@ may retire the exact unit and generated script previously owned by ubuntu. |
 | Storage optional boot ¦ Verify optional boot timer content markers | ansible.builtin.assert | True |
 | Storage optional boot ¦ Verify optional boot service content markers | ansible.builtin.assert | True |
 | Storage optional boot ¦ Verify optional boot configuration content markers | ansible.builtin.assert | True |
-| Storage optional boot ¦ Preview validated disabled optional boot retirement in check mode | ansible.builtin.debug | True |
 | Storage optional boot ¦ Require root-owned mode and ownership for existing artifacts | ansible.builtin.assert | True |
+| Storage optional boot ¦ Preview validated disabled optional boot retirement in check mode | ansible.builtin.debug | True |
 | Storage optional boot ¦ Inspect optional boot service state before retirement | ansible.builtin.command | True |
 | Storage optional boot ¦ Require optional boot service idle and unqueued before retirement | ansible.builtin.assert | True |
 | Storage optional boot ¦ Disable and stop only the optional boot timer unit | ansible.builtin.systemd_service | True |
