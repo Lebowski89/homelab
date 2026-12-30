@@ -40,7 +40,7 @@ All agents must:
 
 ## Implementation Agents
 
-Implementation agents include Codex and other agents that edit files or execute repository commands.
+Implementation agents include coding agents and other automated assistants that edit files or execute repository commands.
 
 Implementation agents must:
 
@@ -54,6 +54,21 @@ Implementation agents must:
 * Stop and explain when the requested change conflicts with an established architecture or safety boundary.
 * Do not describe an incomplete phase as complete.
 
+### Agent Orchestration and Worktree Safety
+
+These rules apply to lead agents, implementation agents, review agents, and human operators.
+
+* Require isolated Git worktrees for delegated implementation, with one designated implementation writer per worktree.
+* Verify repository identity, branch, base revision, and working directory before work begins, and verify agent/session context before delegated implementation.
+* Prefer fresh sessions for unrelated projects where practical.
+* Maintain persistent checkpoints, mutation journals, and safe handovers for substantial or multi-stage tasks in local private state outside Git.
+* Preserve unrelated work and previous recovery artifacts.
+* Fail closed when task delivery, ownership, or execution state is ambiguous; never automatically resubmit a potentially delivered task without reconciliation.
+* Require independent implementation review and consolidated correction passes; avoid endless agent-to-agent review loops.
+* When local orchestration tooling is configured, use its supported delegation and session lifecycle mechanisms without bypassing safeguards.
+* Do not make any specific model provider, agent, or commercial orchestration tool a mandatory dependency for ordinary repository contributions.
+* Keep local installation paths, session IDs, workstation names, and local wrapper internals out of this document and repository content.
+
 ### Live-System Safety
 
 Unless explicitly authorised for the current task, implementation agents must not:
@@ -66,11 +81,38 @@ Unless explicitly authorised for the current task, implementation agents must no
 * Delete, reset, clean, overwrite, or otherwise discard user-owned working-tree changes.
 * Commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, or resolve review threads unless explicitly requested.
 
+Authorisation is tiered, and none of tiers 2–4 is implicitly authorised by a request for repository implementation:
+
+1. Repository-only assessment and offline testing.
+2. Read-only live-system inspection.
+3. Disposable infrastructure rehearsal.
+4. Production mutation and commissioning.
+
+* SSH access, remote API calls, and remote Ansible check mode require current-task authorisation.
+* An available credential does not constitute operational permission.
+* Git worktree isolation is a development boundary, not an operating-system or infrastructure sandbox.
+* Production operations and commissioning must remain separately authorised; merged repository changes do not imply commissioned production configuration.
+* Destructive commands, recursive deletion, broad filesystem traversal, and storage discovery require particular care and must never be used speculatively.
+* Existing backup repositories, snapshots, recovery points, and rollback artifacts must be preserved.
+* Storage operations must use positively verified pool, dataset, device, and mount identities; destructive or stateful tests must use positively verified disposable targets.
+* Successful static or offline validation does not prove live operational acceptance.
+
 Repository-only validation is allowed.
 
 Ansible syntax checks must use a localhost-only or otherwise non-live inventory.
 
 OpenTofu formatting and offline validation are allowed when the directory is already initialised and the commands will not contact providers or alter state.
+
+### Storage Ownership and Skynet Boundaries
+
+See `docs/rocky-storage-daily-use.md` and `docs/rocky-migration/rocky-storage-preparation.md`.
+
+* The core boot sequencer (`skynet-storage-boot.service`) manages reviewed core pools only and rejects `skynet` and `phase1rocky`.
+* Optional daily-use storage uses the separate timer-isolated optional boot path (`docs/rocky-storage-daily-use.md`) and must never block core boot.
+* Do not use force-import (`zpool import -f`), broad device discovery (`zpool import -a` or full `/dev/disk/by-id` scans), automatic pool retirement, or undocumented changes to live storage properties (`zfs set` / `zpool set`).
+* Distinguish the `skynet` operator CLI from the ZFS pool named `skynet`.
+* The `skynet` pool and `skynet/skynetz1` dataset contain important persistent data and require explicit, narrowly scoped operator authorisation for access or operational changes.
+* Do not treat `skynet` as permanently offline, permanently read-only, or abandoned; its intended day-to-day accessibility remains an operator-approved operational objective.
 
 ### Working-Tree Safety
 
@@ -97,7 +139,7 @@ If requested work overlaps an existing modification and the intended ownership i
 
 ## Review Agents
 
-Review agents include CodeRabbit and other agents that analyse pull requests without implementing the changes themselves.
+Review agents include automated review services and other agents that analyse pull requests or changes without implementing them.
 
 Review agents must review every changed line and the directly affected behaviour for:
 
@@ -138,7 +180,24 @@ Review agents should be thorough, but they must not:
 
 Genuinely unrelated or pre-existing findings may be reported separately as non-blocking observations when they are important, but they must not be presented as required changes for the current pull request.
 
+### Review Assessment and Automation
+
+See `docs/coderabbit-review-automation.md` for the established review automation workflow and rate-limit policy.
+
+* Assess review findings on concrete impact and repository evidence; automated review findings are not automatically authoritative.
+* Prefer consolidated correction passes.
+* Minor stylistic observations should not indefinitely delay focused pull requests.
+* Data-loss, security, secret-handling, compatibility, and operational correctness defects remain blocking regardless of their original review classification.
+* Automated review requests must follow the established workflow and rate-limit policy.
+
 ## Architecture Boundaries
+
+### Platform and Runtime Overview
+
+* Rocky Linux is the primary storage and application controller (see `docs/rocky-migration/rocky-final-reboot-acceptance.md`).
+* Containerised workloads predominantly run as rootless Podman Quadlets (`docs/podman-services.md`, `docs/container-runtimes.md`); Docker support remains active where explicitly declared with `runtime: docker`, preserving legacy compatibility and rollback guidance.
+* Host-installed catalogue applications use `native_services` with `runtime: native` (see `docs/ansible/native-services.md`).
+* Ownership remains clearly separated across `service_common`, `service_prepare`, `docker_services`, `podman_services`, `native_services`, the firewall roles (`service_firewall`, `mgt_firewall`, `worker_backend_firewall`), NetBox inventory, OpenTofu provisioning versus Ansible in-guest configuration, Infisical secret boundaries, and the established backup, monitoring and storage roles (`docs/application-state-backups.md`, `docs/postgresql-logical-backups.md`, `docs/availability-monitoring.md`, `docs/central-logging.md`).
 
 ### `service_common`
 
@@ -206,6 +265,15 @@ Do not rely on generic facts surviving implicitly across separate role invocatio
 
 Values, secrets, declarations, or state from one service must never satisfy another service.
 
+### Native Services (`native_services`)
+
+See `docs/ansible/native-services.md`.
+
+* Native declarations use explicit `runtime: native` with `native.application`, typed `native.config`, `native.update_policy`, and `deploy.hosts` placement.
+* Each application records ownership in `/var/lib/native_services/<application>.json`.
+* Removal is non-recursive and retains persistent data and packages.
+* Protected native endpoints and callers are blocked until a verified host-listener identity adapter exists.
+
 ### PostgreSQL
 
 Common PostgreSQL preparation may:
@@ -229,8 +297,8 @@ Host addressing should use explicit configuration or NetBox inventory data.
 
 ## Service Definitions and Compatibility
 
-* Maintain one canonical service definition rather than separate Docker and Podman copies.
-* Use `runtime: docker` or `runtime: podman` to select the runtime adapter.
+* Maintain one canonical service definition rather than separate runtime-specific copies.
+* Every base service must declare exactly one supported runtime: `runtime: docker`, `runtime: podman`, or `runtime: native`. There is no implicit Docker default. Container portability applies across Docker and Podman; native targets follow `docs/ansible/native-services.md`.
 * Follow `docs/service-definition-style.md` for the canonical immediate key order in base service and target mappings, and always keep `targets` last.
 * For a portable service, changing only the runtime should preserve its intended:
 
