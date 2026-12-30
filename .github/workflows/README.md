@@ -2,7 +2,7 @@
 
 | Workflow | Purpose |
 |---|---|
-| `lint.yml` | Runs `ansible-lint`, `yamllint`, and `ruff` with verified offline collections. |
+| `lint.yml` | Plans a positive-allowlist change-aware profile (Renovate tag, docs, CI utility, ordinary service, isolated role, or full regression) and runs gated `ansible-lint`, `yamllint`, `ruff`, Molecule, and sharded pytest with verified offline collections. |
 | `ansible-collections-refresh.yml` | Trusted manual dependency refresh and content-addressed bundle release asset publish. |
 | `checkov.yml` | Runs security scanning for Terraform/OpenTofu, Ansible, GitHub Actions, and Dockerfiles. |
 | `secrets-check.yml` | Checks for forbidden private files and runs Gitleaks detection. |

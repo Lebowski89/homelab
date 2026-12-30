@@ -126,18 +126,23 @@ def test_version_range_parser_handles_repository_specifiers():
 def test_ci_workflows_use_verified_offline_bundles_without_galaxy_or_untrusted_publishing():
     lint = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))
     assert "ansible-galaxy" not in (ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8")
-    for job in ("quality", "tests"):
+    assert lint["jobs"]["quality"]["needs"] == ["plan"]
+    assert lint["jobs"]["tests"]["needs"] == ["plan"]
+    for job, expected_if in (
+        ("quality", "needs.plan.outputs.quality_needs_ansible == 'true'"),
+        ("tests", "matrix.needs_ansible"),
+    ):
         steps = lint["jobs"][job]["steps"]
         action = [step for step in steps if step.get("uses") == "./.github/actions/install-ansible-collections"]
         assert len(action) == 1
-        assert action[0]["if"] == "${{ !fromJSON(steps.classify.outputs.renovate_docker_tag_only) }}"
+        assert action[0]["if"] == expected_if
         assert action[0]["with"]["save-cache"] == "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
     lint_text = (ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8")
     assert "workflow_dispatch:" in lint_text
     assert "ansible-lint --offline --format=pep8 ansible" in lint_text
     assert "ansible-lint --offline --format=pep8 molecule" in lint_text
     assert "continue-on-error" not in lint_text
-    assert lint["jobs"]["lint"]["if"] == "always()" and set(lint["jobs"]["lint"]["needs"]) == {"quality", "tests"}
+    assert lint["jobs"]["lint"]["if"] == "always()" and set(lint["jobs"]["lint"]["needs"]) == {"plan", "quality", "tests"}
 
     action = yaml.safe_load((ROOT / ".github/actions/install-ansible-collections/action.yml").read_text(encoding="utf-8"))
     uses = [step.get("uses") for step in action["runs"]["steps"]]
