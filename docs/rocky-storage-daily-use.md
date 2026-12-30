@@ -200,6 +200,14 @@ pool read-only solely to commission off-site backup access.
 
 - Verify the exact GUID, health and declared mounts using read-only inspection
   only.
+- Inspect the live pool `cachefile` property read-only with
+  `zpool get -H -o value cachefile skynet` during commissioning preflight: the
+  helper requires `cachefile=none` on an already-imported pool and fails closed
+  otherwise. Do not modify live pool properties during read-only preflight
+  inspection; if `cachefile` differs from `none`, changing it (for example
+  `zpool set cachefile=none skynet`, which prevents cachefile-based auto-import
+  at boot) requires separate explicit operator approval and should be performed
+  only as part of enabling this optional boot path.
 - Keep normal daily use available by declaring `read_only: false` on the pool
   and matching the live pool/dataset state so the optional boot verifier stays
   idempotent.

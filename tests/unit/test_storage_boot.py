@@ -1626,11 +1626,30 @@ def valid_optional_retire_config_json():
     )
 
 
-def run_retire_ansible_with_owned_stat_shim(tmp_path, variables, *, check):
+RETIRE_RELOAD_MARKER_CONTENT = "skynet-storage-optional-boot-retire-reload-pending"
+
+
+def run_retire_ansible_with_shims(
+    tmp_path,
+    variables,
+    *,
+    check,
+    shim_stat=False,
+    shim_command=False,
+    shim_systemd_service=False,
+    shim_copy=False,
+    extra_vars=None,
+):
     action_plugins = tmp_path / "action_plugins"
     action_plugins.mkdir(exist_ok=True)
-    (action_plugins / "skynet_fixture_owned_stat.py").write_text(
-        """import os
+    calls_path = tmp_path / "retire-calls.jsonl"
+    calls_path.unlink(missing_ok=True)
+    run_variables = {**variables, "fixture_retire_calls": str(calls_path)}
+    if extra_vars:
+        run_variables.update(extra_vars)
+    if shim_stat:
+        (action_plugins / "skynet_fixture_owned_stat.py").write_text(
+            """import os
 import stat
 
 from ansible.plugins.action import ActionBase
@@ -1658,19 +1677,119 @@ class ActionModule(ActionBase):
             },
         }
 """
-    )
+        )
+    if shim_command:
+        (action_plugins / "skynet_fixture_command.py").write_text(
+            r"""import json
+import os
+from pathlib import Path
+
+from ansible.plugins.action import ActionBase
+
+
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        variables = task_vars or {}
+        argv = list(self._task.args.get("argv") or [])
+        record = Path(variables["fixture_retire_calls"])
+        with record.open("a", encoding="utf-8") as output:
+            output.write(json.dumps({"module": "command", "argv": argv}) + "\n")
+        if argv[:2] == ["systemctl", "show"]:
+            stdout = variables.get(
+                "fixture_systemctl_stdout",
+                "ActiveState=inactive\nSubState=dead\nLoadState=loaded\nJob=\n",
+            )
+            return {"changed": False, "rc": 0, "stdout": stdout, "stdout_lines": stdout.splitlines(), "stderr": ""}
+        if len(argv) == 3 and argv[0] == "unlink" and argv[1] == "--":
+            try:
+                os.unlink(argv[2])
+            except FileNotFoundError:
+                return {"changed": False, "failed": True, "msg": "fixture unlink target missing", "rc": 1}
+            return {"changed": True, "rc": 0, "stdout": "", "stdout_lines": [], "stderr": ""}
+        return {"changed": False, "failed": True, "msg": f"unexpected fixture command: {argv}", "rc": 2}
+"""
+        )
+    if shim_systemd_service:
+        (action_plugins / "skynet_fixture_systemd_service.py").write_text(
+            r"""import json
+from pathlib import Path
+
+from ansible.plugins.action import ActionBase
+
+
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        variables = task_vars or {}
+        arguments = dict(self._task.args or {})
+        record = Path(variables["fixture_retire_calls"])
+        with record.open("a", encoding="utf-8") as output:
+            output.write(json.dumps({"module": "systemd_service", "args": arguments}, default=str) + "\n")
+        if arguments.get("daemon_reload"):
+            if variables.get("fixture_daemon_reload_fail"):
+                return {"changed": False, "failed": True, "msg": "fixture daemon_reload failure"}
+            return {"changed": True, "msg": "fixture daemon_reload complete"}
+        return {"changed": True, "msg": "fixture service state applied"}
+"""
+        )
+    if shim_copy:
+        (action_plugins / "skynet_fixture_copy.py").write_text(
+            r"""import json
+import os
+from pathlib import Path
+
+from ansible.plugins.action import ActionBase
+
+
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        variables = task_vars or {}
+        arguments = dict(self._task.args or {})
+        record = Path(variables["fixture_retire_calls"])
+        with record.open("a", encoding="utf-8") as output:
+            output.write(json.dumps({"module": "copy", "dest": arguments.get("dest")}, default=str) + "\n")
+        destination = Path(arguments["dest"])
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(arguments.get("content", ""))
+        if "mode" in arguments:
+            os.chmod(destination, int(str(arguments["mode"]), 8))
+        return {"changed": True, "dest": str(destination)}
+"""
+        )
     retire_source = (ROLE_TASKS / "storage_optional_boot_retire.yml").read_text()
-    shimmed_source = retire_source.replace("ansible.builtin.stat:", "skynet_fixture_owned_stat:")
-    assert shimmed_source != retire_source
-    shimmed_task = tmp_path / "storage_optional_boot_retire_owned_stat.yml"
+    replacements = []
+    if shim_stat:
+        replacements.append(("ansible.builtin.stat:", "skynet_fixture_owned_stat:"))
+    if shim_command:
+        replacements.append(("ansible.builtin.command:", "skynet_fixture_command:"))
+    if shim_systemd_service:
+        replacements.append(("ansible.builtin.systemd_service:", "skynet_fixture_systemd_service:"))
+    if shim_copy:
+        replacements.append(("ansible.builtin.copy:", "skynet_fixture_copy:"))
+    shimmed_source = retire_source
+    for original, replacement in replacements:
+        assert original in shimmed_source
+        shimmed_source = shimmed_source.replace(original, replacement)
+    assert shimmed_source != retire_source or not replacements
+    shimmed_task = tmp_path / "storage_optional_boot_retire_shimmed.yml"
     shimmed_task.write_text(shimmed_source)
     return run_offline_ansible(
         tmp_path,
-        variables,
+        run_variables,
         [shimmed_task],
         check=check,
-        action_plugins=action_plugins,
+        action_plugins=action_plugins if replacements else None,
     )
+
+
+def read_retire_calls(tmp_path):
+    calls_path = tmp_path / "retire-calls.jsonl"
+    if not calls_path.exists():
+        return []
+    return [json.loads(line) for line in calls_path.read_text().splitlines() if line.strip()]
+
+
+def run_retire_ansible_with_owned_stat_shim(tmp_path, variables, *, check):
+    return run_retire_ansible_with_shims(tmp_path, variables, check=check, shim_stat=True)
 
 
 @pytest.mark.integration
@@ -1802,6 +1921,184 @@ def test_storage_optional_boot_retire_real_ansible_rejects_non_root_config_befor
     assert config_path.read_text() == before
 
 
+def retire_reload_marker_path(variables):
+    return Path(variables["system_storage_optional_boot_config_path"] + ".reload-pending")
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_storage_optional_boot_retire_recovers_config_and_pending_marker(tmp_path):
+    variables = retire_boot_ansible_vars(tmp_path)
+    config_path = Path(variables["system_storage_optional_boot_config_path"])
+    marker_path = retire_reload_marker_path(variables)
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(valid_optional_retire_config_json())
+    config_path.chmod(0o644)
+    marker_path.write_text(RETIRE_RELOAD_MARKER_CONTENT + "\n")
+    marker_path.chmod(0o600)
+    result = run_retire_ansible_with_shims(
+        tmp_path,
+        variables,
+        check=False,
+        shim_stat=True,
+        shim_command=True,
+        shim_systemd_service=True,
+        shim_copy=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert not config_path.exists()
+    assert not marker_path.exists()
+    calls = read_retire_calls(tmp_path)
+    unlink_calls = [call for call in calls if call["module"] == "command" and call["argv"][:2] == ["unlink", "--"]]
+    assert [call["argv"][2] for call in unlink_calls] == [str(config_path), str(marker_path)]
+    daemon_indices = [
+        index for index, call in enumerate(calls) if call["module"] == "systemd_service" and call["args"].get("daemon_reload")
+    ]
+    assert len(daemon_indices) == 1
+    marker_unlink_index = next(
+        index for index, call in enumerate(calls) if call["module"] == "command" and call["argv"][:3] == ["unlink", "--", str(marker_path)]
+    )
+    assert daemon_indices[0] < marker_unlink_index
+    assert not any(call["module"] == "copy" for call in calls)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_storage_optional_boot_retire_retries_pending_reload_marker_only(tmp_path):
+    variables = retire_boot_ansible_vars(tmp_path)
+    marker_path = retire_reload_marker_path(variables)
+    marker_path.parent.mkdir(parents=True)
+    marker_path.write_text(RETIRE_RELOAD_MARKER_CONTENT + "\n")
+    marker_path.chmod(0o600)
+    shims = {"shim_stat": True, "shim_command": True, "shim_systemd_service": True, "shim_copy": True}
+
+    failed = run_retire_ansible_with_shims(
+        tmp_path,
+        variables,
+        check=False,
+        extra_vars={"fixture_daemon_reload_fail": True},
+        **shims,
+    )
+    failed_output = failed.stdout + failed.stderr
+    assert failed.returncode != 0, failed_output
+    assert marker_path.is_file()
+    assert marker_path.read_text() == RETIRE_RELOAD_MARKER_CONTENT + "\n"
+    failed_calls = read_retire_calls(tmp_path)
+    assert not any(call["module"] == "command" and call["argv"][:2] == ["unlink", "--"] for call in failed_calls)
+    assert any(call["module"] == "systemd_service" and call["args"].get("daemon_reload") for call in failed_calls)
+
+    retried = run_retire_ansible_with_shims(tmp_path, variables, check=False, **shims)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert not marker_path.exists()
+    retried_calls = read_retire_calls(tmp_path)
+    daemon_index = next(
+        index for index, call in enumerate(retried_calls) if call["module"] == "systemd_service" and call["args"].get("daemon_reload")
+    )
+    marker_unlink_index = next(
+        index
+        for index, call in enumerate(retried_calls)
+        if call["module"] == "command" and call["argv"][:3] == ["unlink", "--", str(marker_path)]
+    )
+    assert daemon_index < marker_unlink_index
+
+    fresh = run_retire_ansible_with_shims(tmp_path, variables, check=False, **shims)
+    fresh_output = fresh.stdout + fresh.stderr
+    assert fresh.returncode == 0, fresh_output
+    assert "changed=0" in fresh_output
+    assert read_retire_calls(tmp_path) == []
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+def test_storage_optional_boot_retire_check_mode_previews_pending_reload_marker_only(tmp_path):
+    variables = retire_boot_ansible_vars(tmp_path)
+    marker_path = retire_reload_marker_path(variables)
+    marker_path.parent.mkdir(parents=True)
+    marker_path.write_text(RETIRE_RELOAD_MARKER_CONTENT + "\n")
+    marker_path.chmod(0o600)
+    result = run_retire_ansible_with_shims(
+        tmp_path,
+        variables,
+        check=True,
+        shim_stat=True,
+        shim_command=True,
+        shim_systemd_service=True,
+        shim_copy=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "Would disable and stop optional boot timer" in output
+    assert "validated role-owned regular files" in output
+    assert "pending systemd `daemon-reload`" in output
+    assert "unlink reload marker" in output
+    assert str(marker_path) in output
+    assert "none" in output
+    assert marker_path.is_file()
+    assert marker_path.read_text() == RETIRE_RELOAD_MARKER_CONTENT + "\n"
+    assert read_retire_calls(tmp_path) == []
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("case", ["directory", "symlink", "plain_text", "mode_0664", "mode_0666"])
+def test_storage_optional_boot_retire_rejects_unsafe_pending_reload_marker(tmp_path, case, check):
+    variables = retire_boot_ansible_vars(tmp_path)
+    marker_path = retire_reload_marker_path(variables)
+    marker_path.parent.mkdir(parents=True)
+    sentinel = None
+    target = None
+    mode = None
+    if case == "directory":
+        marker_path.mkdir()
+        sentinel = marker_path / "sentinel.txt"
+        sentinel.write_text("synthetic marker sentinel contents\n")
+        expected_error = "not a regular file"
+    elif case == "symlink":
+        target = tmp_path / "marker-target.txt"
+        target.write_text("synthetic marker target contents\n")
+        marker_path.symlink_to(target)
+        expected_error = "not a regular file"
+    elif case == "plain_text":
+        marker_path.write_text("unrelated pending marker contents\n")
+        marker_path.chmod(0o600)
+        expected_error = "does not contain the reviewed role marker"
+    else:
+        mode = int(case.removeprefix("mode_"), 8)
+        marker_path.write_text(RETIRE_RELOAD_MARKER_CONTENT + "\n")
+        marker_path.chmod(mode)
+        expected_error = "root-owned"
+    expected_mode = stat.S_IMODE(marker_path.stat().st_mode) if marker_path.is_file() and not marker_path.is_symlink() else None
+    result = run_retire_ansible_with_shims(
+        tmp_path,
+        variables,
+        check=check,
+        shim_stat=True,
+        shim_command=True,
+        shim_systemd_service=True,
+        shim_copy=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert expected_error in output
+    assert "Would disable and stop optional boot timer" not in output
+    assert read_retire_calls(tmp_path) == []
+    if case == "directory":
+        assert marker_path.is_dir()
+        assert sentinel is not None and sentinel.read_text() == "synthetic marker sentinel contents\n"
+    elif case == "symlink":
+        assert marker_path.is_symlink()
+        assert target is not None and target.read_text() == "synthetic marker target contents\n"
+    else:
+        assert marker_path.is_file()
+        assert marker_path.read_text() in {
+            "unrelated pending marker contents\n",
+            RETIRE_RELOAD_MARKER_CONTENT + "\n",
+        }
+        assert stat.S_IMODE(marker_path.stat().st_mode) == expected_mode
+
+
 def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
     def flatten(tasks):
         for task in tasks:
@@ -1820,19 +2117,21 @@ def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
     assert len(blocks) == 1
     assert all(isinstance(task.get("rescue"), list) and task["rescue"] for task in retire_tasks if "block" in task)
     stats = [task for task in retire_tasks if "ansible.builtin.stat" in task]
-    assert len(stats) == 3
+    assert len(stats) == 4
     assert all(task["ansible.builtin.stat"]["follow"] is False for task in stats)
     assert {task["ansible.builtin.stat"]["path"] for task in stats} == {
         "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}",
         "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}",
         "{{ system_storage_optional_boot_config_path }}",
+        "{{ system_storage_optional_boot_config_path }}.reload-pending",
     }
     slurps = [task for task in retire_tasks if "ansible.builtin.slurp" in task]
-    assert len(slurps) == 3
+    assert len(slurps) == 4
     assert {task["ansible.builtin.slurp"]["src"] for task in slurps} == {
         "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}",
         "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}",
         "{{ system_storage_optional_boot_config_path }}",
+        "{{ system_storage_optional_boot_reload_marker_path }}",
     }
     regular_assert = next(
         task for task in retire_tasks if "Require existing optional boot artifacts to be regular files" in task.get("name", "")
@@ -1841,6 +2140,7 @@ def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
     assert "stat.isreg | default(false)" in regular_that
     assert "stat.islnk | default(false)" in regular_that
     assert "stat.isdir | default(false)" in regular_that
+    assert regular_assert["loop"] == "{{ system_storage_optional_boot_artifact_entries }}"
     timer_markers = next(task for task in retire_tasks if "Verify optional boot timer content markers" in task.get("name", ""))
     timer_that = " ".join(timer_markers["ansible.builtin.assert"]["that"])
     assert "Description=Trigger optional ZFS pool import and mount check after boot" in timer_that
@@ -1860,22 +2160,76 @@ def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
     assert "'pools' in system_storage_optional_boot_config_decoded" in config_that
     assert "'mounts' in system_storage_optional_boot_config_decoded" in config_that
     assert "difference(['scope', 'pools', 'mounts', 'device_wait_seconds'])" in config_that
-    preview = next(task for task in retire_tasks if "ansible.builtin.debug" in task)
-    assert "ansible_check_mode" in str(preview["when"])
-    assert "Would disable and stop optional boot timer" in preview["ansible.builtin.debug"]["msg"]
-    block_task = blocks[0]
-    assert block_task["when"] == "system_storage_optional_boot_existing_paths | length > 0"
-    existing_paths_var = block_task["vars"]["system_storage_optional_boot_existing_paths"]
-    assert "system_storage_optional_boot_timer_file.stat.exists" in existing_paths_var
-    assert "system_storage_optional_boot_service_file.stat.exists" in existing_paths_var
-    assert "system_storage_optional_boot_config_file.stat.exists" in existing_paths_var
-    nested = list(flatten(block_task["block"]))
-    root_assert = next(task for task in nested if "Require root-owned mode and ownership for existing artifacts" in task.get("name", ""))
+    reload_markers = next(task for task in retire_tasks if "Verify optional boot pending reload marker content" in task.get("name", ""))
+    reload_marker_that = " ".join(reload_markers["ansible.builtin.assert"]["that"])
+    assert "system_storage_optional_boot_reload_marker_slurp.content | b64decode | trim" in reload_marker_that
+    assert "== system_storage_optional_boot_reload_marker_content" in reload_marker_that
+    collision_assert = next(task for task in retire_tasks if "Reject pending reload marker path collision" in task.get("name", ""))
+    collision_that = " ".join(collision_assert["ansible.builtin.assert"]["that"])
+    assert "system_storage_optional_boot_reload_marker_path not in [" in collision_that
+    for destination in (
+        "system_storage_boot_helper_path",
+        "system_storage_boot_config_path | default('')",
+        "system_storage_optional_boot_config_path",
+        "'/etc/systemd/system/' ~ (system_storage_boot_unit_name | default(''))",
+        "'/etc/systemd/system/' ~ system_storage_optional_boot_unit_name",
+        "'/etc/systemd/system/' ~ system_storage_optional_boot_timer_name",
+    ):
+        assert destination in collision_that
+    assert collision_assert["ansible.builtin.assert"]["fail_msg"] == (
+        "Pending reload marker path collides with a managed storage boot destination; refusing retirement."
+    )
+    root_assert = next(
+        task for task in retire_tasks if "Require root-owned mode and ownership for existing artifacts" in task.get("name", "")
+    )
     root_that = " ".join(root_assert["ansible.builtin.assert"]["that"])
     assert "stat.uid | default(-1) == 0" in root_that
     assert "stat.gid | default(-1) == 0" in root_that
     assert "stat.wgrp | default(true)" in root_that
     assert "stat.woth | default(true)" in root_that
+    assert root_assert["loop"] == "{{ system_storage_optional_boot_artifact_entries }}"
+    preview = next(task for task in retire_tasks if "ansible.builtin.debug" in task)
+    assert "ansible_check_mode" in str(preview["when"])
+    preview_msg = preview["ansible.builtin.debug"]["msg"]
+    assert "Would disable and stop optional boot timer" in preview_msg
+    assert "validated role-owned regular files" in preview_msg
+    assert "pending systemd `daemon-reload`" in preview_msg
+    assert "unlink reload marker" in preview_msg
+    block_task = blocks[0]
+    block_when = str(block_task["when"])
+    assert "system_storage_optional_boot_existing_paths | length > 0" in block_when
+    assert "system_storage_optional_boot_reload_marker_file.stat.exists" in block_when
+    block_vars = block_task["vars"]
+    assert block_vars["system_storage_optional_boot_reload_marker_path"] == (
+        "{{ system_storage_optional_boot_config_path }}.reload-pending"
+    )
+    assert block_vars["system_storage_optional_boot_reload_marker_content"] == RETIRE_RELOAD_MARKER_CONTENT
+    reload_needed_var = str(block_vars["system_storage_optional_boot_reload_needed"])
+    for marker_condition in (
+        "system_storage_optional_boot_timer_file.stat.exists",
+        "system_storage_optional_boot_service_file.stat.exists",
+        "system_storage_optional_boot_reload_marker_file.stat.exists",
+    ):
+        assert marker_condition in reload_needed_var
+    existing_paths_var = block_vars["system_storage_optional_boot_existing_paths"]
+    assert "system_storage_optional_boot_timer_file.stat.exists" in existing_paths_var
+    assert "system_storage_optional_boot_service_file.stat.exists" in existing_paths_var
+    assert "system_storage_optional_boot_config_file.stat.exists" in existing_paths_var
+    assert "reload_marker" not in existing_paths_var
+    entries = block_vars["system_storage_optional_boot_artifact_entries"]
+    assert len(entries) == 4
+    assert {entry["path"] for entry in entries} == {
+        "/etc/systemd/system/{{ system_storage_optional_boot_timer_name }}",
+        "/etc/systemd/system/{{ system_storage_optional_boot_unit_name }}",
+        "{{ system_storage_optional_boot_config_path }}",
+        "{{ system_storage_optional_boot_reload_marker_path }}",
+    }
+    assert any(
+        entry["path"] == "{{ system_storage_optional_boot_reload_marker_path }}"
+        and "system_storage_optional_boot_reload_marker_file.stat" in str(entry["stat"])
+        for entry in entries
+    )
+    nested = list(flatten(block_task["block"]))
     systemd_tasks = [task for task in nested if "ansible.builtin.systemd_service" in task]
     timer_disable = next(task for task in systemd_tasks if task["ansible.builtin.systemd_service"].get("enabled") is False)
     assert timer_disable["ansible.builtin.systemd_service"]["name"] == "{{ system_storage_optional_boot_timer_name }}"
@@ -1907,25 +2261,65 @@ def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
     post_idle = next(task for task in idle_asserts if "post_retire_state" in str(task))
     assert "system_storage_optional_boot_pre_retire_state.rc == 0" in str(pre_idle)
     assert "system_storage_optional_boot_post_retire_state.rc == 0" in str(post_idle)
-    unlink_task = next(task for task in commands if task["ansible.builtin.command"]["argv"][:2] == ["unlink", "--"])
-    assert unlink_task["ansible.builtin.command"]["argv"] == [
+    copy_task = next(task for task in nested if "ansible.builtin.copy" in task)
+    assert copy_task["ansible.builtin.copy"] == {
+        "content": "{{ system_storage_optional_boot_reload_marker_content }}\n",
+        "dest": "{{ system_storage_optional_boot_reload_marker_path }}",
+        "owner": "root",
+        "group": "root",
+        "mode": "0600",
+    }
+    copy_when = str(copy_task["when"])
+    assert "not ansible_check_mode" in copy_when
+    assert "not system_storage_optional_boot_reload_marker_file.stat.exists" in copy_when
+    assert "system_storage_optional_boot_timer_file.stat.exists" in copy_when
+    assert "system_storage_optional_boot_service_file.stat.exists" in copy_when
+    unlink_tasks = [task for task in commands if task["ansible.builtin.command"]["argv"][:2] == ["unlink", "--"]]
+    assert len(unlink_tasks) == 2
+    artifact_unlink = next(
+        task for task in unlink_tasks if task["ansible.builtin.command"]["argv"][2] == "{{ system_storage_optional_boot_removed_path }}"
+    )
+    marker_unlink = next(
+        task
+        for task in unlink_tasks
+        if task["ansible.builtin.command"]["argv"][2] == "{{ system_storage_optional_boot_reload_marker_path }}"
+    )
+    assert artifact_unlink["changed_when"] is True
+    assert artifact_unlink["loop"] == "{{ system_storage_optional_boot_existing_paths }}"
+    assert artifact_unlink["loop_control"]["loop_var"] == "system_storage_optional_boot_removed_path"
+    artifact_when = str(artifact_unlink["when"])
+    assert "not ansible_check_mode" in artifact_when
+    assert "system_storage_optional_boot_existing_paths | length > 0" in artifact_when
+    assert marker_unlink["changed_when"] is True
+    assert marker_unlink["ansible.builtin.command"]["argv"] == [
         "unlink",
         "--",
-        "{{ system_storage_optional_boot_removed_path }}",
+        "{{ system_storage_optional_boot_reload_marker_path }}",
     ]
-    assert unlink_task["changed_when"] is True
-    assert unlink_task["loop"] == "{{ system_storage_optional_boot_existing_paths }}"
-    assert unlink_task["loop_control"]["loop_var"] == "system_storage_optional_boot_removed_path"
+    marker_unlink_when = str(marker_unlink["when"])
+    assert "not ansible_check_mode" in marker_unlink_when
+    assert "system_storage_optional_boot_reload_needed" in marker_unlink_when
     daemon_reload = next(task for task in systemd_tasks if task["ansible.builtin.systemd_service"].get("daemon_reload") is True)
-    assert "system_storage_optional_boot_timer_file.stat.exists" in str(daemon_reload["when"])
-    assert "system_storage_optional_boot_service_file.stat.exists" in str(daemon_reload["when"])
+    daemon_when = str(daemon_reload["when"])
+    assert "not ansible_check_mode" in daemon_when
+    assert "system_storage_optional_boot_reload_needed" in daemon_when
     assert not any(
         task["ansible.builtin.systemd_service"].get("name") == "{{ system_storage_optional_boot_unit_name }}" for task in systemd_tasks
     )
     assert not any(module in task for task in retire_tasks for module in ("ansible.builtin.shell", "ansible.builtin.script"))
     assert root_assert["when"] == "system_storage_optional_boot_artifact.stat.exists"
     assert "ansible_check_mode" not in str(root_assert.get("when", ""))
-    normal_tasks = [pre_show, pre_idle, timer_disable, post_show, post_idle, unlink_task, daemon_reload]
+    normal_tasks = [
+        pre_show,
+        pre_idle,
+        timer_disable,
+        post_show,
+        post_idle,
+        copy_task,
+        artifact_unlink,
+        daemon_reload,
+        marker_unlink,
+    ]
     for task in normal_tasks:
         assert "not ansible_check_mode" in str(task.get("when", "")), task.get("name")
     nested_names = [task.get("name") for task in nested]
@@ -1934,9 +2328,19 @@ def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
     root_index = nested_names.index(root_assert["name"])
     preview_index = nested_names.index(preview["name"])
     assert preview_index == root_index + 1
-    assert normal_indices == list(range(preview_index + 1, preview_index + 8))
-    for validation_task in (regular_assert, *slurps, timer_markers, service_markers, config_markers):
-        assert nested_names.index(validation_task["name"]) < root_index < preview_index
+    assert normal_indices == list(range(preview_index + 1, preview_index + 10))
+    validation_tasks = (
+        regular_assert,
+        *slurps,
+        timer_markers,
+        service_markers,
+        config_markers,
+        reload_markers,
+        collision_assert,
+    )
+    validation_indices = [nested_names.index(task["name"]) for task in validation_tasks]
+    assert validation_indices == sorted(validation_indices)
+    assert validation_indices[-1] < root_index < preview_index
     rescue = block_task.get("rescue", [])
     rescue_fail = next(task for task in rescue if "ansible.builtin.fail" in task)
     rescue_msg = " ".join(rescue_fail["ansible.builtin.fail"]["msg"].split())
@@ -1977,6 +2381,14 @@ def test_storage_optional_boot_docs_document_async_consumers_and_safe_retirement
     assert "without stopping `skynet-storage-optional-boot.service`" in docs
     assert "without exporting or unmounting datasets" in docs
     docs_flat = " ".join(docs.split())
+    assert "`zpool get -H -o value cachefile skynet`" in docs_flat
+    assert "the helper requires `cachefile=none` on an already-imported pool and fails closed otherwise." in docs_flat
+    assert "Do not modify live pool properties during read-only preflight inspection" in docs_flat
+    assert "`zpool set cachefile=none skynet`, which prevents cachefile-based auto-import at boot" in docs_flat
+    assert (
+        "requires separate explicit operator approval and should be performed only as part of enabling this optional boot path."
+        in docs_flat
+    )
     assert "Quiesce, stop, and disable all optional-storage consumers" in docs_flat
     assert (
         "including units installed under `WantedBy=skynet-storage-optional-boot.service` and any independent consumer timers/triggers"
