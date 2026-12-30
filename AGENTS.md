@@ -49,27 +49,35 @@ Implementation agents must:
 * Do not broaden focused work into a repository-wide cleanup, migration, rename, formatting pass, or redesign.
 * Do not silently fix unrelated findings. Report them separately.
 * Inspect the relevant implementation, tests, documentation, configuration, and recent history before editing.
-* Preserve unrelated user-owned modifications and untracked files.
 * Validate before mutating whenever practical.
 * Stop and explain when the requested change conflicts with an established architecture or safety boundary.
 * Do not describe an incomplete phase as complete.
 
-### Agent Orchestration and Worktree Safety
+### Worktree, Working-Tree, and Agent Orchestration Safety
 
-These rules apply to lead agents, implementation agents, review agents, and human operators.
+These rules apply to lead agents, implementation agents, and review agents.
 
 * Require isolated Git worktrees for delegated implementation, with one designated implementation writer per worktree.
-* Verify repository identity, branch, base revision, and working directory before work begins, and verify agent/session context before delegated implementation.
-* Prefer fresh sessions for unrelated projects where practical.
-* Maintain persistent checkpoints, mutation journals, and safe handovers for substantial or multi-stage tasks in local private state outside Git.
-* Preserve unrelated work and previous recovery artifacts.
+* Before starting work or editing, verify repository identity, branch, base revision, working directory, working-tree state, relevant diff, recent history, file ownership, and agent/session context; prefer fresh sessions for unrelated projects where practical.
+* Treat existing modifications and untracked files as user-owned; preserve unrelated work and previous recovery artifacts; stop and explain if requested work overlaps existing modifications with unclear ownership.
+* Never use destructive Git commands such as:
+
+```text
+git reset --hard
+git clean
+git checkout --
+git restore .
+```
+
+  Do not use broad restore, checkout, formatting, or replacement operations when targeted changes are sufficient.
+* Maintain persistent checkpoints, mutation journals, and safe handovers in local private state outside Git for substantial or multi-stage tasks.
 * Fail closed when task delivery, ownership, or execution state is ambiguous; never automatically resubmit a potentially delivered task without reconciliation.
 * Require independent implementation review and consolidated correction passes; avoid endless agent-to-agent review loops.
-* When local orchestration tooling is configured, use its supported delegation and session lifecycle mechanisms without bypassing safeguards.
-* Do not make any specific model provider, agent, or commercial orchestration tool a mandatory dependency for ordinary repository contributions.
-* Keep local installation paths, session IDs, workstation names, and local wrapper internals out of this document and repository content.
+* When local orchestration tooling is configured, use its supported delegation and session lifecycle mechanisms without bypassing safeguards; keep ordinary repository contributions independent of specific commercial tools, and keep local installation paths, session IDs, workstation names, and wrapper internals out of repository content.
 
 ### Live-System Safety
+
+Ordinary read-only repository inspection and read-only GitHub operations (such as reading pull requests, diffs, comments, reviews, labels, or checking CI status) within an authorised development task do not constitute live infrastructure access. Repository writes and GitHub mutations (commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, resolve review threads), SSH access, production APIs, remote Ansible check mode, disposable infrastructure rehearsal, and production mutations or commissioning require explicit authorisation for the current task.
 
 Unless explicitly authorised for the current task, implementation agents must not:
 
@@ -114,29 +122,6 @@ See `docs/rocky-storage-daily-use.md` and `docs/rocky-migration/rocky-storage-pr
 * The `skynet` pool and `skynet/skynetz1` dataset contain important persistent data and require explicit, narrowly scoped operator authorisation for access or operational changes.
 * Do not treat `skynet` as permanently offline, permanently read-only, or abandoned; its intended day-to-day accessibility remains an operator-approved operational objective.
 
-### Working-Tree Safety
-
-Before editing, implementation agents should:
-
-1. Inspect the current branch and working-tree state.
-2. Inspect the relevant diff.
-3. Inspect recent history for the affected implementation.
-4. Identify which files belong to the requested phase.
-5. Treat existing modifications and untracked files as user-owned.
-
-Never use destructive Git commands such as:
-
-```text
-git reset --hard
-git clean
-git checkout --
-git restore .
-```
-
-Do not use broad restore, checkout, formatting, or replacement operations when targeted changes are sufficient.
-
-If requested work overlaps an existing modification and the intended ownership is unclear, stop and explain the conflict before editing.
-
 ## Review Agents
 
 Review agents include automated review services and other agents that analyse pull requests or changes without implementing them.
@@ -178,17 +163,9 @@ Review agents should be thorough, but they must not:
 * Infer live-system behaviour from static tests alone.
 * Assume that OpenTofu provisioning implies exclusive ownership of ongoing guest configuration.
 
+Review findings are assessed on concrete impact and repository evidence; automated review findings are not automatically authoritative. Prefer consolidated correction passes. Automated review requests must follow the established workflow and rate-limit policy in `docs/coderabbit-review-automation.md`.
+
 Genuinely unrelated or pre-existing findings may be reported separately as non-blocking observations when they are important, but they must not be presented as required changes for the current pull request.
-
-### Review Assessment and Automation
-
-See `docs/coderabbit-review-automation.md` for the established review automation workflow and rate-limit policy.
-
-* Assess review findings on concrete impact and repository evidence; automated review findings are not automatically authoritative.
-* Prefer consolidated correction passes.
-* Minor stylistic observations should not indefinitely delay focused pull requests.
-* Data-loss, security, secret-handling, compatibility, and operational correctness defects remain blocking regardless of their original review classification.
-* Automated review requests must follow the established workflow and rate-limit policy.
 
 ## Architecture Boundaries
 
@@ -380,9 +357,8 @@ Check-mode behaviour must use generic declaration-driven mechanisms rather than 
 
 ## Secrets and Sensitive Data
 
-* Never place secret values in repository files.
-* Never place secret values in test fixtures.
-* Never expose secret values in logs, diffs, assertions, failure messages, or debug output.
+* Never place or disclose credentials, secrets, personal photographs, private file inventories, or sensitive operational information in repository files, test fixtures, AI prompts, agent delegation messages, handover bundles, checkpoints, mutation journals, logs, diffs, assertions, failure messages, debug output, or artifacts.
+* Synthetic, non-sensitive test fixtures remain permissible.
 * Never pass secret values through command arguments that may be visible in process listings.
 * Tasks that carry, derive, materialise, or reference secret values must use:
 
@@ -532,12 +508,16 @@ For infrastructure and network changes, include relevant coverage for:
 * generated configuration consumption;
 * idempotent present and absent states.
 
-Run the relevant focused checks first, then the complete repository unit suite when practical.
+Run relevant focused tests first, then the fast non-integration unit suite (`python -m pytest tests/unit -m "not integration"`).
+
+* Run relevant integration tests according to affected behaviour, and run full regression coverage for significant shared-contract or safety-critical changes.
+* Documentation-only changes do not ordinarily require running application tests; validate Markdown/references and `git diff --check`.
+* Avoid unnecessarily rerunning the full integration suite after trivial corrections.
 
 Typical repository-only validation may include:
 
 ```text
-python -m pytest tests/unit
+python -m pytest tests/unit -m "not integration"
 ruff check .
 ruff format --check .
 ansible-lint <affected paths>
@@ -552,8 +532,6 @@ Use the repository's configured tooling and lint configuration.
 Do not install, upgrade, or alter dependencies merely to make validation available unless explicitly authorised.
 
 Report commands that could not run rather than claiming that they passed.
-
-Passing static checks does not prove successful live deployment.
 
 ## Generated Files and Documentation
 
@@ -579,6 +557,8 @@ A generated-file difference should only block a change when it demonstrates:
 ## Review Severity Guidance
 
 Review agents should classify findings according to their demonstrated impact.
+
+Data-loss, security, secret-handling, compatibility, and operational correctness defects remain blocking regardless of their original review classification. Minor stylistic observations must not indefinitely delay focused pull requests.
 
 ### Blocking or high priority
 
