@@ -178,7 +178,7 @@ def test_workflow_filters_feature_pushes_but_keeps_pr_updates_and_main_validatio
         ("push", "feat/mgt-podman-migration", "ansible/playbook.yml", False),
         ("pull_request", "feat/mgt-podman-migration", "ansible/playbook.yml", True),
         ("push", "main", "ansible/playbook.yml", True),
-        ("pull_request", "other-feature", "tests/unit/test_test_execution.py", True),
+        ("pull_request", "other-feature", "tests/unit/test_ci_test_execution.py", True),
         ("pull_request", "other-feature", ".github/workflows/lint.yml", True),
         ("pull_request", "other-feature", ".coderabbit.yaml", True),
         ("push", "main", ".coderabbit.yaml", True),

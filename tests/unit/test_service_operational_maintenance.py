@@ -24,7 +24,7 @@ def load(path, name):
     return module
 
 
-FIXTURE = load("tests/unit/test_mgt_podman_migration.py", "maintenance_real_catalog")
+FIXTURE = load("tests/unit/test_controller_podman_contract.py", "maintenance_real_catalog")
 CHECK = load("ansible/action_plugins/service_operational_check.py", "maintenance_action")
 COMMON = FIXTURE.COMMON
 LEGACY_SWARM_LABELS = yaml.safe_load((ROOT / "tests/fixtures/legacy_swarm_host_labels.yml").read_text())

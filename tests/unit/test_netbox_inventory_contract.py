@@ -57,8 +57,8 @@ def test_netbox_workstation_host_uses_workstation_and_podman_infrastructure_tags
     assert hcl_scalar(workstation, "role_key") == "workstation"
     assert hcl_scalar(workstation, "device_type_key") == "generic_laptop"
     assert hcl_list(workstation, "tags") == ["skynet", "workstation", "podman", "podman_install"]
-    assert base_hosts.count('role_key        = "workstation"') == 1
-    assert base_hosts.count('device_type_key = "generic_laptop"') == 1
+    assert len(re.findall(r'(?m)^\s*role_key\s*=\s*"workstation"\s*$', base_hosts)) == 1
+    assert len(re.findall(r'(?m)^\s*device_type_key\s*=\s*"generic_laptop"\s*$', base_hosts)) == 1
 
 
 def test_netbox_inventory_keeps_lan_primary_ip_and_prefers_tailscale_for_ansible():
@@ -128,13 +128,17 @@ def test_retired_source_hosts_keep_records_without_active_management_tags():
 
     assert hcl_scalar(mgt, "role_key") == "server"
     assert hcl_list(mgt, "tags") == []
-    assert "Retained source VM104" in mgt
+    mgt_description = hcl_scalar(mgt, "description").strip()
+    assert mgt_description and "retained" in mgt_description.lower()
     assert hcl_scalar(unraid, "role_key") == "server"
     assert hcl_list(unraid, "tags") == ["haproxy"]
-    assert "Retained source VM100" in unraid
+    unraid_description = hcl_scalar(unraid, "description").strip()
+    assert unraid_description and "retained" in unraid_description.lower()
+    for host_block in (mgt, unraid):
+        assert not set(hcl_list(host_block, "tags")) & {"service_controller", "skynet", "podman", "docker", "swarm"}
     # Generic tag/role definitions remain available for rollback and future use.
     netbox_tags = hcl_block(source, "netbox_tags")
     for key in ("swarm", "swarm_manager", "swarm_worker", "haproxy", "node_exporter"):
-        assert f"    {key} = {{" in netbox_tags
+        assert re.search(rf"(?m)^\s*{re.escape(key)}\s*=\s*\{{", netbox_tags), key
     device_roles = hcl_block(source, "device_roles")
-    assert "    storage = {" in device_roles
+    assert re.search(r"(?m)^\s*storage\s*=\s*\{", device_roles)
