@@ -53,6 +53,10 @@ asynchronous oneshot service to succeed, a missing, failed, degraded or
 read-only optional pool cannot block the core storage-boot unit, core targets
 or any core Rocky service.
 
+Destination collision validation across the managed helper, core and optional
+configuration paths, and systemd unit/timer destinations is conservatively
+case-insensitive, so distinct paths differing only by letter case are rejected.
+
 ### Asynchronous optional consumer activation
 
 Optional consumers MUST NOT be enabled under `multi-user.target`
@@ -169,7 +173,12 @@ disposable device identities:
    absent or degraded while the optional consumer fails closed;
 8. fail-closed retirement with `system_storage_optional_boot_enabled: false`,
    proving the optional timer, service and configuration file are removed
-   without unmounting or exporting pools.
+   without unmounting or exporting pools;
+9. child-first nested mount declarations within the same scope (declaring a
+   child dataset mount before its parent dataset mount) and final mount
+   visibility verification of every declared dataset and mountpoint after
+   `ensure_mounts` completes, confirming no parent overlay hides a mounted
+   child dataset.
 
 Record the rehearsal evidence and keep the production optional boot disabled
 until the operator authorises production commissioning.
@@ -216,8 +225,12 @@ Move from `C1` to writable daily use (`C4`) only as a separate, explicitly
 authorised maintenance transition after the rehearsal, after the verified
 recovery point, and after verifying every consumer that must become writable:
 
-1. Quiesce and stop all optional-storage consumers; preserve snapshots and
-   backups.
+1. Quiesce, stop, and disable all optional-storage consumers, including units
+   installed under `WantedBy=skynet-storage-optional-boot.service` and any
+   independent consumer timers/triggers, before changing declarations or
+   storage state; preserve snapshots and backups. Disabling prevents starting
+   or restarting `skynet-storage-optional-boot.service` from prematurely
+   reactivating stopped consumers.
 2. Change the reviewed declaration deliberately: set the pool `read_only: false`
    and set only the intended writable mount(s) to `read_only: false`. Validation
    still requires every mount on a read-only pool to be read-only.
@@ -225,9 +238,11 @@ recovery point, and after verifying every consumer that must become writable:
    in the authorised window; the helper does not run `zpool export`, `zfs set`
    or a read-only/read-write transition itself. While the pool state and the
    declaration differ, verification fails closed rather than changing state.
-4. Start the optional boot unit or timer check and verify the exact pool
-   readonly state, dataset mountpoints, effective mount options and consumer
-   guards before starting consumers.
+4. Start the optional boot unit or timer check and complete operator
+   verification of the exact pool readonly state, dataset mountpoints,
+   effective mount options and consumer guards first. Only after successful
+   operator verification, re-enable and start the disabled optional-storage
+   consumers and independent consumer timers.
 
 ## Non-destructive rollback
 
@@ -245,6 +260,13 @@ Rollback preserves data and avoids destructive pool operations:
   only verified role-owned regular files non-recursively (never deleting
   directories, symlinks, or unrelated files), and reloads systemd without stopping `skynet-storage-optional-boot.service`.
   It does so without exporting or unmounting datasets, changing ZFS properties, or disrupting active consumers unless explicitly approved by the operator.
+- Before running optional storage retirement and throughout unlinking and
+  `systemctl daemon-reload`, the operator must quiesce and disable any
+  independent consumer triggers (such as independent consumer timers or manual
+  starts of units declaring `Requires=`/`Wants=skynet-storage-optional-boot.service`)
+  so they cannot reactivate `skynet-storage-optional-boot.service` during
+  retirement. Automated retirement does not automatically stop or disable
+  production consumers.
 - To return from `C4` to `C1`, first stop all optional-storage writers, then
   declare `read_only: true` on the pool and on every mount for that pool. The
   helper fails closed if the already-imported pool is still writable, so

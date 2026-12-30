@@ -1364,7 +1364,7 @@ def valid_optional_boot_ansible_vars(tmp_path):
     }
 
 
-def run_offline_ansible(tmp_path, variables, task_files, *, check):
+def run_offline_ansible(tmp_path, variables, task_files, *, check, action_plugins=None):
     playbook = tmp_path / "offline-playbook.yml"
     playbook.write_text(
         yaml.safe_dump(
@@ -1383,7 +1383,10 @@ def run_offline_ansible(tmp_path, variables, task_files, *, check):
     )
     config = tmp_path / "ansible.cfg"
     filter_plugins = REPO_ROOT / "ansible/roles/system/filter_plugins"
-    config.write_text(f"[defaults]\nstdout_callback = default\nfilter_plugins = {filter_plugins}\n")
+    config_lines = ["[defaults]", "stdout_callback = default", f"filter_plugins = {filter_plugins}"]
+    if action_plugins is not None:
+        config_lines.append(f"action_plugins = {action_plugins}")
+    config.write_text("\n".join(config_lines) + "\n")
     for directory in ("ansible-home", "ansible-local", "ansible-remote"):
         (tmp_path / directory).mkdir(exist_ok=True)
     env = {
@@ -1623,6 +1626,53 @@ def valid_optional_retire_config_json():
     )
 
 
+def run_retire_ansible_with_owned_stat_shim(tmp_path, variables, *, check):
+    action_plugins = tmp_path / "action_plugins"
+    action_plugins.mkdir(exist_ok=True)
+    (action_plugins / "skynet_fixture_owned_stat.py").write_text(
+        """import os
+import stat
+
+from ansible.plugins.action import ActionBase
+
+
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        path = self._task.args["path"]
+        try:
+            metadata = os.lstat(path)
+        except FileNotFoundError:
+            return {"changed": False, "stat": {"exists": False}}
+        return {
+            "changed": False,
+            "stat": {
+                "exists": True,
+                "path": path,
+                "isreg": stat.S_ISREG(metadata.st_mode),
+                "islnk": stat.S_ISLNK(metadata.st_mode),
+                "isdir": stat.S_ISDIR(metadata.st_mode),
+                "uid": 0,
+                "gid": 0,
+                "wgrp": bool(metadata.st_mode & stat.S_IWGRP),
+                "woth": bool(metadata.st_mode & stat.S_IWOTH),
+            },
+        }
+"""
+    )
+    retire_source = (ROLE_TASKS / "storage_optional_boot_retire.yml").read_text()
+    shimmed_source = retire_source.replace("ansible.builtin.stat:", "skynet_fixture_owned_stat:")
+    assert shimmed_source != retire_source
+    shimmed_task = tmp_path / "storage_optional_boot_retire_owned_stat.yml"
+    shimmed_task.write_text(shimmed_source)
+    return run_offline_ansible(
+        tmp_path,
+        variables,
+        [shimmed_task],
+        check=check,
+        action_plugins=action_plugins,
+    )
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
 @pytest.mark.parametrize("check", [False, True])
@@ -1642,19 +1692,38 @@ def test_storage_optional_boot_retire_real_ansible_check_mode_previews_without_m
     config_path = Path(variables["system_storage_optional_boot_config_path"])
     config_path.parent.mkdir(parents=True)
     config_path.write_text(valid_optional_retire_config_json())
+    config_path.chmod(0o644)
     before = config_path.read_text()
-    result = run_offline_ansible(
-        tmp_path,
-        variables,
-        [ROLE_TASKS / "storage_optional_boot_retire.yml"],
-        check=True,
-    )
+    result = run_retire_ansible_with_owned_stat_shim(tmp_path, variables, check=True)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "Would disable and stop optional boot timer" in output
     assert "validated role-owned regular files" in output
     assert str(config_path) in output
     assert config_path.read_text() == before
+    assert stat.S_IMODE(config_path.stat().st_mode) == 0o644
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
+@pytest.mark.parametrize("mode", [0o664, 0o666])
+@pytest.mark.parametrize("check", [False, True])
+def test_storage_optional_boot_retire_rejects_writable_owned_config_without_mutation(tmp_path, mode, check):
+    variables = retire_boot_ansible_vars(tmp_path)
+    config_path = Path(variables["system_storage_optional_boot_config_path"])
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(valid_optional_retire_config_json())
+    config_path.chmod(mode)
+    before = config_path.read_text()
+    result = run_retire_ansible_with_owned_stat_shim(tmp_path, variables, check=check)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "root-owned" in output
+    assert "Would disable and stop optional boot timer" not in output
+    assert "Inspect optional boot service state before retirement" not in output
+    assert "Remove verified optional boot artifacts non-recursively" not in output
+    assert config_path.read_text() == before
+    assert stat.S_IMODE(config_path.stat().st_mode) == mode
 
 
 @pytest.mark.integration
@@ -1710,7 +1779,8 @@ def test_storage_optional_boot_retire_real_ansible_rejects_ambiguous_config_path
 @pytest.mark.integration
 @pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="ansible-playbook is unavailable")
 @pytest.mark.skipif(os.geteuid() == 0, reason="requires a non-root pytest user")
-def test_storage_optional_boot_retire_real_ansible_rejects_non_root_config_before_systemctl(tmp_path):
+@pytest.mark.parametrize("check", [False, True])
+def test_storage_optional_boot_retire_real_ansible_rejects_non_root_config_before_systemctl(tmp_path, check):
     variables = retire_boot_ansible_vars(tmp_path)
     config_path = Path(variables["system_storage_optional_boot_config_path"])
     config_path.parent.mkdir(parents=True)
@@ -1720,11 +1790,12 @@ def test_storage_optional_boot_retire_real_ansible_rejects_non_root_config_befor
         tmp_path,
         variables,
         [ROLE_TASKS / "storage_optional_boot_retire.yml"],
-        check=False,
+        check=check,
     )
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert "root-owned" in output
+    assert "Would disable and stop optional boot timer" not in output
     assert "Inspect optional boot service state before retirement" not in output
     assert "Remove verified optional boot artifacts non-recursively" not in output
     assert config_path.is_file()
@@ -1852,16 +1923,20 @@ def test_storage_optional_boot_retirement_structure_is_fail_closed_and_wired():
         task["ansible.builtin.systemd_service"].get("name") == "{{ system_storage_optional_boot_unit_name }}" for task in systemd_tasks
     )
     assert not any(module in task for task in retire_tasks for module in ("ansible.builtin.shell", "ansible.builtin.script"))
-    normal_tasks = [root_assert, pre_show, pre_idle, timer_disable, post_show, post_idle, unlink_task, daemon_reload]
+    assert root_assert["when"] == "system_storage_optional_boot_artifact.stat.exists"
+    assert "ansible_check_mode" not in str(root_assert.get("when", ""))
+    normal_tasks = [pre_show, pre_idle, timer_disable, post_show, post_idle, unlink_task, daemon_reload]
     for task in normal_tasks:
         assert "not ansible_check_mode" in str(task.get("when", "")), task.get("name")
     nested_names = [task.get("name") for task in nested]
     normal_indices = [nested_names.index(task["name"]) for task in normal_tasks]
     assert normal_indices == sorted(normal_indices)
+    root_index = nested_names.index(root_assert["name"])
     preview_index = nested_names.index(preview["name"])
-    root_index = normal_indices[0]
+    assert preview_index == root_index + 1
+    assert normal_indices == list(range(preview_index + 1, preview_index + 8))
     for validation_task in (regular_assert, *slurps, timer_markers, service_markers, config_markers):
-        assert nested_names.index(validation_task["name"]) < preview_index < root_index
+        assert nested_names.index(validation_task["name"]) < root_index < preview_index
     rescue = block_task.get("rescue", [])
     rescue_fail = next(task for task in rescue if "ansible.builtin.fail" in task)
     rescue_msg = " ".join(rescue_fail["ansible.builtin.fail"]["msg"].split())
@@ -1901,6 +1976,37 @@ def test_storage_optional_boot_docs_document_async_consumers_and_safe_retirement
     assert "system_storage_optional_boot_enabled: false" in docs
     assert "without stopping `skynet-storage-optional-boot.service`" in docs
     assert "without exporting or unmounting datasets" in docs
+    docs_flat = " ".join(docs.split())
+    assert "Quiesce, stop, and disable all optional-storage consumers" in docs_flat
+    assert (
+        "including units installed under `WantedBy=skynet-storage-optional-boot.service` and any independent consumer timers/triggers"
+    ) in docs_flat
+    assert "before changing declarations or storage state" in docs_flat
+    assert (
+        "Disabling prevents starting or restarting `skynet-storage-optional-boot.service` from prematurely reactivating stopped consumers."
+    ) in docs_flat
+    assert (
+        "complete operator verification of the exact pool readonly state, dataset mountpoints, "
+        "effective mount options and consumer guards first."
+    ) in docs_flat
+    assert (
+        "Only after successful operator verification, re-enable and start the disabled "
+        "optional-storage consumers and independent consumer timers."
+    ) in docs_flat
+    assert (
+        "Before running optional storage retirement and throughout unlinking and "
+        "`systemctl daemon-reload`, the operator must quiesce and disable any independent consumer triggers"
+    ) in docs_flat
+    assert "so they cannot reactivate `skynet-storage-optional-boot.service` during retirement." in docs_flat
+    assert "Automated retirement does not automatically stop or disable production consumers." in docs_flat
+    assert "conservatively case-insensitive, so distinct paths differing only by letter case are rejected." in docs_flat
+    assert (
+        "child-first nested mount declarations within the same scope (declaring a child dataset mount before its parent dataset mount)"
+    ) in docs_flat
+    assert (
+        "final mount visibility verification of every declared dataset and mountpoint "
+        "after `ensure_mounts` completes, confirming no parent overlay hides a mounted child dataset."
+    ) in docs_flat
     section = None
     exec_start_pre_lines = 0
     for line in docs.splitlines():
