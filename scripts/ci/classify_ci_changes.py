@@ -14,10 +14,17 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from .classify_renovate_docker_tag_only import SERVICE_FILE_RE
+    import yaml
+except ImportError:
+    yaml = None
+
+try:
+    from .classify_renovate_docker_tag_only import GIT_REPO_ENV_VARS as GIT_REPO_ENV_VARS
+    from .classify_renovate_docker_tag_only import SERVICE_FILE_RE, sanitized_git_env
     from .classify_renovate_docker_tag_only import classify as classify_renovate_docker_tag_only
 except ImportError:
-    from classify_renovate_docker_tag_only import SERVICE_FILE_RE
+    from classify_renovate_docker_tag_only import GIT_REPO_ENV_VARS as GIT_REPO_ENV_VARS
+    from classify_renovate_docker_tag_only import SERVICE_FILE_RE, sanitized_git_env
     from classify_renovate_docker_tag_only import classify as classify_renovate_docker_tag_only
 
 PROFILES = (
@@ -50,6 +57,44 @@ DOC_EXACT_EXCLUSIONS = frozenset(
 DOC_NAMESPACE_RE = re.compile(r"^docs/(?:[A-Za-z0-9._+-]+/)*[A-Za-z0-9._+-]+\.md$")
 DOC_ROLE_README_RE = re.compile(r"^ansible/roles/[A-Za-z0-9_-]+/README\.md$")
 DOC_TERRAFORM_README_RE = re.compile(r"^terraform/(?:[A-Za-z0-9._+-]+/)*README\.md$")
+CONFLICT_MARKER_RE = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)|^=======$")
+
+SAFE_SERVICE_MUTABLE_KEYS = frozenset({"image", "description", "tags", "healthcheck", "shm_size"})
+DISALLOWED_SERVICE_KEYS = frozenset(
+    {
+        "prepare",
+        "firewall",
+        "protected",
+        "privileged",
+        "cap_add",
+        "cap_drop",
+        "security_opt",
+        "pid",
+        "ipc",
+        "uts",
+        "userns_mode",
+        "sysctls",
+        "ulimits",
+    }
+)
+SERVICE_DEFINITION_INTEGRATION_TARGETS = (
+    "tests/unit/test_service_catalog_action.py",
+    "tests/unit/test_service_catalog_filter.py",
+    "tests/unit/test_renovate_container_images.py",
+    "tests/unit/test_mgt_podman_migration.py",
+    "tests/unit/test_container_host_defaults.py",
+    "tests/unit/test_service_prepare.py",
+    "tests/unit/test_scoped_operations.py",
+    "tests/unit/test_haproxy_cutover_batch.py",
+    "tests/unit/test_worker_backend_firewall.py",
+    "tests/unit/test_mgt_firewall.py",
+    "tests/unit/test_service_firewall_preflight.py::test_real_swarm_environment_preview_uses_current_service_context[qui]",
+)
+
+
+class StrictYamlError(ValueError):
+    """Raised when service YAML violates the strict structural policy."""
+
 
 CI_UTILITY_BUNDLES: dict[str, dict[str, tuple[str, ...]]] = {
     "coderabbit_retry": {
@@ -89,14 +134,6 @@ ORDINARY_SERVICE_FILES = (
 )
 ORDINARY_SERVICE_PATHS = frozenset(f"ansible/group_vars/all/services/{name}" for name in ORDINARY_SERVICE_FILES)
 SERVICES_DIRECTORY = "ansible/group_vars/all/services/"
-DISALLOWED_SERVICE_PATTERNS = (
-    re.compile(r"runtime:\s*native", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^\s*prepare:", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^\s*firewall:", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^\s*protected:", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"network_mode:\s*['\"]?host['\"]?", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"privileged:\s*true", re.IGNORECASE | re.MULTILINE),
-)
 
 ISOLATED_ROLES: dict[str, dict[str, Any]] = {
     "hugo": {
@@ -220,16 +257,7 @@ def test_matrix_for_profile(
                 "mode": "pytest",
                 "needs_ansible": True,
                 "pytest_args": [
-                    "tests/unit/test_service_catalog_action.py",
-                    "tests/unit/test_service_catalog_filter.py",
-                    "tests/unit/test_renovate_container_images.py",
-                    "tests/unit/test_mgt_podman_migration.py",
-                    "tests/unit/test_container_host_defaults.py",
-                    "tests/unit/test_service_prepare.py",
-                    "tests/unit/test_scoped_operations.py",
-                    "tests/unit/test_haproxy_cutover_batch.py",
-                    "tests/unit/test_worker_backend_firewall.py",
-                    "tests/unit/test_mgt_firewall.py",
+                    *SERVICE_DEFINITION_INTEGRATION_TARGETS,
                     "-m",
                     "integration",
                     "--durations=30",
@@ -389,6 +417,7 @@ def _run_git(repository: Path, *args: str) -> bytes:
         cwd=repository,
         check=True,
         capture_output=True,
+        env=sanitized_git_env(),
     ).stdout
 
 
@@ -491,8 +520,198 @@ def _collect_untracked(repository: Path) -> list[Change] | None:
     return changes
 
 
-def _service_content_allowed(content: str) -> bool:
-    return not any(pattern.search(content) for pattern in DISALLOWED_SERVICE_PATTERNS)
+def _has_jinja_marker(value: str) -> bool:
+    return any(marker in value for marker in ("{{", "{%", "}}", "%}"))
+
+
+def _is_plain_non_template_str(value: Any, *, non_empty: bool = False) -> bool:
+    if not isinstance(value, str) or _has_jinja_marker(value):
+        return False
+    return bool(value.strip()) if non_empty else True
+
+
+def _load_strict_service_yaml(content: str) -> dict[str, Any]:
+    if yaml is None:
+        raise StrictYamlError("PyYAML is unavailable for strict YAML service validation")
+    try:
+        tokens = list(yaml.scan(content))
+    except yaml.YAMLError as error:
+        raise StrictYamlError("service YAML is malformed") from error
+    for token in tokens:
+        if isinstance(token, (yaml.TagToken, yaml.AnchorToken, yaml.AliasToken)):
+            raise StrictYamlError("explicit YAML tags, anchors and aliases are not allowed")
+
+    class StrictLoader(yaml.SafeLoader):
+        def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+            if not isinstance(node, yaml.MappingNode):
+                raise StrictYamlError("service YAML mapping expected")
+            mapping: dict[Any, Any] = {}
+            for key_node, value_node in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if not isinstance(key, str):
+                    raise StrictYamlError("service YAML mapping keys must be strings")
+                if key == "<<":
+                    raise StrictYamlError("service YAML merge keys are not allowed")
+                if key in mapping:
+                    raise StrictYamlError("service YAML duplicate mapping keys are not allowed")
+                mapping[key] = self.construct_object(value_node, deep=deep)
+            return mapping
+
+    try:
+        documents = list(yaml.load_all(content, Loader=StrictLoader))
+    except StrictYamlError:
+        raise
+    except yaml.YAMLError as error:
+        raise StrictYamlError("service YAML is malformed") from error
+    if len(documents) != 1:
+        raise StrictYamlError("service YAML must contain exactly one document")
+    document = documents[0]
+    if not isinstance(document, dict) or len(document) != 1:
+        raise StrictYamlError("service YAML must contain exactly one top-level service key")
+    ((service_name, service_body),) = document.items()
+    if not isinstance(service_name, str) or not service_name.strip():
+        raise StrictYamlError("service YAML top-level key must be a non-empty string")
+    if not isinstance(service_body, dict):
+        raise StrictYamlError("service YAML top-level value must be a mapping")
+    return document
+
+
+def _validate_service_structure(service: dict[str, Any]) -> None:
+    runtime = service.get("runtime")
+    if not isinstance(runtime, str) or runtime not in {"docker", "podman"}:
+        raise StrictYamlError("top-level runtime must be docker or podman")
+    if "targets" in service:
+        targets = service["targets"]
+        if not isinstance(targets, dict):
+            raise StrictYamlError("targets must be a mapping")
+        for target_name, target in targets.items():
+            if not isinstance(target_name, str) or not target_name.strip() or not isinstance(target, dict):
+                raise StrictYamlError("target entries must be named mappings")
+            if "runtime" in target:
+                target_runtime = target["runtime"]
+                if not isinstance(target_runtime, str) or target_runtime not in {"docker", "podman"}:
+                    raise StrictYamlError("target runtime must be docker or podman")
+    _walk_service_structure(service)
+
+
+def _walk_service_structure(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise StrictYamlError("service YAML mapping keys must be strings")
+            lowered = key.lower()
+            if lowered in DISALLOWED_SERVICE_KEYS:
+                raise StrictYamlError(f"service field '{key}' is not allowed")
+            if lowered == "network_mode":
+                if not _is_plain_non_template_str(item, non_empty=True):
+                    raise StrictYamlError("network_mode must be a plain non-template string")
+                if item.strip().lower() == "host":
+                    raise StrictYamlError("network_mode host is not allowed")
+            _walk_service_structure(item)
+    elif isinstance(value, list):
+        for item in value:
+            _walk_service_structure(item)
+
+
+def _is_plain_scalar(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not _has_jinja_marker(value)
+    return isinstance(value, (int, float, bool))
+
+
+def _healthcheck_value_valid(value: Any) -> bool:
+    if isinstance(value, str):
+        return not _has_jinja_marker(value)
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str) or _has_jinja_marker(key) or key.lower() in DISALLOWED_SERVICE_KEYS:
+                return False
+            if isinstance(item, list):
+                if not all(_is_plain_scalar(entry) for entry in item):
+                    return False
+            elif not _is_plain_scalar(item):
+                return False
+        return True
+    if isinstance(value, list):
+        return all(_is_plain_scalar(entry) for entry in value)
+    return False
+
+
+def _safe_mutable_value(key: str, value: Any) -> bool:
+    if key == "image":
+        return _is_plain_non_template_str(value, non_empty=True)
+    if key == "description":
+        return isinstance(value, str) and not _has_jinja_marker(value)
+    if key == "tags":
+        return isinstance(value, list) and all(_is_plain_non_template_str(item, non_empty=True) for item in value)
+    if key == "healthcheck":
+        return _healthcheck_value_valid(value)
+    if key == "shm_size":
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, int):
+            return True
+        return _is_plain_non_template_str(value, non_empty=True)
+    return False
+
+
+def _strict_equal(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if len(left) != len(right) or set(left) != set(right):
+            return False
+        return all(_strict_equal(left[key], right[key]) for key in left)
+    if isinstance(left, list):
+        if len(left) != len(right):
+            return False
+        return all(_strict_equal(left_item, right_item) for left_item, right_item in zip(left, right, strict=True))
+    return left == right
+
+
+def _compare_service_mappings(
+    base_map: dict[str, Any],
+    head_map: dict[str, Any],
+    *,
+    path: str,
+    allow_targets: bool,
+) -> str | None:
+    if allow_targets:
+        base_has_targets = "targets" in base_map
+        head_has_targets = "targets" in head_map
+        if base_has_targets != head_has_targets:
+            return f"service field 'targets' change requires full regression: {path}"
+        if base_has_targets:
+            base_targets = base_map["targets"]
+            head_targets = head_map["targets"]
+            if not isinstance(base_targets, dict) or not isinstance(head_targets, dict) or set(base_targets) != set(head_targets):
+                return f"service field 'targets' change requires full regression: {path}"
+            for target_name in sorted(base_targets):
+                target_error = _compare_service_mappings(
+                    base_targets[target_name],
+                    head_targets[target_name],
+                    path=f"{path} target '{target_name}'",
+                    allow_targets=False,
+                )
+                if target_error is not None:
+                    return target_error
+        base_keys = {key for key in base_map if key != "targets"}
+        head_keys = {key for key in head_map if key != "targets"}
+    else:
+        base_keys = set(base_map)
+        head_keys = set(head_map)
+    for key in sorted(base_keys | head_keys):
+        if key in base_map and key in head_map and _strict_equal(base_map[key], head_map[key]):
+            continue
+        if key not in SAFE_SERVICE_MUTABLE_KEYS:
+            return f"service field '{key}' change requires full regression: {path}"
+        if key == "image" and key not in head_map:
+            return f"service field '{key}' change requires full regression: {path}"
+        if key in head_map and not _safe_mutable_value(key, head_map[key]):
+            return f"service field '{key}' change requires full regression: {path}"
+    return None
 
 
 def _check_service_contents(
@@ -503,17 +722,29 @@ def _check_service_contents(
     *,
     local: bool,
 ) -> str | None:
+    if yaml is None:
+        return "PyYAML is unavailable for strict YAML service validation"
     base_content = _git_show(repository, comparison_base, path)
     if base_content is None:
         return f"unable to read base service definition: {path}"
-    if not _service_content_allowed(base_content):
-        return f"service definition base content requires full regression: {path}"
     head_content = _local_head_content(repository, path) if local else _git_show(repository, head_sha, path)
     if head_content is None:
         return f"unable to read head service definition: {path}"
-    if not _service_content_allowed(head_content):
-        return f"service definition head content requires full regression: {path}"
-    return None
+    try:
+        base_document = _load_strict_service_yaml(base_content)
+        head_document = _load_strict_service_yaml(head_content)
+    except StrictYamlError as error:
+        return f"strict YAML service validation requires full regression: {path}: {error}"
+    base_name, base_service = next(iter(base_document.items()))
+    head_name, head_service = next(iter(head_document.items()))
+    if base_name != head_name:
+        return f"service top-level key change requires full regression: {path}"
+    try:
+        _validate_service_structure(base_service)
+        _validate_service_structure(head_service)
+    except StrictYamlError as error:
+        return f"strict YAML service validation requires full regression: {path}: {error}"
+    return _compare_service_mappings(base_service, head_service, path=path, allow_targets=True)
 
 
 def _classify_changes(
@@ -877,6 +1108,85 @@ def _diff_worktree(repository: Path) -> list[Change] | None:
     return _parse_name_status(raw)
 
 
+def is_generated_readme_path(path: str) -> bool:
+    return bool(DOC_ROLE_README_RE.fullmatch(path) or DOC_TERRAFORM_README_RE.fullmatch(path))
+
+
+def _validate_generated_readme_diff(diff_text: str) -> list[str]:
+    errors: list[str] = []
+    current_path = "generated README"
+    for raw_line in diff_text.splitlines(keepends=True):
+        if raw_line.startswith("+++ "):
+            target = raw_line[4:].rstrip("\r\n")
+            current_path = target[2:] if target.startswith("b/") else target
+            continue
+        if not raw_line.startswith("+") or raw_line.startswith("+++ "):
+            continue
+        added = raw_line[1:]
+        if added.endswith("\n"):
+            added = added[:-1]
+        if "\r" in added:
+            errors.append(f"generated README added line contains CRLF: {current_path}")
+            continue
+        if CONFLICT_MARKER_RE.match(added):
+            errors.append(f"generated README added line contains a merge conflict marker: {current_path}")
+            continue
+        if " \t" in added or re.match(r"^\s*\t", added):
+            errors.append(f"generated README added line has a tab whitespace error: {current_path}")
+            continue
+        if added.rstrip(" \t") != added:
+            stripped = added.lstrip(" ")
+            if not (stripped.startswith("|") and "|" in stripped[1:]):
+                errors.append(f"generated README added line has trailing whitespace: {current_path}")
+    return errors
+
+
+def validate_docs(repository: Path, comparison_base: str, head_sha: str) -> tuple[str, ...]:
+    if not _valid_sha(comparison_base):
+        return ("comparison base SHA is malformed",)
+    if not _valid_sha(head_sha):
+        return ("head SHA is malformed",)
+    changes = _diff_changes(repository, comparison_base, head_sha)
+    if changes is None:
+        return ("unable to inspect documentation diff",)
+    all_paths = sorted({path for change in changes for path in change.paths})
+    generated_paths = [path for path in all_paths if is_generated_readme_path(path)]
+    non_generated_paths = [path for path in all_paths if not is_generated_readme_path(path)]
+    errors: list[str] = []
+    if non_generated_paths:
+        try:
+            _run_git(repository, "diff", "--check", comparison_base, head_sha, "--", *non_generated_paths)
+        except (OSError, subprocess.CalledProcessError):
+            errors.append("non-generated documentation changes failed git diff --check")
+    if generated_paths:
+        try:
+            raw_diff = _run_git(repository, "diff", "--no-color", "-U0", comparison_base, head_sha, "--", *generated_paths)
+            generated_diff = raw_diff.decode("utf-8")
+        except (OSError, subprocess.CalledProcessError, UnicodeDecodeError):
+            errors.append("unable to inspect generated README changes")
+        else:
+            errors.extend(_validate_generated_readme_diff(generated_diff))
+    for change in changes:
+        if change.kind not in {"A", "M", "R", "C"}:
+            continue
+        path_value = change.new_path
+        if not path_value.endswith(".md"):
+            continue
+        file_path = repository / path_value
+        try:
+            exists = _has_safe_segments(path_value) and file_path.is_file()
+            content = file_path.read_text(encoding="utf-8", errors="replace") if exists else ""
+        except OSError:
+            errors.append(f"unable to read documentation file: {path_value}")
+            continue
+        if not exists:
+            errors.append(f"documentation file missing from checkout: {path_value}")
+            continue
+        if any(CONFLICT_MARKER_RE.match(line) for line in content.splitlines()):
+            errors.append(f"merge conflict marker in documentation file: {path_value}")
+    return tuple(dict.fromkeys(errors))
+
+
 def _recommended_commands(
     profile: str,
     comparison_base: str,
@@ -887,7 +1197,12 @@ def _recommended_commands(
     if profile == "renovate_tag_only":
         return (diff_check, "yamllint ansible/group_vars/all/services")
     if profile == "docs_only":
-        return (diff_check,)
+        if _valid_sha(comparison_base):
+            return (
+                f"python3 scripts/ci/classify_ci_changes.py --validate-docs --comparison-base {comparison_base} --head-sha HEAD",
+                "python3 scripts/ci/check_repo_policy_guards.py",
+            )
+        return ("git diff --check", "python3 scripts/ci/check_repo_policy_guards.py")
     if profile == "ci_utility":
         bundles = _resolve_ci_utility_bundles(ci_utility_bundles)
         targets = " ".join(_ci_utility_pytest_targets(bundles))
@@ -905,11 +1220,7 @@ def _recommended_commands(
     if profile == "service_definition":
         return (
             'python -m pytest tests/unit -m "not integration" -q --tb=short',
-            "python -m pytest tests/unit/test_service_catalog_action.py tests/unit/test_service_catalog_filter.py "
-            "tests/unit/test_renovate_container_images.py tests/unit/test_mgt_podman_migration.py "
-            "tests/unit/test_container_host_defaults.py tests/unit/test_service_prepare.py "
-            "tests/unit/test_scoped_operations.py tests/unit/test_haproxy_cutover_batch.py "
-            "tests/unit/test_worker_backend_firewall.py tests/unit/test_mgt_firewall.py -m integration -q --tb=short",
+            f"python -m pytest {' '.join(SERVICE_DEFINITION_INTEGRATION_TARGETS)} -m integration -q --tb=short",
             "ruff check scripts/ci tests/unit",
             "yamllint ansible/group_vars/all/services",
             "ansible-lint --offline --format=pep8 ansible",
@@ -1040,7 +1351,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--local", action="store_true")
     parser.add_argument("--base-ref", default="origin/main")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--validate-docs", action="store_true")
+    parser.add_argument("--comparison-base", default="")
     args = parser.parse_args(argv)
+
+    if args.validate_docs:
+        errors = validate_docs(
+            repository=args.repository,
+            comparison_base=args.comparison_base,
+            head_sha=args.head_sha,
+        )
+        if errors:
+            for error in errors:
+                print(f"documentation validation failed: {error}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.local:
         classification, paths = classify_local(repository=args.repository, base_ref=args.base_ref)

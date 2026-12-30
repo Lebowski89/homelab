@@ -12,6 +12,8 @@ import yaml
 from jinja2 import Environment, StrictUndefined, meta
 from jinja2.nativetypes import NativeEnvironment
 
+from scripts.ci.check_repo_policy_guards import find_private_lan_cidr_violations
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVICES_DIR = REPO_ROOT / "ansible/group_vars/all/services"
 SERVICE_HOST_VARS = REPO_ROOT / "ansible/group_vars/all/services.yml"
@@ -586,17 +588,7 @@ def test_lan_cidr_consumers_use_the_inventory_topology_variable():
 
 @pytest.mark.integration
 def test_tracked_repository_does_not_contain_private_lan_cidr():
-    private_lan_cidr = "192.168." + "80.0/24"
-    result = subprocess.run(
-        ["git", "grep", "-n", "-F", private_lan_cidr],
-        cwd=REPO_ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 1, result.stdout
-    assert result.stdout == ""
+    assert find_private_lan_cidr_violations(REPO_ROOT) == ()
 
 
 def test_existing_netbox_state_consumers_prefer_explicit_private_port_then_canonical_output():

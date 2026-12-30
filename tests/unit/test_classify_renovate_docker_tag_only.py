@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.classify_renovate_docker_tag_only import RENOVATE_AUTHOR, classify, main
+from scripts.ci.classify_renovate_docker_tag_only import RENOVATE_AUTHOR, classify, main, sanitized_git_env
 
 QUI_PATH = "ansible/group_vars/all/services/qui.yml"
 GOTIFY_PATH = "ansible/group_vars/all/services/gotify.yml"
@@ -34,6 +34,7 @@ def _git(repository: Path, *args: str) -> str:
         check=True,
         stdout=subprocess.PIPE,
         text=True,
+        env=sanitized_git_env(),
     ).stdout.strip()
 
 

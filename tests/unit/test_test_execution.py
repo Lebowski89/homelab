@@ -185,6 +185,12 @@ def test_workflow_filters_feature_pushes_but_keeps_pr_updates_and_main_validatio
         ("pull_request", "other-feature", ".github/workflows/coderabbit-review-retry.yml", True),
         ("push", "main", ".github/workflows/coderabbit-review-retry.yml", True),
         ("push", "feat/mgt-podman-migration", ".coderabbit.yaml", False),
+        ("push", "main", "docs/testing.md", True),
+        ("pull_request", "other-feature", "docs/testing.md", True),
+        ("pull_request", "other-feature", ".github/workflows/README.md", True),
+        ("push", "main", "README.md", True),
+        ("pull_request", "other-feature", "AI_DISCLOSURE.md", True),
+        ("pull_request", "other-feature", "terraform/module/README.md", True),
         ("push", "main", "unrelated.txt", False),
     ]:
         trigger = triggers[event]
@@ -192,6 +198,59 @@ def test_workflow_filters_feature_pushes_but_keeps_pr_updates_and_main_validatio
             fnmatchcase(path, pattern) for pattern in trigger["paths"]
         )
         assert selected is expected, (event, branch, path)
+
+
+def test_workflow_path_filters_cover_advertised_and_excluded_documentation_paths():
+    workflow = yaml.load((ROOT / ".github/workflows/lint.yml").read_text(), Loader=yaml.BaseLoader)
+    triggers = workflow["on"]
+    assert triggers["push"]["paths"] == triggers["pull_request"]["paths"]
+    paths = triggers["pull_request"]["paths"]
+    for path in [
+        "README.md",
+        "AI_DISCLOSURE.md",
+        "docs/guide.md",
+        "docs/nested/guide.md",
+        "docs/coderabbit-review-automation.md",
+        "ansible/roles/hugo/README.md",
+        "terraform/README.md",
+        "terraform/module/README.md",
+        "AGENTS.md",
+        "ansible/AGENTS.md",
+        "ansible/group_vars/all/services/README.md",
+        ".github/workflows/README.md",
+        "molecule/README.md",
+        "docs/ansible/collection-bundles.md",
+        "docs/ansible/requirements.md",
+        "docs/mgt-native-operator.md",
+        "docs/rocky-storage-daily-use.md",
+        "docs/service-firewall.md",
+        "docs/cheat_sheets/workstation-setup.md",
+        "docs/testing.md",
+    ]:
+        assert any(fnmatchcase(path, pattern) for pattern in paths), path
+    assert not any(fnmatchcase("unrelated.txt", pattern) for pattern in paths)
+
+
+def test_workflow_plan_installs_pinned_pyyaml_and_quality_runs_policy_guards():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text())
+    plan_steps = workflow["jobs"]["plan"]["steps"]
+    setup_index = next(index for index, step in enumerate(plan_steps) if step.get("uses") == "actions/setup-python@v7.0.0")
+    setup_step = plan_steps[setup_index]
+    assert setup_step["with"] == {
+        "python-version": "3.14.9",
+        "cache": "pip",
+        "cache-dependency-path": "ansible/requirements.txt",
+    }
+    install_index = next(index for index, step in enumerate(plan_steps) if step.get("name") == "Install pinned PyYAML")
+    assert plan_steps[install_index]["run"].strip() == "python -m pip install --constraint ansible/requirements.txt pyyaml"
+    classify_index = next(index for index, step in enumerate(plan_steps) if step.get("id") == "classify")
+    assert setup_index < install_index < classify_index
+
+    quality_steps = workflow["jobs"]["quality"]["steps"]
+    policy_guards = [step for step in quality_steps if step.get("name") == "Repository-wide policy guards"]
+    assert len(policy_guards) == 1
+    assert policy_guards[0]["if"] == "needs.plan.outputs.profile != 'renovate_tag_only'"
+    assert "python3 scripts/ci/check_repo_policy_guards.py" in policy_guards[0]["run"]
 
 
 def test_superseded_runs_share_a_concurrency_group_without_cancelling_other_prs():

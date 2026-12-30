@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -13,6 +12,7 @@ import pytest
 import yaml
 
 from scripts.ci import classify_ci_changes as classifier
+from scripts.ci import classify_renovate_docker_tag_only as renovate_classifier
 
 ROOT = Path(__file__).resolve().parents[2]
 integration = pytest.mark.integration
@@ -25,13 +25,16 @@ CODERABBIT_TEST_PATH = "tests/unit/test_coderabbit_retry.py"
 CODERABBIT_CONFIG_PATH = ".coderabbit.yaml"
 CODERABBIT_WORKFLOW_PATH = ".github/workflows/coderabbit-review-retry.yml"
 CODERABBIT_DOC_PATH = "docs/coderabbit-review-automation.md"
+QUI_PREFLIGHT_NODE_ID = (
+    "tests/unit/test_service_firewall_preflight.py::test_real_swarm_environment_preview_uses_current_service_context[qui]"
+)
 DOC_GUIDE_PATH = "docs/guide.md"
 DOC_SAFE_PATH = "docs/safe.md"
 PUSH_BEFORE_ZERO = "0" * 40
 ABSENT_SHA = "f" * 40
 
 GIT_ENV = {
-    **os.environ,
+    **classifier.sanitized_git_env(),
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_TERMINAL_PROMPT": "0",
@@ -45,6 +48,14 @@ GIT_ENV = {
 def _service_yaml(name: str) -> str:
     stem = Path(name).stem
     return f"---\n{stem}:\n  enabled: true\n  runtime: podman\n  image: example/{stem}:1.0.0\n  deploy:\n    type: container\n"
+
+
+def _qui_service(extra: str = "") -> str:
+    return _service_yaml("qui.yml") + extra
+
+
+def _targets_service(target_image: str) -> str:
+    return f"---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  targets:\n    main:\n      image: {target_image}\n"
 
 
 def _base_files() -> dict[str, str]:
@@ -354,6 +365,7 @@ def test_ordinary_service_definitions_use_service_definition_profile(repo: tuple
         "tests/unit/test_haproxy_cutover_batch.py",
         "tests/unit/test_worker_backend_firewall.py",
         "tests/unit/test_mgt_firewall.py",
+        QUI_PREFLIGHT_NODE_ID,
         "-m",
         "integration",
         "--durations=30",
@@ -420,7 +432,7 @@ def test_service_content_guard_rejects_disallowed_runtime_or_privilege_patterns(
     classification = _classify_pr(repository, base_sha, head_sha)
 
     assert classification.profile == "full_regression"
-    assert "content" in classification.reason
+    assert "strict YAML" in classification.reason
 
 
 @integration
@@ -1112,6 +1124,347 @@ def test_non_renovate_outputs_do_not_emit_filenames_and_sanitize_reason(
     assert all("\n" not in line and "\r" not in line for line in lines2)
 
 
+@integration
+@pytest.mark.parametrize(
+    ("base_content", "head_content", "expected_profile"),
+    [
+        (
+            _qui_service(),
+            _qui_service().replace("example/qui:1.0.0", "example/qui:2.0.0"),
+            "service_definition",
+        ),
+        (_qui_service(), _qui_service("  description: Safe description\n"), "service_definition"),
+        (_qui_service(), _qui_service("  tags: [alpha, beta]\n"), "service_definition"),
+        (
+            _qui_service(),
+            _qui_service('  healthcheck:\n    test:\n      - CMD-SHELL\n      - "true"\n'),
+            "service_definition",
+        ),
+        (_qui_service(), _qui_service("  shm_size: 1gb\n"), "service_definition"),
+        (
+            _targets_service("example/qui:1.0.0"),
+            _targets_service("example/qui:2.0.0"),
+            "service_definition",
+        ),
+        (
+            "---\nqui:\n  runtime: podman\n  enabled: yes\n  image: example/qui:1.0.0\n",
+            "---\nqui: {runtime: 'podman', enabled: true, image: \"example/qui:1.0.0\"}\n",
+            "service_definition",
+        ),
+        (_qui_service(), _qui_service().replace("  runtime: podman\n", "  runtime: docker\n"), "full_regression"),
+        (_qui_service(), _qui_service().replace("  runtime: podman\n", "  runtime: native\n"), "full_regression"),
+        (
+            _qui_service(),
+            _qui_service().replace("  runtime: podman\n", '  runtime: "{{ runtime }}"\n'),
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            _qui_service().replace("  enabled: true\n", "  enabled: false\n"),
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            _qui_service().replace("  enabled: true\n", "  enabled: 1\n"),
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            _qui_service().replace("example/qui:1.0.0", '"{{ image }}"'),
+            "full_regression",
+        ),
+        (_qui_service(), _qui_service('  description: "{{ description }}"\n'), "full_regression"),
+        (_qui_service(), _qui_service('  tags: [alpha, ""]\n'), "full_regression"),
+        (_qui_service(), _qui_service('  healthcheck: "{{ healthcheck }}"\n'), "full_regression"),
+        (_qui_service(), _qui_service("  shm_size: true\n"), "full_regression"),
+        (
+            _qui_service(),
+            _qui_service("  volumes:\n    data:\n      type: bind\n"),
+            "full_regression",
+        ),
+        (
+            _qui_service('  network_mode: "container:gluetun"\n'),
+            _qui_service('  network_mode: "container:other"\n'),
+            "full_regression",
+        ),
+        (_qui_service(), _qui_service("  network_mode: host\n"), "full_regression"),
+        (
+            _qui_service(),
+            _qui_service("  targets:\n    main:\n      image: example/qui:1.0.0\n"),
+            "full_regression",
+        ),
+        (_targets_service("example/qui:1.0.0"), _qui_service(), "full_regression"),
+        (
+            _targets_service("example/qui:1.0.0"),
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  targets:\n"
+            "    main:\n      image: example/qui:1.0.0\n"
+            "    extra:\n      image: example/qui:1.0.0\n",
+            "full_regression",
+        ),
+        (
+            _targets_service("example/qui:1.0.0"),
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  targets:\n"
+            "    main:\n      runtime: native\n      image: example/qui:1.0.0\n",
+            "full_regression",
+        ),
+        (
+            _targets_service("example/qui:1.0.0"),
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  targets:\n"
+            "    main:\n      image: example/qui:1.0.0\n      deploy:\n        type: container\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            "---\nqui:\n  runtime: podman\n  image: !!str example/qui:1.0.0\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            "---\nqui:\n  runtime: podman\n  description: &desc safe\n  image: example/qui:1.0.0\n  tags: [*desc]\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            "---\nqui:\n  runtime: podman\n  runtime: podman\n  image: example/qui:1.0.0\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            "---\nqui:\n  <<: {runtime: podman}\n  runtime: podman\n  image: example/qui:1.0.0\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  true: value\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            _qui_service() + "---\nother:\n  runtime: podman\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            "---\nqui:\n  image: example/qui:1.0.0\n",
+            "full_regression",
+        ),
+        (_qui_service(), "---\nqui: [\n", "full_regression"),
+        (
+            _qui_service(),
+            _qui_service().replace("  runtime: podman\n", '  runtime: "native"\n'),
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            _qui_service().replace("  runtime: podman\n", "  runtime: 'native'\n"),
+            "full_regression",
+        ),
+        (_qui_service(), _qui_service('  "firewall": true\n'), "full_regression"),
+        (_qui_service(), _qui_service("  privileged: yes\n"), "full_regression"),
+        (_qui_service(), _qui_service("  privileged: on\n"), "full_regression"),
+        (_qui_service(), _qui_service('  privileged: "true"\n'), "full_regression"),
+        (
+            _qui_service(),
+            "---\nqui: {runtime: native, image: example/qui:1.0.0}\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            "---\nqui: {runtime: podman, privileged: yes, image: example/qui:1.0.0}\n",
+            "full_regression",
+        ),
+        (
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  volumes:\n    media:\n      type: bind\n      read_only: true\n",
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  volumes:\n    media:\n      type: bind\n      read_only: false\n",
+            "full_regression",
+        ),
+        (
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  deploy:\n"
+            "    execution:\n      storage_mount:\n        dataset: matrix/data\n"
+            "        mountpoint: /mnt/matrix/data\n",
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  deploy:\n"
+            "    execution:\n      storage_mount:\n        dataset: other/data\n"
+            "        mountpoint: /mnt/matrix/data\n",
+            "full_regression",
+        ),
+        (
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  deploy:\n"
+            "    execution:\n      storage_mount:\n        dataset: matrix/data\n"
+            "        mountpoint: /mnt/matrix/data\n",
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  deploy:\n"
+            "    execution:\n      storage_mount:\n        dataset: matrix/data\n"
+            "        mountpoint: /mnt/other\n",
+            "full_regression",
+        ),
+        (
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  ports:\n"
+            "    web_backend:\n      exposure: private\n      published: 22608\n      target: 7476\n",
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  ports:\n"
+            "    web_backend:\n      exposure: public\n      published: 22608\n      target: 7476\n",
+            "full_regression",
+        ),
+        (
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  traefik:\n    enable: true\n    exposure: private\n",
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  traefik:\n    enable: true\n    exposure: public\n",
+            "full_regression",
+        ),
+        (
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  environment:\n    AUTH: enabled\n",
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  environment:\n    AUTH: disabled\n",
+            "full_regression",
+        ),
+        (
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  infisical:\n"
+            "    secrets_map:\n      - var: postgres_user\n        path: /Postgres\n        name: USER\n",
+            "---\nqui:\n  runtime: podman\n  image: example/qui:1.0.0\n  infisical:\n"
+            "    secrets_map:\n      - var: postgres_user\n        path: /Postgres\n        name: ADMIN\n",
+            "full_regression",
+        ),
+        (
+            _qui_service(),
+            _qui_service().replace("  image: example/qui:1.0.0\n", ""),
+            "full_regression",
+        ),
+    ],
+)
+def test_service_yaml_strict_structural_and_safe_field_policy(
+    tmp_path: Path,
+    base_content: str,
+    head_content: str,
+    expected_profile: str,
+) -> None:
+    repository, base_sha = _init_repo(tmp_path / "service-policy", {QUI_PATH: base_content})
+    head_sha = _commit(repository, "service policy change", {QUI_PATH: head_content})
+
+    classification = _classify_pr(repository, base_sha, head_sha)
+
+    assert classification.profile == expected_profile
+
+
+@integration
+def test_service_validation_fails_closed_when_pyyaml_is_unavailable(
+    repo: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository, base_sha = repo
+    head_sha = _commit(repository, "service update", _modified(repository, [QUI_PATH]))
+    monkeypatch.setattr(classifier, "yaml", None)
+
+    classification = _classify_pr(repository, base_sha, head_sha)
+
+    _assert_full_regression(classification)
+    assert "PyYAML is unavailable for strict YAML service validation" in classification.reason
+
+
+@integration
+def test_git_repository_environment_isolation_for_all_classifiers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_a, base_a = _init_repo(
+        tmp_path / "repo_a",
+        {QUI_PATH: _service_yaml("qui.yml"), DOC_GUIDE_PATH: "# Guide\n"},
+    )
+    _git(repo_a, "checkout", "-b", "feature")
+    current_service = (repo_a / QUI_PATH).read_text(encoding="utf-8")
+    head_a = _commit(
+        repo_a,
+        "tag update",
+        {QUI_PATH: current_service.replace("example/qui:1.0.0", "example/qui:1.1.0")},
+    )
+    repo_b, _ = _init_repo(
+        tmp_path / "repo_b",
+        {"README.md": "# B\n", DOC_GUIDE_PATH: "# B guide\n"},
+    )
+    (repo_b / DOC_GUIDE_PATH).write_text("# B staged\n", encoding="utf-8")
+    _git(repo_b, "add", DOC_GUIDE_PATH)
+    (repo_b / "README.md").write_text("# B uncommitted\n", encoding="utf-8")
+    (repo_b / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+    head_b_before = _git(repo_b, "rev-parse", "HEAD").stdout.strip()
+    index_b_before = _git(repo_b, "ls-files", "-s").stdout
+    status_b_before = _git(repo_b, "status", "--porcelain=v1").stdout
+    readme_b_before = (repo_b / "README.md").read_bytes()
+    guide_b_before = (repo_b / DOC_GUIDE_PATH).read_bytes()
+    untracked_b_before = (repo_b / "untracked.txt").read_bytes()
+
+    monkeypatch.setenv("GIT_DIR", str(repo_b / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo_b))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(repo_b / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(repo_b / ".git/index"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(repo_b / ".git/objects"))
+    monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", str(repo_b / ".git/objects"))
+
+    classification = _classify_pr(repo_a, base_a, head_a)
+    local_classification, local_paths = classifier.classify_local(repository=repo_a, base_ref="main")
+    renovate_classification = renovate_classifier.classify(
+        event_name="pull_request",
+        pr_author=RENOVATE_AUTHOR,
+        base_sha=base_a,
+        head_sha=head_a,
+        repository=repo_a,
+    )
+
+    assert classification.profile == "service_definition"
+    assert classification.comparison_base == base_a
+    assert local_classification.profile == "service_definition"
+    assert local_paths == (QUI_PATH,)
+    assert renovate_classification.renovate_docker_tag_only is True
+    assert renovate_classification.changed_files == (QUI_PATH,)
+    assert renovate_classification.comparison_base == base_a
+    assert _git(repo_b, "rev-parse", "HEAD").stdout.strip() == head_b_before
+    assert _git(repo_b, "ls-files", "-s").stdout == index_b_before
+    assert _git(repo_b, "status", "--porcelain=v1").stdout == status_b_before
+    assert (repo_b / "README.md").read_bytes() == readme_b_before
+    assert (repo_b / DOC_GUIDE_PATH).read_bytes() == guide_b_before
+    assert (repo_b / "untracked.txt").read_bytes() == untracked_b_before
+
+
+@integration
+@pytest.mark.parametrize(
+    ("path", "appended", "expected_exit"),
+    [
+        ("ansible/roles/hugo/README.md", "| `True` |    \n", 0),
+        ("ansible/roles/hugo/README.md", "Prose line   \n", 1),
+        ("docs/guide.md", "| table |   \n", 1),
+        ("docs/guide.md", "Prose line   \n", 1),
+        ("ansible/roles/hugo/README.md", "Prose line\r\n", 1),
+        ("ansible/roles/hugo/README.md", " \tIndented\n", 1),
+        ("ansible/roles/hugo/README.md", "<<<<<<< HEAD\n", 1),
+        ("docs/guide.md", ">>>>>>> branch\n", 1),
+    ],
+)
+def test_validate_docs_generated_readme_and_handwritten_rules(
+    repo: tuple[Path, str],
+    capsys: pytest.CaptureFixture[str],
+    path: str,
+    appended: str,
+    expected_exit: int,
+) -> None:
+    repository, base_sha = repo
+    original = (repository / path).read_text(encoding="utf-8")
+    head_sha = _commit(repository, "documentation update", {path: original + appended})
+
+    exit_code = classifier.main(
+        [
+            "--validate-docs",
+            "--comparison-base",
+            base_sha,
+            "--head-sha",
+            head_sha,
+            "--repository",
+            str(repository),
+        ]
+    )
+
+    capsys.readouterr()
+    assert exit_code == expected_exit
+
+
+def test_validate_docs_rejects_malformed_shas_without_git_access() -> None:
+    errors = classifier.validate_docs(ROOT, "not-a-sha", "not-a-sha")
+    assert errors
+
+
 def test_github_output_delimiters_are_unique() -> None:
     classification = classifier.Classification(
         profile="renovate_tag_only",
@@ -1224,6 +1577,17 @@ def test_test_matrix_and_recommendations_use_matched_ci_bundles_and_role_dynamic
     assert "tests/unit/test_services_host_contract.py" in default_isolated[1]["pytest_args"]
 
 
+def test_docs_only_recommended_commands_match_ci_validation() -> None:
+    comparison_base = "a" * 40
+    commands = classifier._recommended_commands("docs_only", comparison_base)
+    assert commands == (
+        f"python3 scripts/ci/classify_ci_changes.py --validate-docs --comparison-base {comparison_base} --head-sha HEAD",
+        "python3 scripts/ci/check_repo_policy_guards.py",
+    )
+    fallback = classifier._recommended_commands("docs_only", "not-a-sha")
+    assert fallback == ("git diff --check", "python3 scripts/ci/check_repo_policy_guards.py")
+
+
 def test_ci_utility_paths_are_disjoint_from_safe_docs() -> None:
     assert classifier.CI_UTILITY_PATH_TO_BUNDLE
     assert not [path for path in classifier.CI_UTILITY_PATH_TO_BUNDLE if classifier.is_safe_doc_path(path)]
@@ -1235,8 +1599,11 @@ def test_real_repository_allowlists_and_workflow_contracts_are_consistent() -> N
     assert len(classifier.ORDINARY_SERVICE_FILES) == 21
     assert len(set(classifier.ORDINARY_SERVICE_FILES)) == 21
     for name in classifier.ORDINARY_SERVICE_FILES:
-        assert (ROOT / "ansible/group_vars/all/services" / name).is_file()
+        service_path = ROOT / "ansible/group_vars/all/services" / name
+        assert service_path.is_file()
         assert f"ansible/group_vars/all/services/{name}" in classifier.ORDINARY_SERVICE_PATHS
+        document = classifier._load_strict_service_yaml(service_path.read_text(encoding="utf-8"))
+        classifier._validate_service_structure(next(iter(document.values())))
     for bundle in classifier.CI_UTILITY_BUNDLES.values():
         for path in bundle["paths"]:
             assert (ROOT / path).is_file(), path
@@ -1301,7 +1668,16 @@ def test_real_repository_allowlists_and_workflow_contracts_are_consistent() -> N
                 if arg.startswith("-"):
                     continue
                 if "/" in arg:
-                    assert (ROOT / arg).exists(), (profile, arg)
+                    path_part, _, node_part = arg.partition("::")
+                    file_path = ROOT / path_part
+                    assert file_path.exists(), (profile, arg)
+                    if node_part:
+                        function_name = node_part.split("[", 1)[0].split("::")[-1]
+                        assert re.search(
+                            rf"^def {re.escape(function_name)}\s*\(",
+                            file_path.read_text(encoding="utf-8"),
+                            re.MULTILINE,
+                        ), (profile, arg)
 
     full_matrix = classifier.test_matrix_for_profile("full_regression")
     assert [job["name"] for job in full_matrix] == [
@@ -1322,6 +1698,11 @@ def test_real_repository_allowlists_and_workflow_contracts_are_consistent() -> N
             assert "--ignore=tests/unit/test_haproxy_operator_workflow.py" in job["pytest_args"]
     assert shards == [(0, 4), (1, 4), (2, 4), (3, 4)]
     assert len(set(shards)) == 4
+    service_definition_matrix = classifier.test_matrix_for_profile("service_definition")
+    service_integration_job = next(job for job in service_definition_matrix if job["name"] == "service-integration")
+    assert QUI_PREFLIGHT_NODE_ID in service_integration_job["pytest_args"]
+    service_definition_commands = classifier._recommended_commands("service_definition", "a" * 40)
+    assert any(QUI_PREFLIGHT_NODE_ID in command for command in service_definition_commands)
 
     workflow = yaml.load((ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     assert workflow["permissions"] == {"contents": "read"}
@@ -1354,7 +1735,18 @@ def test_real_repository_allowlists_and_workflow_contracts_are_consistent() -> N
         assert step["run"].startswith("set -euo pipefail\n"), (job_name, step_name)
     quality_steps = {step.get("name"): step for step in workflow["jobs"]["quality"]["steps"]}
     assert quality_steps["Set up Python"]["if"] == "needs.plan.outputs.profile != 'docs_only'"
-    assert 'test -f "$file"' in quality_steps["Documentation validation"]["run"]
+    docs_validation_run = quality_steps["Documentation validation"]["run"]
+    assert "--validate-docs" in docs_validation_run
+    assert '--comparison-base "$COMPARISON_BASE"' in docs_validation_run
+    assert '--head-sha "$HEAD_SHA"' in docs_validation_run
+    policy_guard_step = quality_steps["Repository-wide policy guards"]
+    assert policy_guard_step["if"] == "needs.plan.outputs.profile != 'renovate_tag_only'"
+    assert "python3 scripts/ci/check_repo_policy_guards.py" in policy_guard_step["run"]
+    plan_steps = {step.get("name"): step for step in workflow["jobs"]["plan"]["steps"]}
+    assert plan_steps["Set up Python"]["with"]["python-version"] == "3.14.9"
+    assert plan_steps["Set up Python"]["with"]["cache"] == "pip"
+    assert plan_steps["Set up Python"]["with"]["cache-dependency-path"] == "ansible/requirements.txt"
+    assert plan_steps["Install pinned PyYAML"]["run"] == "python -m pip install --constraint ansible/requirements.txt pyyaml"
     tests_job = workflow["jobs"]["tests"]
     pytest_step = next(step for step in tests_job["steps"] if step.get("name") == "pytest")
     assert pytest_step["env"] == {"TEST_PYTEST_ARGS_JSON": "${{ toJSON(matrix.pytest_args) }}"}
