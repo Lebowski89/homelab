@@ -34,8 +34,8 @@ ReadOnlyPaths={{ offsite_backup_config_dir }}
 {% if offsite_backup_operation != 'check' %}
 ReadOnlyPaths=-{{ offsite_backup_source_mountpoint }}
 {% endif %}
-ReadWritePaths={{ offsite_backup_state_dir }} {{ offsite_backup_cache_dir }} {{ offsite_backup_metrics_dir }}
-InaccessiblePaths=-/etc/app-state-backup -/etc/restic -/var/backups -/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote
+ReadWritePaths={{ offsite_backup_lock_file }} {{ offsite_backup_state_dir }} {{ offsite_backup_cache_dir }} {{ offsite_backup_metrics_dir }}
+InaccessiblePaths=-/etc/app-state-backup -/etc/restic -/var/backups -/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote{% if offsite_backup_operation == 'check' %} -{{ offsite_backup_source_mountpoint }}{% endif %}{% if offsite_backup_source_live_mountpoint | length > 0 %} -{{ offsite_backup_source_live_mountpoint }}{% endif %}
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=6

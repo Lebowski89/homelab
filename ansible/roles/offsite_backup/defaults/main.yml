@@ -7,6 +7,7 @@ offsite_backup_backup_mode: "complete"
 offsite_backup_restore_snapshot_id: ""
 offsite_backup_restore_target_dir: ""
 offsite_backup_restore_expected_manifest: ""
+offsite_backup_restore_representative: false
 
 offsite_backup_user: "offsite-backup"
 offsite_backup_group: "offsite-backup"
@@ -14,8 +15,11 @@ offsite_backup_script_path: "/usr/local/sbin/offsite-backup"
 offsite_backup_restic_path: "/usr/bin/restic"
 offsite_backup_rclone_path: "/usr/bin/rclone"
 offsite_backup_zpool_path: "/usr/sbin/zpool"
+offsite_backup_zfs_path: "/usr/sbin/zfs"
 
 offsite_backup_config_dir: "/etc/offsite-backup"
+offsite_backup_lock_dir: "/var/lib/offsite-backup-lock"
+offsite_backup_lock_file: "{{ offsite_backup_lock_dir }}/operation.lock"
 offsite_backup_state_dir: "/var/lib/offsite-backup"
 offsite_backup_cache_dir: "/var/cache/offsite-backup"
 offsite_backup_runtime_dir: "/run/offsite-backup"
@@ -37,6 +41,13 @@ offsite_backup_source_pool: ""
 offsite_backup_source_pool_guid: ""
 offsite_backup_source_dataset: ""
 offsite_backup_source_mountpoint: ""
+offsite_backup_source_view_mode: "snapshot_view"
+offsite_backup_source_live_mountpoint: ""
+offsite_backup_source_snapshot_name_pattern: "^offsite-backup-[0-9]{8}T[0-9]{6}Z$"
+offsite_backup_source_snapshot_max_start_age_seconds: 86400
+offsite_backup_source_snapshot_max_retention_age_seconds: 604800
+offsite_backup_source_max_pool_capacity_percent: 80
+offsite_backup_source_min_pool_free_bytes: 0
 
 offsite_backup_selection_source: "host_file"
 offsite_backup_selection_file: "{{ offsite_backup_config_dir }}/selection.json"

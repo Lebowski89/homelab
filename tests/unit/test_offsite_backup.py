@@ -115,6 +115,10 @@ def build_environment(
         (unselected / "secret.txt").write_text(UNSELECTED_SENTINEL)
     config_dir = tmp_path / "etc_offsite"
     config_dir.mkdir(mode=0o750)
+    lock_dir = tmp_path / "var_offsite_lock"
+    lock_dir.mkdir(mode=0o750)
+    lock_file = lock_dir / "operation.lock"
+    write_text(lock_file, "", 0o660)
     state_dir = tmp_path / "var_offsite"
     cache_dir = tmp_path / "var_cache_offsite"
     runtime_dir = tmp_path / "run_offsite"
@@ -149,8 +153,11 @@ def build_environment(
     if pilot_selection_content is None:
         pilot_selection_content = json.dumps({"version": 1, "entries": list(pilot_selection_entries)})
     write_text(pilot_selection_file, pilot_selection_content, pilot_selection_mode)
+    snapshot_name = "offsite-backup-20260101T000000Z"
+    snapshot_guid = "2000000000000001"
+    snapshot_creation = int(time.time()) - 60
     mountinfo = tmp_path / "mountinfo"
-    mountinfo.write_text(f"4242 1 0:50 / {mount} rw,relatime shared:1 - zfs {source_dataset} rw,noatime\n")
+    mountinfo.write_text(f"4242 1 0:50 / {mount} ro,relatime shared:1 - zfs {source_dataset}@{snapshot_name} ro,noatime\n")
     policy = {
         "schema_version": 1,
         "repository_file": str(repository_file),
@@ -159,6 +166,7 @@ def build_environment(
         "rclone_remote_name": REMOTE_NAME,
         "selection_file": str(selection_file),
         "pilot_selection_file": str(pilot_selection_file),
+        "lock_file": str(lock_file),
         "state_dir": str(state_dir),
         "cache_dir": str(cache_dir),
         "runtime_dir": str(runtime_dir),
@@ -166,6 +174,7 @@ def build_environment(
         "restic_path": "/usr/bin/restic",
         "rclone_path": "/usr/bin/rclone",
         "zpool_path": str(tmp_path / "bin" / "zpool"),
+        "zfs_path": str(tmp_path / "bin" / "zfs"),
         "snapshot_host": "offsite-backup",
         "expected_repository_id": expected_repository_id,
         "source": {
@@ -173,6 +182,13 @@ def build_environment(
             "pool_guid": source_pool_guid,
             "dataset": source_dataset,
             "mountpoint": str(mount),
+            "view_mode": "snapshot_view",
+            "live_mountpoint": "",
+            "snapshot_name_pattern": "^offsite-backup-[0-9]{8}T[0-9]{6}Z$",
+            "snapshot_max_start_age_seconds": 86400,
+            "snapshot_max_retention_age_seconds": 604800,
+            "max_pool_capacity_percent": 80,
+            "min_pool_free_bytes": 0,
         },
         "retry_lock": "5m",
         "lock_wait_seconds": 2,
@@ -194,6 +210,11 @@ def build_environment(
         root=tmp_path,
         mount=mount,
         config_dir=config_dir,
+        lock_dir=lock_dir,
+        lock_file=lock_file,
+        snapshot_name=snapshot_name,
+        snapshot_guid=snapshot_guid,
+        snapshot_creation=snapshot_creation,
         state_dir=state_dir,
         cache_dir=cache_dir,
         runtime_dir=runtime_dir,
@@ -212,7 +233,15 @@ def build_environment(
     )
 
 
-def install_zpool_execute(controller, monkeypatch, policy_env, *, response=None, error=None):
+def install_zpool_execute(
+    controller,
+    monkeypatch,
+    policy_env,
+    *,
+    response=None,
+    zfs_response=None,
+    error=None,
+):
     calls = []
 
     def fake_execute(argv, *, timeout, env=None):
@@ -220,15 +249,37 @@ def install_zpool_execute(controller, monkeypatch, policy_env, *, response=None,
         if error is not None:
             raise error
         source = policy_env.policy["source"]
-        assert argv[0] == policy_env.policy["zpool_path"]
-        assert argv[1:] == ["list", "-H", "-o", "name,guid,health", source["pool"]]
         assert env is not None
         assert env.get("RCLONE_CONFIG") == policy_env.policy["rclone_config_file"]
         assert env.get("RESTIC_CACHE_DIR") == policy_env.policy["cache_dir"]
         assert timeout == policy_env.policy["probe_timeout_seconds"]
-        if response is not None:
-            return response
-        return f"{source['pool']}\t{source['pool_guid']}\tONLINE\n".encode()
+        if argv[0] == policy_env.policy["zpool_path"]:
+            assert argv[1:] == [
+                "list",
+                "-H",
+                "-p",
+                "-o",
+                "name,guid,health,cap,free",
+                source["pool"],
+            ]
+            if response is not None:
+                return response
+            return f"{source['pool']}\t{source['pool_guid']}\tONLINE\t12%\t1000000000000\n".encode()
+        if argv[0] == policy_env.policy["zfs_path"]:
+            snapshot_name = policy_env.snapshot_name
+            assert argv[1:] == [
+                "get",
+                "-H",
+                "-p",
+                "-o",
+                "property,value",
+                "type,guid,creation",
+                f"{source['dataset']}@{snapshot_name}",
+            ]
+            if zfs_response is not None:
+                return zfs_response
+            return (f"type\tsnapshot\nguid\t{policy_env.snapshot_guid}\ncreation\t{policy_env.snapshot_creation}\n").encode()
+        raise AssertionError(f"Unexpected execute invocation: {argv}")
 
     monkeypatch.setattr(controller, "execute", fake_execute)
     return calls
@@ -362,6 +413,8 @@ class FakeRestic:
         if self.run_id:
             tags.append(f"run:{self.run_id}")
         tags.append(selection_tag)
+        if self.env.policy["source"].get("view_mode") == "snapshot_view":
+            tags.append(f"zfs-snap-guid:{self.env.snapshot_guid}")
         return tags
 
     def __call__(self, policy, *args, timeout):
@@ -611,9 +664,9 @@ def test_verify_source_identity_rejects_missing_or_unmounted_mountpoint(tmp_path
 @pytest.mark.parametrize(
     ("response", "expected_code"),
     [
-        (f"{POOL_NAME}\t9999999999999999\tONLINE\n", "source_identity_mismatch"),
-        (f"{POOL_NAME}\t{POOL_GUID}\tDEGRADED\n", "source_identity_mismatch"),
-        (f"otherpool\t{POOL_GUID}\tONLINE\n", "source_identity_mismatch"),
+        (f"{POOL_NAME}\t9999999999999999\tONLINE\t12%\t1000000\n", "source_identity_mismatch"),
+        (f"{POOL_NAME}\t{POOL_GUID}\tDEGRADED\t12%\t1000000\n", "source_identity_mismatch"),
+        (f"otherpool\t{POOL_GUID}\tONLINE\t12%\t1000000\n", "source_identity_mismatch"),
     ],
 )
 def test_verify_source_identity_rejects_wrong_pool_identity_and_health(tmp_path, controller, monkeypatch, response, expected_code):
@@ -645,7 +698,7 @@ def test_phase1rocky_is_rejected_unconditionally_in_controller_and_ansible(tmp_p
 def test_verify_source_identity_rejects_wrong_dataset_or_fstype(tmp_path, controller, monkeypatch, fstype, source):
     env = build_environment(tmp_path)
     install_identity_execute(controller, monkeypatch, env)
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - {fstype} {source} rw,noatime\n")
+    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - {fstype} {source} ro,noatime\n")
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
     assert error.value.code == "source_identity_mismatch"
@@ -654,7 +707,7 @@ def test_verify_source_identity_rejects_wrong_dataset_or_fstype(tmp_path, contro
 def test_verify_source_identity_rejects_bind_mounted_subtree_mount_root(tmp_path, controller, monkeypatch):
     env = build_environment(tmp_path)
     install_identity_execute(controller, monkeypatch, env)
-    env.mountinfo.write_text(f"4242 1 0:50 /subdir {env.mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
+    env.mountinfo.write_text(f"4242 1 0:50 /subdir {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
     assert error.value.code == "source_identity_mismatch"
@@ -665,7 +718,7 @@ def test_verify_source_identity_rejects_symlink_mountpoint_and_ancestor(tmp_path
     link_mount = tmp_path / "symlink_mount"
     link_mount.symlink_to(env.mount, target_is_directory=True)
     env.policy["source"]["mountpoint"] = str(link_mount)
-    env.mountinfo.write_text(f"4242 1 0:50 / {link_mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
+    env.mountinfo.write_text(f"4242 1 0:50 / {link_mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
     install_identity_execute(controller, monkeypatch, env)
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
@@ -681,7 +734,9 @@ def test_verify_source_identity_rejects_symlink_mountpoint_and_ancestor(tmp_path
     env2 = build_environment(tmp_path / "ancestor")
     env2.mount = nested
     env2.policy["source"]["mountpoint"] = str(link_parent / "nested")
-    env2.mountinfo.write_text(f"4242 1 0:50 / {link_parent / 'nested'} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
+    env2.mountinfo.write_text(
+        f"4242 1 0:50 / {link_parent / 'nested'} ro,relatime shared:1 - zfs {DATASET}@{env2.snapshot_name} ro,noatime\n"
+    )
     env2.selection_file.write_text(json.dumps({"version": 1, "entries": ["standalone.txt"]}))
     env2.selection_file.chmod(0o640)
     install_identity_execute(controller, monkeypatch, env2)
@@ -735,14 +790,14 @@ def test_verify_source_identity_rejects_nested_mount_entry_and_device_change(tmp
     install_identity_execute(controller, monkeypatch, env)
     child_mount = env.mount / "approved_dir"
     env.mountinfo.write_text(
-        f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n"
-        f"4343 4242 0:51 / {child_mount} rw,relatime - zfs {DATASET}/child rw,noatime\n"
+        f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n"
+        f"4343 4242 0:51 / {child_mount} ro,relatime - zfs {DATASET}/child ro,noatime\n"
     )
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
     assert error.value.code == "source_identity_mismatch"
 
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
+    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
     real_lstat = os.lstat
     target_child = env.mount / "approved_dir" / "doc.txt"
 
@@ -796,6 +851,354 @@ def test_post_backup_source_change_fails_closed_without_promotion(tmp_path, cont
     metrics = parse_metrics(env.metrics_file.read_text())
     assert metrics["offsite_backup_last_complete_success_timestamp_seconds"] == prior["last_complete_success_timestamp"]
     assert metrics['offsite_backup_operation_failed{operation="backup"}'] == 1
+
+
+@pytest.mark.parametrize("scenario", ["snapshot_guid", "pin_mismatch"])
+def test_post_backup_snapshot_guid_or_pin_mismatch_fails_closed_without_promotion(tmp_path, controller, monkeypatch, scenario):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    if scenario == "snapshot_guid":
+        expected_code = "source_changed"
+
+        def rotate_guid(fake_obj):
+            env.snapshot_guid = "2000000000000002"
+
+        fake.backup_callback = rotate_guid
+    else:
+        expected_code = "source_identity_mismatch"
+        original_verify = controller.verify_source_identity
+
+        def changed_pin(policy, **kwargs):
+            if kwargs.get("stage") == "post":
+                bad_fd = os.open(tmp_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try:
+                    return original_verify(policy, **{**kwargs, "pin_fd": bad_fd})
+                finally:
+                    os.close(bad_fd)
+            return original_verify(policy, **kwargs)
+
+        monkeypatch.setattr(controller, "verify_source_identity", changed_pin)
+
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(env.policy, "complete")
+    assert error.value.code == expected_code
+    assert fake.operation_calls("tag") == []
+    state = read_recovery_state(controller, env)
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
+    assert state["last_complete_success_timestamp"] == prior["last_complete_success_timestamp"]
+    assert state["operation_failed"]["backup"] == 1
+    assert state["last_run_success"]["backup"] == 0
+    assert not list(controller._receipts_dir(env.policy).glob("*.json"))
+
+
+def test_multiday_initial_seeding_succeeds_past_start_age_and_records_retention_metric(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    clock = {"now": float(int(time.time()))}
+    fake_clock = SimpleNamespace(
+        time=lambda: clock["now"],
+        monotonic=time.monotonic,
+        sleep=time.sleep,
+    )
+    monkeypatch.setattr(controller, "time", fake_clock)
+    fake = FakeRestic(env)
+
+    def advance_clock(fake_obj):
+        clock["now"] += 700000
+
+    fake.backup_callback = advance_clock
+    monkeypatch.setattr(controller, "run_restic", fake)
+    result = controller.backup(env.policy, "complete")
+    assert result == HEX_C
+    state = read_recovery_state(controller, env)
+    assert state["last_run_success"]["backup"] == 1
+    assert state["source_snapshot_age_seconds"] >= 700000
+    assert state["source_snapshot_retention_exceeded"] == 1
+    metrics = parse_metrics(env.metrics_file.read_text())
+    assert metrics["offsite_backup_source_snapshot_age_seconds"] >= 700000
+    assert metrics["offsite_backup_source_snapshot_retention_exceeded"] == 1
+    assert len(fake.operation_calls("tag")) == 1
+
+
+def test_snapshot_view_enforces_read_only_snapshot_freshness_and_capacity(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    snapshot = controller.verify_source_identity(env.policy, stage="pre")
+    assert snapshot.view_mode == "snapshot_view"
+    assert snapshot.snapshot_name == env.snapshot_name
+    assert snapshot.snapshot_guid == env.snapshot_guid
+    assert snapshot.snapshot_creation == env.snapshot_creation
+    assert snapshot.snapshot_age_seconds is not None and snapshot.snapshot_age_seconds >= 0
+    assert snapshot.snapshot_retention_exceeded is False
+
+    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
+    with pytest.raises(controller.BackupError) as writable:
+        controller.verify_source_identity(env.policy)
+    assert writable.value.code == "source_not_read_only"
+
+    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET} ro,noatime\n")
+    with pytest.raises(controller.BackupError) as live:
+        controller.verify_source_identity(env.policy)
+    assert live.value.code == "source_identity_mismatch"
+
+    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@unexpected ro,noatime\n")
+    with pytest.raises(controller.BackupError) as name_error:
+        controller.verify_source_identity(env.policy)
+    assert name_error.value.code == "snapshot_name_invalid"
+    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
+
+    now = int(time.time())
+    env.snapshot_creation = now - 700000
+    with pytest.raises(controller.BackupError) as stale:
+        controller.verify_source_identity(env.policy, stage="pre")
+    assert stale.value.code == "snapshot_stale"
+    stale_post = controller.verify_source_identity(env.policy, stage="post")
+    assert stale_post.snapshot_retention_exceeded is True
+    assert stale_post.snapshot_age_seconds >= 700000
+
+    env.snapshot_creation = now + 120
+    with pytest.raises(controller.BackupError) as clock_error:
+        controller.verify_source_identity(env.policy)
+    assert clock_error.value.code == "snapshot_clock_invalid"
+
+    env.snapshot_creation = now + 10
+    with pytest.raises(controller.BackupError) as future:
+        controller.verify_source_identity(env.policy)
+    assert future.value.code == "snapshot_stale_or_future"
+
+    env.snapshot_creation = now - 60
+    install_identity_execute(
+        controller,
+        monkeypatch,
+        env,
+        response=f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t81%\t1000000000000\n".encode(),
+    )
+    with pytest.raises(controller.BackupError) as capacity:
+        controller.verify_source_identity(env.policy, stage="pre")
+    assert capacity.value.code == "pool_capacity_exceeded"
+
+    env.policy["source"]["min_pool_free_bytes"] = 2000000000000
+    install_identity_execute(
+        controller,
+        monkeypatch,
+        env,
+        response=f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t10%\t1000000000000\n".encode(),
+    )
+    with pytest.raises(controller.BackupError) as free_floor:
+        controller.verify_source_identity(env.policy, stage="pre")
+    assert free_floor.value.code == "pool_capacity_exceeded"
+
+
+def test_live_dataset_mode_preserves_legacy_identity_checks_without_snapshot_probe(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    env.policy["source"]["view_mode"] = "live_dataset"
+    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
+    calls = install_identity_execute(controller, monkeypatch, env)
+    snapshot = controller.verify_source_identity(env.policy)
+    assert snapshot.view_mode == "live_dataset"
+    assert snapshot.snapshot_name is None and snapshot.snapshot_guid is None
+    assert snapshot.snapshot_creation is None and snapshot.snapshot_age_seconds is None
+    assert snapshot.snapshot_retention_exceeded is False
+    assert all(call[0][0] == env.policy["zpool_path"] for call in calls)
+
+
+def test_candidate_and_promoted_snapshot_require_snapshot_guid_tag(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    fake = FakeRestic(
+        env,
+        candidate_tags=lambda fake_obj: [tag for tag in fake_obj._default_tags(candidate=True) if not tag.startswith("zfs-snap-guid:")],
+    )
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.BackupError) as candidate_error:
+        controller.backup(env.policy, "complete")
+    assert candidate_error.value.code == "candidate_snapshot_invalid"
+
+    fake = FakeRestic(
+        env,
+        promoted_tags=lambda fake_obj: [
+            tag for tag in fake_obj._default_tags(state="complete", mode="complete") if not tag.startswith("zfs-snap-guid:")
+        ],
+    )
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.BackupError) as promoted_error:
+        controller.backup(env.policy, "complete")
+    assert promoted_error.value.code == "promoted_snapshot_invalid"
+
+
+def test_restore_verify_representative_include_subset_and_receipt(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    target = tmp_path / "verify_target"
+    target.mkdir(mode=0o700)
+    manifest = {
+        "approved_dir/doc.txt": hashlib.sha256(DOC_CONTENT.encode()).hexdigest(),
+        "standalone.txt": hashlib.sha256(STANDALONE_CONTENT.encode()).hexdigest(),
+    }
+    manifest_file = tmp_path / "manifest.json"
+    write_json(manifest_file, manifest, 0o600)
+
+    def restore_callback(destination):
+        for relative, content in (
+            ("approved_dir/doc.txt", DOC_CONTENT),
+            ("standalone.txt", STANDALONE_CONTENT),
+        ):
+            path = destination / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+
+    fake = FakeRestic(
+        env,
+        snapshot_records={HEX_C: snapshot_record(env, mode="complete", state="complete")},
+        restore_callback=restore_callback,
+    )
+    monkeypatch.setattr(controller, "run_restic", fake)
+    receipt = controller.restore_verify(env.policy, HEX_C, target, manifest_file, representative=True)
+    include_pairs = [fake.restore_args[index + 1] for index, arg in enumerate(fake.restore_args) if arg == "--include"]
+    assert include_pairs == ["/approved_dir/doc.txt", "/standalone.txt"]
+    assert "--no-cache" in fake.restore_args
+    assert receipt["representative_subset"] is True
+    assert receipt["verified_file_count"] == 2
+
+
+def test_restore_target_requires_private_parent(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    manifest = tmp_path / "manifest.json"
+    write_json(manifest, {"standalone.txt": "0" * 64}, 0o600)
+
+    public_parent = tmp_path / "public"
+    public_parent.mkdir(mode=0o755)
+    public_parent.chmod(0o755)
+    child = public_parent / "target"
+    child.mkdir(mode=0o700)
+    child.chmod(0o700)
+    with pytest.raises(controller.BackupError) as error:
+        controller.restore_verify(env.policy, HEX_C, child, manifest)
+    assert error.value.code == "restore_parent_not_private"
+
+    symlink_parent = tmp_path / "link_parent"
+    symlink_parent.symlink_to(public_parent, target_is_directory=True)
+    via_link = symlink_parent / "target"
+    with pytest.raises(controller.BackupError):
+        controller.restore_verify(env.policy, HEX_C, via_link, manifest)
+
+    private_parent = tmp_path / "private"
+    private_parent.mkdir(mode=0o700)
+    private_parent.chmod(0o700)
+    private_target = private_parent / "target"
+    private_target.mkdir(mode=0o700)
+    private_target.chmod(0o700)
+
+    def restore_callback(destination):
+        (destination / "standalone.txt").write_text(STANDALONE_CONTENT)
+
+    fake = FakeRestic(
+        env,
+        snapshot_records={HEX_C: snapshot_record(env, mode="complete", state="complete")},
+        restore_callback=restore_callback,
+    )
+    monkeypatch.setattr(controller, "run_restic", fake)
+    verified_manifest = tmp_path / "manifest_ok.json"
+    write_json(
+        verified_manifest,
+        {"standalone.txt": hashlib.sha256(STANDALONE_CONTENT.encode()).hexdigest()},
+        0o600,
+    )
+    receipt = controller.restore_verify(env.policy, HEX_C, private_target, verified_manifest)
+    assert receipt["snapshot_state"] == "complete"
+
+
+def test_controller_lock_requires_existing_root_safe_lock_file_and_validates_inside_lock(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    env.policy["lock_wait_seconds"] = 0
+    install_identity_execute(controller, monkeypatch, env)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+
+    original_lock = env.lock_file.read_text()
+    env.lock_file.unlink()
+    with pytest.raises(controller.BackupError) as missing:
+        controller.check(env.policy)
+    assert missing.value.code == "lock_failed"
+    assert not env.lock_file.exists()
+    write_text(env.lock_file, original_lock, 0o660)
+
+    hardlink = env.lock_dir / "second.lock"
+    os.link(env.lock_file, hardlink)
+    try:
+        with pytest.raises(controller.BackupError) as linked:
+            controller.check(env.policy)
+        assert linked.value.code == "lock_failed"
+    finally:
+        hardlink.unlink()
+
+    env.lock_dir.chmod(0o775)
+    try:
+        with pytest.raises(controller.BackupError) as writable_dir:
+            controller.check(env.policy)
+        assert writable_dir.value.code == "lock_failed"
+    finally:
+        env.lock_dir.chmod(0o750)
+
+    invalid_policy = copy.deepcopy(env.policy)
+    invalid_policy["repository_file"] = str(tmp_path / "missing_repository")
+    holder = os.open(env.lock_file, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(controller.BackupError) as lock_first:
+            controller.check(invalid_policy)
+        assert lock_first.value.code == "lock_timeout"
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        os.close(holder)
+
+
+def test_main_acquires_lock_before_repository_policy_validation(tmp_path, controller, caplog):
+    env = build_environment(tmp_path)
+    env.policy["lock_wait_seconds"] = 0
+    env.policy["repository_file"] = str(tmp_path / "missing_repository_file")
+    write_json(env.policy_file, env.policy)
+    holder = os.open(env.lock_file, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            assert controller.main(["--config", str(env.policy_file), "check"]) == 1
+        assert "lock_timeout" in caplog.text
+        assert "invalid_policy" not in caplog.text
+        assert not controller._recovery_state_path(env.policy).exists()
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        os.close(holder)
+
+
+def test_main_fails_closed_when_lock_path_changes_after_lock_bootstrap(tmp_path, controller, monkeypatch, caplog):
+    env = build_environment(tmp_path)
+    drift_lock = env.lock_dir / "drifted.lock"
+    write_text(drift_lock, "", 0o660)
+    original_bootstrap = controller._read_lock_bootstrap
+
+    def drifting_bootstrap(config_path):
+        result = original_bootstrap(config_path)
+        policy = json.loads(env.policy_file.read_text())
+        policy["lock_file"] = str(drift_lock)
+        write_json(env.policy_file, policy)
+        return result
+
+    monkeypatch.setattr(controller, "_read_lock_bootstrap", drifting_bootstrap)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(env.policy_file), "check"]) == 1
+    assert "lock_failed" in caplog.text
+    assert "lock path changed during validation" in caplog.text
+    assert not controller._recovery_state_path(env.policy).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1203,6 +1606,10 @@ def test_complete_backup_promotion_receipt_and_metrics(tmp_path, controller, mon
         == hashlib.sha256(json.dumps(["approved_dir", "standalone.txt"], separators=(",", ":")).encode()).hexdigest()
     )
     assert receipt["source_identity"]["mount_id"] == 4242
+    assert receipt["view_mode"] == "snapshot_view"
+    assert receipt["snapshot_guid"] == env.snapshot_guid
+    assert receipt["snapshot_creation"] == env.snapshot_creation
+    assert receipt["source_identity"]["snapshot_guid"] == env.snapshot_guid
     receipt_text = receipt_path.read_text()
     assert "approved_dir" not in receipt_text
     assert "standalone.txt" not in receipt_text
@@ -1215,6 +1622,11 @@ def test_complete_backup_promotion_receipt_and_metrics(tmp_path, controller, mon
     assert metrics["offsite_backup_last_added_bytes"] == 250
     assert metrics["offsite_backup_last_complete_success_timestamp_seconds"] == state["last_complete_success_timestamp"]
     assert metrics["offsite_backup_metrics_generated_timestamp_seconds"] > 0
+    assert metrics["offsite_backup_source_snapshot_age_seconds"] >= 0
+    assert metrics["offsite_backup_source_snapshot_retention_exceeded"] == 0
+    assert state["source_snapshot_age_seconds"] >= 0
+    assert state["source_snapshot_retention_exceeded"] == 0
+    assert f"zfs-snap-guid:{env.snapshot_guid}" in fake.backup_tag.split(",")
     for metric_line in env.metrics_file.read_text().splitlines():
         if metric_line.startswith("#") or not metric_line.strip():
             continue
@@ -1850,6 +2262,8 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
     context = dict(defaults)
     context["offsite_backup_operation"] = operation
     context["offsite_backup_source_mountpoint"] = "/srv/synthetic-source"
+    context["offsite_backup_source_live_mountpoint"] = "/srv/synthetic-live"
+    context["offsite_backup_lock_file"] = "/var/lib/offsite-backup-lock/operation.lock"
     context["ansible_managed"] = "Ansible managed"
     service = render_template(SERVICE_TEMPLATE, **context)
     lines = service.splitlines()
@@ -1882,19 +2296,31 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
         "LockPersonality=yes",
         "DevicePolicy=closed",
         "ReadOnlyPaths=/etc/offsite-backup",
-        "ReadWritePaths=/var/lib/offsite-backup /var/cache/offsite-backup /var/lib/node_exporter/textfile_collector_offsite_backup",
+        "ReadWritePaths=/var/lib/offsite-backup-lock/operation.lock /var/lib/offsite-backup /var/cache/offsite-backup /var/lib/node_exporter/textfile_collector_offsite_backup",
         "Nice=10",
         "IOSchedulingClass=best-effort",
         "IOSchedulingPriority=6",
         f"TimeoutStartSec={expected_timeout}",
         f"ExecStart=/usr/local/sbin/offsite-backup --config /etc/offsite-backup/policy.json {expected_exec}",
     ]
+    inaccessible_line = next(line for line in lines if line.startswith("InaccessiblePaths="))
+    assert "-/srv/synthetic-live" in inaccessible_line
+    rw_line = next(line for line in lines if line.startswith("ReadWritePaths="))
+    assert rw_line.split("=", 1)[1].split() == [
+        "/var/lib/offsite-backup-lock/operation.lock",
+        "/var/lib/offsite-backup",
+        "/var/cache/offsite-backup",
+        "/var/lib/node_exporter/textfile_collector_offsite_backup",
+    ]
+    assert "/var/lib/offsite-backup-lock " not in rw_line
     if operation == "check":
         assert "DeviceAllow=/dev/zfs r" not in lines
         assert "ReadOnlyPaths=-/srv/synthetic-source" not in lines
+        assert "-/srv/synthetic-source" in inaccessible_line
     else:
         expected_lines.append("DeviceAllow=/dev/zfs r")
         expected_lines.append("ReadOnlyPaths=-/srv/synthetic-source")
+        assert "-/srv/synthetic-source" not in inaccessible_line
     for expected in expected_lines:
         assert expected in lines, expected
     assert "ReadWritePaths=" in service
@@ -2082,6 +2508,53 @@ def test_setup_directory_tasks_are_separate_parent_first_and_symlink_safe():
         assert "loop" not in task
     assert "Create private off-site backup state directories" not in names
 
+    lock_dir_task = task_named(setup_tasks, "Create root-owned off-site backup lock directory")
+    lock_dir_args = lock_dir_task["ansible.builtin.file"]
+    assert lock_dir_args["path"] == "{{ offsite_backup_lock_dir }}"
+    assert lock_dir_args["state"] == "directory"
+    assert lock_dir_args["owner"] == "root"
+    assert lock_dir_args["mode"] == "0750"
+    assert lock_dir_args["follow"] is False
+    assert "become_user" not in lock_dir_task
+    lock_file_task = task_named(setup_tasks, "Create root-owned off-site backup lock file")
+    lock_file_args = lock_file_task["ansible.builtin.file"]
+    assert lock_file_args["path"] == "{{ offsite_backup_lock_file }}"
+    assert lock_file_args["state"] == "touch"
+    assert lock_file_args["owner"] == "root"
+    assert lock_file_args["mode"] == "0660"
+    assert lock_file_args["follow"] is False
+    assert "become_user" not in lock_file_task
+    helper_position = names.index("Install off-site backup configuration applier helper")
+    assert names.index("Create root-owned off-site backup lock directory") < helper_position
+    assert names.index("Create root-owned off-site backup lock file") < helper_position
+
+    for name in (
+        "Create private off-site backup state directory",
+        "Create private off-site backup receipts directory",
+        "Create private off-site backup rclone directory",
+    ):
+        task = task_named(setup_tasks, name)
+        assert task["become"] is True
+        assert task["become_user"] == "{{ offsite_backup_user }}"
+        assert "owner" not in task["ansible.builtin.file"]
+        assert task["ansible.builtin.file"]["follow"] is False
+    metrics_task = task_named(setup_tasks, "Pre-initialize off-site backup metrics file")
+    assert metrics_task["become"] is True
+    assert metrics_task["become_user"] == "{{ offsite_backup_user }}"
+    assert "owner" not in metrics_task["ansible.builtin.copy"]
+    assert "group" not in metrics_task["ansible.builtin.copy"]
+    assert metrics_task["ansible.builtin.copy"]["follow"] is False
+    for root_created in (
+        "Create immutable off-site backup configuration directory",
+        "Create root-owned off-site backup lock directory",
+        "Create root-owned off-site backup lock file",
+        "Create private off-site backup state root directory",
+        "Create private off-site backup cache directory",
+        "Create off-site backup metrics directory",
+    ):
+        task = task_named(setup_tasks, root_created)
+        assert "become_user" not in task
+
     active_check = task_named(setup_tasks, "Check active off-site backup systemd units")
     assert active_check["when"] == "not ansible_check_mode"
     assert active_check["ansible.builtin.command"]["argv"][:2] == ["systemctl", "is-active"]
@@ -2155,10 +2628,13 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         "offsite_backup_user": "offsite-backup",
         "offsite_backup_group": "offsite-backup",
         "offsite_backup_config_dir": "/etc/offsite-backup",
+        "offsite_backup_lock_file": "/var/lib/offsite-backup-lock/operation.lock",
         "offsite_backup_state_dir": "/var/lib/offsite-backup",
         "offsite_backup_cache_dir": "/var/cache/offsite-backup",
         "offsite_backup_metrics_dir": "/var/lib/node_exporter/textfile_collector_offsite_backup",
         "offsite_backup_source_mountpoint": "/srv/synthetic-source",
+        "offsite_backup_source_live_mountpoint": "/srv/synthetic-live",
+        "offsite_backup_restore_representative": False,
         "offsite_backup_script_path": "/usr/local/sbin/offsite-backup",
         "offsite_backup_restore_snapshot_id": HEX_C,
         "offsite_backup_restore_target_dir": "/srv/verify-target",
@@ -2175,6 +2651,10 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
     for prop in sandbox_properties:
         assert prop in init_argv_text, prop
     assert any(arg.startswith("--property=InaccessiblePaths=-/srv/synthetic-source") for arg in init_argv)
+    assert any("-/srv/synthetic-live" in arg for arg in init_argv if arg.startswith("--property=InaccessiblePaths="))
+    init_rw = next(arg for arg in init_argv if arg.startswith("--property=ReadWritePaths="))
+    assert "/var/lib/offsite-backup-lock/operation.lock " in init_rw
+    assert "/var/lib/offsite-backup-lock " not in init_rw
     assert "--property=TimeoutStartSec=420s" in init_argv
     assert init_task["register"] == "offsite_backup_init_result"
     assert "OFFSITE_BACKUP_RESULT=INITIALIZED " in init_task["changed_when"]
@@ -2221,10 +2701,11 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         assert prop in verify_text, prop
     assert "--property=ReadOnlyPaths=/etc/offsite-backup /srv/manifest.json" in verify_argv
     assert (
-        "--property=ReadWritePaths=/var/lib/offsite-backup /var/cache/offsite-backup "
-        "/var/lib/node_exporter/textfile_collector_offsite_backup /srv/verify-target"
+        "--property=ReadWritePaths=/var/lib/offsite-backup-lock/operation.lock /var/lib/offsite-backup "
+        "/var/cache/offsite-backup /var/lib/node_exporter/textfile_collector_offsite_backup /srv/verify-target"
     ) in verify_argv
     assert any(arg.startswith("--property=InaccessiblePaths=-/srv/synthetic-source") for arg in verify_argv)
+    assert any("-/srv/synthetic-live" in arg for arg in verify_argv if arg.startswith("--property=InaccessiblePaths="))
     assert "--property=TimeoutStartSec=7500s" in verify_argv
     assert verify_argv[-7:] == [
         "restore-verify",
@@ -2236,6 +2717,10 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         "/srv/manifest.json",
     ]
     assert verify_argv[verify_argv.index("--expected-manifest") + 1] == "/srv/manifest.json"
+    assert "--representative" not in verify_argv
+    representative_context = dict(action_context, offsite_backup_restore_representative=True)
+    representative_argv = render_jinja_literal(verify_task["ansible.builtin.command"]["argv"], **representative_context)
+    assert representative_argv[-1] == "--representative"
     for task in action_tasks:
         if task.get("name") != "Report deferred off-site backup action in check mode":
             assert "not ansible_check_mode" in task["when"]
@@ -2249,33 +2734,65 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
 def test_execute_timeout_terminates_before_kill_and_waits_for_grace(monkeypatch, controller):
     events = []
 
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+            events.append(("close_stream",))
+
     class FakeProcess:
-        def __init__(self, *, kill_after_grace):
+        def __init__(self, *, kill_after_grace, group_lingers):
+            self.pid = 4321
             self.kill_after_grace = kill_after_grace
-            self.returncode = 0
+            self.group_lingers = group_lingers
+            self.returncode = None
             self.communicate_calls = 0
+            self.wait_calls = 0
+            self.stdout = FakeStream()
+            self.stderr = FakeStream()
 
         def poll(self):
-            return None
+            return self.returncode
 
-        def terminate(self):
-            events.append(("terminate",))
-
-        def kill(self):
-            events.append(("kill",))
+        def wait(self, timeout=None):
+            self.wait_calls += 1
+            events.append(("wait", timeout))
+            if self.kill_after_grace and self.wait_calls == 1 and timeout is not None:
+                raise controller.subprocess.TimeoutExpired(cmd="restic", timeout=timeout)
+            self.returncode = 0
+            return 0
 
         def communicate(self, timeout=None):
             self.communicate_calls += 1
             events.append(("communicate", timeout))
             if timeout is not None and self.communicate_calls == 1:
                 raise controller.subprocess.TimeoutExpired(cmd="restic", timeout=timeout)
-            if self.kill_after_grace and timeout is not None and self.communicate_calls == 2:
-                raise controller.subprocess.TimeoutExpired(cmd="restic", timeout=timeout)
             return (b"", b"")
+
+    group_exists = {"value": True}
+
+    def fake_killpg(pgid, sig):
+        events.append(("killpg", pgid, sig))
+        if sig == 0:
+            if not group_exists["value"]:
+                raise ProcessLookupError
+            return
+        if (sig == controller.signal.SIGTERM and not kill_after_grace) or sig == controller.signal.SIGKILL:
+            group_exists["value"] = False
+
+    def fake_kill(pid, sig):
+        events.append(("kill", pid, sig))
+
+    monkeypatch.setattr(controller.os, "kill", fake_kill)
+    monkeypatch.setattr(controller.os, "killpg", fake_killpg)
+    monkeypatch.setattr(controller.time, "sleep", lambda _seconds: None)
 
     for kill_after_grace in (False, True):
         events.clear()
-        process = FakeProcess(kill_after_grace=kill_after_grace)
+        group_exists["value"] = True
+        process = FakeProcess(kill_after_grace=kill_after_grace, group_lingers=False)
         popen_calls = []
 
         def fake_popen(argv, _process=process, _calls=popen_calls, **kwargs):
@@ -2291,34 +2808,98 @@ def test_execute_timeout_terminates_before_kill_and_waits_for_grace(monkeypatch,
         assert popen_kwargs["stdout"] == controller.subprocess.PIPE
         assert popen_kwargs["stderr"] == controller.subprocess.PIPE
         assert popen_kwargs["shell"] is False
+        assert popen_kwargs["start_new_session"] is True
         assert events[0] == ("communicate", 12)
-        assert events[1] == ("terminate",)
-        assert events[2] == ("communicate", controller.GRACEFUL_STOP_TIMEOUT_SECONDS)
+        assert events[1] == ("kill", 4321, controller.signal.SIGTERM)
+        assert ("wait", controller.GRACEFUL_STOP_TIMEOUT_SECONDS) in events
         if not kill_after_grace:
-            assert ("kill",) not in events
-            assert process.communicate_calls == 2
+            assert not any(event[0] == "killpg" and event[2] == controller.signal.SIGKILL for event in events)
         else:
-            assert ("kill",) in events
-            assert events[-1] == ("communicate", None)
-            assert events.index(("terminate",)) < events.index(("kill",))
-        assert process.communicate_calls == (3 if kill_after_grace else 2)
+            assert ("killpg", 4321, controller.signal.SIGKILL) in events
+            assert events.index(("kill", 4321, controller.signal.SIGTERM)) < events.index(("killpg", 4321, controller.signal.SIGKILL))
+        assert process.stdout.closed and process.stderr.closed
+
+
+def test_execute_timeout_kills_lingering_descendants_and_closes_streams(monkeypatch, controller):
+    events = []
+    group_exists = {"value": True}
+
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        def __init__(self):
+            self.pid = 8765
+            self.returncode = None
+            self.stdout = FakeStream()
+            self.stderr = FakeStream()
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            self.returncode = 0
+            return 0
+
+        def communicate(self, timeout=None):
+            raise controller.subprocess.TimeoutExpired(cmd="restic", timeout=timeout)
+
+    def fake_killpg(pgid, sig):
+        events.append(("killpg", pgid, sig))
+        if sig == 0:
+            if not group_exists["value"]:
+                raise ProcessLookupError
+            return
+        if sig == controller.signal.SIGTERM:
+            return
+        if sig == controller.signal.SIGKILL:
+            group_exists["value"] = False
+
+    monkeypatch.setattr(controller.os, "kill", lambda pid, sig: events.append(("kill", pid, sig)))
+    monkeypatch.setattr(controller.os, "killpg", fake_killpg)
+    monkeypatch.setattr(controller.time, "sleep", lambda _seconds: None)
+    process = FakeProcess()
+    monkeypatch.setattr(controller.subprocess, "Popen", lambda *a, **k: process)
+    with pytest.raises(controller.CommandTimeout):
+        controller.execute(["/usr/bin/restic", "backup"], timeout=12)
+    term_group = ("killpg", 8765, controller.signal.SIGTERM)
+    kill_group = ("killpg", 8765, controller.signal.SIGKILL)
+    assert term_group in events and kill_group in events
+    assert events.index(term_group) < events.index(kill_group)
+    assert process.stdout.closed and process.stderr.closed
 
 
 def test_execute_base_exception_gracefully_stops_child(monkeypatch, controller):
     events = []
 
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+            events.append(("close_stream",))
+
     class FakeProcess:
         def __init__(self):
+            self.pid = 9876
             self.calls = 0
+            self.returncode = None
+            self.stdout = FakeStream()
+            self.stderr = FakeStream()
 
         def poll(self):
-            return None
+            return self.returncode
 
-        def terminate(self):
-            events.append(("terminate",))
-
-        def kill(self):
-            events.append(("kill",))
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            self.returncode = 0
+            return 0
 
         def communicate(self, timeout=None):
             self.calls += 1
@@ -2329,11 +2910,17 @@ def test_execute_base_exception_gracefully_stops_child(monkeypatch, controller):
 
     process = FakeProcess()
     monkeypatch.setattr(controller.subprocess, "Popen", lambda *a, **k: process)
+    monkeypatch.setattr(controller.os, "kill", lambda pid, sig: events.append(("kill", pid, sig)))
+    monkeypatch.setattr(
+        controller.os,
+        "killpg",
+        lambda pgid, sig: (_ for _ in ()).throw(ProcessLookupError()) if sig == 0 else events.append(("killpg", pgid, sig)),
+    )
     with pytest.raises(KeyboardInterrupt):
         controller.execute(["/usr/bin/restic", "backup"], timeout=12)
-    assert ("terminate",) in events
-    assert ("kill",) not in events
-    assert ("communicate", controller.GRACEFUL_STOP_TIMEOUT_SECONDS) in events
+    assert ("kill", 9876, controller.signal.SIGTERM) in events
+    assert ("wait", controller.GRACEFUL_STOP_TIMEOUT_SECONDS) in events
+    assert process.stdout.closed and process.stderr.closed
 
 
 def test_pilot_and_complete_use_distinct_selection_files_and_scopes(tmp_path, controller, monkeypatch):
@@ -2824,6 +3411,7 @@ def _helper_workspace(tmp_path, *, rclone_mode=0o600, config_mode=0o750):
     root.chmod(0o755)
     state = root / "state"
     config = root / "config"
+    lock_dir = root / "lock"
     bin_dir = root / "bin"
     for directory, mode in (
         (state, 0o700),
@@ -2831,17 +3419,28 @@ def _helper_workspace(tmp_path, *, rclone_mode=0o600, config_mode=0o750):
         (state / "state" / "receipts", 0o700),
         (state / "rclone", 0o700),
         (config, config_mode),
+        (lock_dir, 0o750),
         (bin_dir, 0o755),
     ):
         directory.mkdir(parents=True, exist_ok=True)
         directory.chmod(mode)
-    return SimpleNamespace(root=root, state=state, config=config, bin_dir=bin_dir)
+    lock_file = lock_dir / "operation.lock"
+    write_text(lock_file, "", 0o660)
+    return SimpleNamespace(
+        root=root,
+        state=state,
+        config=config,
+        lock_dir=lock_dir,
+        lock_file=lock_file,
+        bin_dir=bin_dir,
+    )
 
 
 def _helper_plan(workspace, *, uid=None, gid=None, reseed=False, rclone_content="NEW_TOKEN_SENTINEL\n"):
     uid = os.getuid() if uid is None else uid
     gid = os.getgid() if gid is None else gid
     return {
+        "lock_file": str(workspace.lock_file),
         "state_dir": str(workspace.state),
         "files": [
             {
@@ -3001,6 +3600,76 @@ def test_apply_config_helper_rejects_symlinks_without_mutation(tmp_path, symlink
         assert not (workspace.bin_dir / "offsite-backup").exists()
 
 
+def test_apply_config_helper_rejects_hardlinked_targets_without_mutation(tmp_path):
+    helper = load_apply_helper()
+    workspace = _helper_workspace(tmp_path)
+    target = workspace.config / "repository"
+    outside = tmp_path / "outside_repository"
+    write_text(outside, "ORIGINAL_HARDLINK_CONTENT\n", 0o640)
+    os.link(outside, target)
+    code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
+    assert code == 1
+    assert stdout == ""
+    assert "hardlink" in stderr.lower()
+    assert outside.read_text() == "ORIGINAL_HARDLINK_CONTENT\n"
+    assert target.read_text() == "ORIGINAL_HARDLINK_CONTENT\n"
+    assert not (workspace.config / "policy.json").exists()
+    assert not (workspace.config / "repository.password").exists()
+    assert not (workspace.state / "rclone" / "rclone.conf").exists()
+    assert not (workspace.bin_dir / "offsite-backup").exists()
+
+
+@pytest.mark.parametrize("mismatch", ["uid", "gid", "parent_uid"])
+def test_apply_config_helper_rejects_foreign_worker_target_without_fchown(tmp_path, monkeypatch, mismatch):
+    helper = load_apply_helper()
+    workspace = _helper_workspace(tmp_path)
+    rclone_config = workspace.state / "rclone" / "rclone.conf"
+    original_content = "REFRESHED_OWNER_TEST\n"
+    write_text(rclone_config, original_content, 0o600)
+    plan = _helper_plan(workspace)
+    entry = next(item for item in plan["files"] if item["path"] == str(rclone_config))
+    fchown_calls = []
+
+    def forbidden_fchown(*args, **kwargs):
+        fchown_calls.append((args, kwargs))
+        raise AssertionError("fchown must not be called on existing worker targets")
+
+    monkeypatch.setattr(helper.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(helper.os, "fchown", forbidden_fchown)
+    real_fstat = os.fstat
+    real_lstat = os.lstat
+
+    def altered_fstat(descriptor):
+        result = real_fstat(descriptor)
+        if stat.S_ISREG(result.st_mode):
+            values = list(result)
+            if mismatch == "uid":
+                values[4] = 424242
+            elif mismatch == "gid":
+                values[5] = 424242
+            return os.stat_result(values)
+        return result
+
+    def altered_lstat(path, *args, **kwargs):
+        result = real_lstat(path, *args, **kwargs)
+        if mismatch == "parent_uid" and Path(path) == rclone_config.parent:
+            values = list(result)
+            values[4] = 424242
+            return os.stat_result(values)
+        return result
+
+    if mismatch in ("uid", "gid"):
+        monkeypatch.setattr(helper.os, "fstat", altered_fstat)
+    else:
+        monkeypatch.setattr(helper.os, "lstat", altered_lstat)
+    with pytest.raises(helper.ApplyError) as error:
+        helper._apply_file(entry)
+    assert "unexpected owner" in str(error.value).lower()
+    assert fchown_calls == []
+    assert rclone_config.read_text() == original_content
+    assert stat.S_IMODE(rclone_config.stat().st_mode) == 0o600
+
+
 def test_apply_config_helper_rejects_unsafe_privileged_ancestor_without_mutation(tmp_path, monkeypatch):
     helper = load_apply_helper()
     workspace = _helper_workspace(tmp_path)
@@ -3014,7 +3683,7 @@ def test_apply_config_helper_rejects_unsafe_privileged_ancestor_without_mutation
     assert target.read_text() == "ORIGINAL_CONTENT\n"
     assert stat.S_IMODE(target.stat().st_mode) == 0o640
     assert not (workspace.config / "policy.json").exists()
-    assert not (workspace.state / "operation.lock").exists()
+    assert workspace.lock_file.exists()
 
     workspace.config.chmod(0o750)
     foreign_uid = 99999
@@ -3039,7 +3708,7 @@ def test_apply_config_helper_rejects_unsafe_privileged_ancestor_without_mutation
     assert target.read_text() == "ORIGINAL_CONTENT\n"
     assert stat.S_IMODE(target.stat().st_mode) == 0o640
     assert not (workspace.config / "policy.json").exists()
-    assert not (workspace.state / "operation.lock").exists()
+    assert workspace.lock_file.exists()
 
 
 def test_apply_config_helper_validates_plan_and_entry_shape(tmp_path):
@@ -3150,13 +3819,34 @@ for entry in sorted(target.iterdir()):
     zpool_script = bin_dir / "zpool"
     zpool_code = f"""#!{sys.executable}
 import sys
-expected = ["list", "-H", "-o", "name,guid,health", {POOL_NAME!r}]
+expected = ["list", "-H", "-p", "-o", "name,guid,health,cap,free", {POOL_NAME!r}]
 if sys.argv[1:] != expected:
     print("unexpected zpool arguments", file=sys.stderr)
     raise SystemExit(1)
-print("{POOL_NAME}\\t{POOL_GUID}\\tONLINE")
+print("{POOL_NAME}\\t{POOL_GUID}\\tONLINE\\t12%\\t1000000000000")
 """
     write_text(zpool_script, zpool_code, 0o755)
+    zfs_script = bin_dir / "zfs"
+    zfs_code = f"""#!{sys.executable}
+import sys
+snapshot = {env.snapshot_name!r}
+expected = [
+    "get",
+    "-H",
+    "-p",
+    "-o",
+    "property,value",
+    "type,guid,creation",
+    {DATASET!r} + "@" + snapshot,
+]
+if sys.argv[1:] != expected:
+    print("unexpected zfs arguments", file=sys.stderr)
+    raise SystemExit(1)
+print("type\\tsnapshot")
+print("guid\\t" + {env.snapshot_guid!r})
+print("creation\\t" + str({env.snapshot_creation!r}))
+"""
+    write_text(zfs_script, zfs_code, 0o755)
     shim = bin_dir / "restic-shim"
     shim_code = f"""#!{sys.executable}
 import os
@@ -3208,12 +3898,14 @@ os.execv(REAL_RESTIC, [REAL_RESTIC, *args])
     write_text(shim, shim_code, 0o755)
     env.policy["rclone_path"] = str(rclone_script)
     env.policy["zpool_path"] = str(zpool_script)
+    env.policy["zfs_path"] = str(zfs_script)
     env.policy["restic_path"] = str(shim)
     write_json(env.policy_file, env.policy)
     return SimpleNamespace(
         bin_dir=bin_dir,
         rclone_script=rclone_script,
         zpool_script=zpool_script,
+        zfs_script=zfs_script,
         restic_shim=shim,
         remote_target=remote_target,
         local_repo_file=local_repo_file,
@@ -3451,8 +4143,12 @@ def test_real_restic_end_to_end_encrypted_offsite_workflow(tmp_path):
 
         state_before_restore = (env.state_dir / "state" / "recovery_state.json").read_text()
         metrics_before_restore = env.metrics_file.read_text()
-        restore_target = tmp_path / "restore_target"
+        restore_outer = tmp_path / "restore_outer"
+        restore_outer.mkdir(mode=0o700)
+        restore_outer.chmod(0o700)
+        restore_target = restore_outer / "restore_target"
         restore_target.mkdir(mode=0o700)
+        restore_target.chmod(0o700)
         restored = run_cli(
             env.policy_file,
             "restore",
@@ -3477,8 +4173,9 @@ def test_real_restic_end_to_end_encrypted_offsite_workflow(tmp_path):
         assert restored_contents["standalone.txt"] == STANDALONE_CONTENT
         assert all("unselected_private" not in str(path) and "secret.txt" not in str(path) for path in restored_files)
 
-        verify_target = tmp_path / "verify_target"
+        verify_target = restore_outer / "verify_target"
         verify_target.mkdir(mode=0o700)
+        verify_target.chmod(0o700)
         manifest = {
             "approved_dir/doc.txt": hashlib.sha256(approved_doc.read_bytes()).hexdigest(),
             "approved_dir/nested/photo.bin": hashlib.sha256(approved_photo.read_bytes()).hexdigest(),
@@ -3519,7 +4216,7 @@ def test_real_restic_end_to_end_encrypted_offsite_workflow(tmp_path):
         lock_policy["lock_wait_seconds"] = 1
         lock_policy_file = tmp_path / "lock_policy.json"
         write_json(lock_policy_file, lock_policy)
-        lock_path = env.state_dir / "operation.lock"
+        lock_path = env.lock_file
         holder_code = (
             "import fcntl, os, sys, time\n"
             f"fd = os.open({str(lock_path)!r}, os.O_CREAT | os.O_RDWR, 0o600)\n"
@@ -3552,6 +4249,163 @@ def test_real_restic_end_to_end_encrypted_offsite_workflow(tmp_path):
         _restore_source_permissions(source)
         _restore_source_permissions(restore_target)
         _restore_source_permissions(verify_target)
+
+
+@pytest.mark.integration
+def test_real_restic_multisnapshot_rotation_paths_tags_and_representative_restore(tmp_path):
+    if not REAL_RESTIC.is_file():
+        pytest.skip("real restic is not installed")
+    env = build_environment(tmp_path, expected_repository_id="")
+    source = env.mount
+    approved_doc = source / "approved_dir" / "doc.txt"
+    standalone = source / "standalone.txt"
+    original_standalone_content = standalone.read_text()
+    updated_standalone_content = "STANDALONE_V2_PLAINTEXT_SENTINEL_d94f0b27"
+    new_secret_content = "NEW_UNSELECTED_SECRET_SENTINEL_e83a5c11"
+
+    def run_cli(policy_path, *arguments):
+        return _run_controller_cli(policy_path, *arguments, mountinfo_path=env.mountinfo)
+
+    scripts = _integration_scripts(env, tmp_path)
+    initialized = run_cli(env.policy_file, "init", "--confirm-empty-target")
+    assert initialized.returncode == 0, initialized.stderr
+    repository_id = initialized.stdout.strip().splitlines()[-1].rsplit("=", 1)[1]
+    assert len(repository_id) == 64
+    env.policy["expected_repository_id"] = repository_id
+    write_json(env.policy_file, env.policy)
+
+    first_snapshot_name = env.snapshot_name
+    first_snapshot_guid = env.snapshot_guid
+    first = run_cli(env.policy_file, "backup", "--mode", "complete")
+    assert first.returncode == 0, first.stderr
+    state = json.loads((env.state_dir / "state" / "recovery_state.json").read_text())
+    snapshot_one_id = state["last_complete_backup"]["snapshot_id"]
+    assert len(snapshot_one_id) == 64
+
+    second_snapshot_name = "offsite-backup-20260102T000000Z"
+    second_snapshot_guid = "2000000000000002"
+    second_creation = int(time.time()) - 60
+    standalone.write_text(updated_standalone_content)
+    (source / "unselected_private" / "new_secret.txt").write_text(new_secret_content)
+    env.mountinfo.write_text(f"4343 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{second_snapshot_name} ro,noatime\n")
+    zfs_code = f"""#!{sys.executable}
+import sys
+snapshot = {second_snapshot_name!r}
+expected = [
+    "get",
+    "-H",
+    "-p",
+    "-o",
+    "property,value",
+    "type,guid,creation",
+    {DATASET!r} + "@" + snapshot,
+]
+if sys.argv[1:] != expected:
+    print("unexpected zfs arguments", file=sys.stderr)
+    raise SystemExit(1)
+print("type\\tsnapshot")
+print("guid\\t" + {second_snapshot_guid!r})
+print("creation\\t" + str({second_creation!r}))
+"""
+    write_text(scripts.zfs_script, zfs_code, 0o755)
+
+    second = run_cli(env.policy_file, "backup", "--mode", "complete")
+    assert second.returncode == 0, second.stderr
+    state = json.loads((env.state_dir / "state" / "recovery_state.json").read_text())
+    snapshot_two_id = state["last_complete_backup"]["snapshot_id"]
+    assert len(snapshot_two_id) == 64 and snapshot_two_id != snapshot_one_id
+
+    real_snapshots = {item["id"]: item for item in _real_restic_snapshots(scripts.local_repo_file, env.password_file)}
+    snapshot_one = real_snapshots[snapshot_one_id]
+    snapshot_two = real_snapshots[snapshot_two_id]
+    assert sorted(snapshot_one["paths"]) == sorted(snapshot_two["paths"])
+    assert f"zfs-snap-guid:{first_snapshot_guid}" in snapshot_one["tags"]
+    assert f"zfs-snap-guid:{second_snapshot_guid}" in snapshot_two["tags"]
+    assert first_snapshot_guid != second_snapshot_guid
+    assert first_snapshot_name != second_snapshot_name
+
+    for snapshot_id in (snapshot_one_id, snapshot_two_id):
+        listed = subprocess.run(
+            [
+                str(REAL_RESTIC),
+                "--repository-file",
+                str(scripts.local_repo_file),
+                "--password-file",
+                str(env.password_file),
+                "ls",
+                snapshot_id,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+        for forbidden in ("unselected_private", "new_secret.txt", "secret.txt"):
+            assert forbidden not in listed.stdout
+
+    plaintext_markers = [
+        DOC_CONTENT.encode(),
+        PHOTO_CONTENT.encode(),
+        original_standalone_content.encode(),
+        updated_standalone_content.encode(),
+        UNSELECTED_SENTINEL.encode(),
+        new_secret_content.encode(),
+        b"unselected_private",
+        b"new_secret.txt",
+        b"secret.txt",
+    ]
+    repository_files = [path for path in scripts.remote_target.rglob("*") if path.is_file()]
+    assert repository_files
+    for repo_file in repository_files:
+        blob = repo_file.read_bytes()
+        for marker in plaintext_markers:
+            assert marker not in blob, (repo_file.name, marker)
+
+    restore_outer = tmp_path / "restore_outer"
+    restore_outer.mkdir(mode=0o700)
+    restore_outer.chmod(0o700)
+    representative_target = restore_outer / "representative_target"
+    representative_target.mkdir(mode=0o700)
+    representative_target.chmod(0o700)
+    expected_doc_digest = hashlib.sha256(approved_doc.read_bytes()).hexdigest()
+    expected_standalone_digest = hashlib.sha256(updated_standalone_content.encode()).hexdigest()
+    manifest = {
+        "approved_dir/doc.txt": expected_doc_digest,
+        "standalone.txt": expected_standalone_digest,
+    }
+    manifest_file = tmp_path / "representative_manifest.json"
+    write_json(manifest_file, manifest, 0o600)
+    verified = run_cli(
+        env.policy_file,
+        "restore-verify",
+        "--snapshot-id",
+        snapshot_two_id,
+        "--target",
+        str(representative_target),
+        "--expected-manifest",
+        str(manifest_file),
+        "--representative",
+    )
+    assert verified.returncode == 0, verified.stderr
+    restored_files = [path for path in representative_target.rglob("*") if path.is_file()]
+    assert {path.relative_to(representative_target).as_posix() for path in restored_files} == {
+        "approved_dir/doc.txt",
+        "standalone.txt",
+    }
+    assert (representative_target / "approved_dir" / "doc.txt").read_text() == DOC_CONTENT
+    assert (representative_target / "standalone.txt").read_text() == updated_standalone_content
+    assert not (representative_target / "approved_dir" / "nested" / "photo.bin").exists()
+    restore_receipts = sorted((env.state_dir / "state" / "receipts").glob("restore-*.json"))
+    assert restore_receipts
+    receipt_path = restore_receipts[-1]
+    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["representative_subset"] is True
+    assert receipt["verified_file_count"] == 2
+    assert receipt["snapshot_id"] == snapshot_two_id
+    assert receipt["snapshot_state"] == "complete"
+    state = json.loads((env.state_dir / "state" / "recovery_state.json").read_text())
+    assert state["last_restore_verify_success_timestamp"] > 0
 
 
 @pytest.mark.integration
@@ -3620,6 +4474,22 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
     for absent in ("absent_config", "absent_state", "absent_cache", "absent_run", "absent_bin"):
         assert not (tmp_path / absent).exists()
 
+    restore_verify_vars = dict(
+        valid_vars,
+        offsite_backup_action="restore-verify",
+        offsite_backup_restore_snapshot_id=HEX_A,
+        offsite_backup_restore_target_dir=str(tmp_path / "restore_target"),
+        offsite_backup_restore_expected_manifest=str(tmp_path / "manifest.json"),
+    )
+    restore_empty_live = run_playbook(restore_verify_vars, "restore_verify_empty_live")
+    assert restore_empty_live.returncode == 0, restore_empty_live.stdout + restore_empty_live.stderr
+    restore_with_live = dict(
+        restore_verify_vars,
+        offsite_backup_source_live_mountpoint=str(tmp_path / "live_source"),
+    )
+    restore_live_run = run_playbook(restore_with_live, "restore_verify_live")
+    assert restore_live_run.returncode == 0, restore_live_run.stdout + restore_live_run.stderr
+
     absent_config = tmp_path / "absent_config"
     absent_state = tmp_path / "absent_state"
     invalid_variants = [
@@ -3642,6 +4512,15 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
         {"offsite_backup_cache_dir": str(absent_config / "cache")},
         {"offsite_backup_rclone_dir": str(absent_state / "state")},
         {"offsite_backup_rclone_config_file": str(absent_state / "rclone" / ".." / "rclone.conf")},
+        {"offsite_backup_source_view_mode": "writable_snapshot"},
+        {"offsite_backup_source_snapshot_name_pattern": "offsite-backup-[0-9]{8}T[0-9]{6}Z"},
+        {"offsite_backup_source_snapshot_name_pattern": "^[invalid$"},
+        {"offsite_backup_source_snapshot_max_retention_age_seconds": 300},
+        {"offsite_backup_source_live_mountpoint": str(env.mount)},
+        {
+            "offsite_backup_lock_dir": str(absent_state),
+            "offsite_backup_lock_file": str(absent_state / "operation.lock"),
+        },
     ]
     for index, overrides in enumerate(invalid_variants):
         invalid = dict(valid_vars, **overrides)
@@ -3666,6 +4545,7 @@ def test_ansible_routine_rerun_preserves_refreshed_rclone_token(tmp_path):
     try:
         state = root / "state"
         config_dir = root / "config"
+        lock_dir = root / "lock"
         bin_dir = root / "bin"
         for directory, mode in (
             (state, 0o700),
@@ -3673,10 +4553,13 @@ def test_ansible_routine_rerun_preserves_refreshed_rclone_token(tmp_path):
             (state / "state" / "receipts", 0o700),
             (state / "rclone", 0o700),
             (config_dir, 0o750),
+            (lock_dir, 0o750),
             (bin_dir, 0o755),
         ):
             directory.mkdir(parents=True, exist_ok=True)
             directory.chmod(mode)
+        lock_file = lock_dir / "operation.lock"
+        write_text(lock_file, "", 0o660)
         rclone_config = state / "rclone" / "rclone.conf"
         refreshed_content = '[gdrive-offsite]\ntype = drive\ntoken = {"access_token":"REFRESHED_OAUTH_TOKEN_SENTINEL"}\n'
         write_text(rclone_config, refreshed_content, 0o600)
@@ -3690,6 +4573,7 @@ def test_ansible_routine_rerun_preserves_refreshed_rclone_token(tmp_path):
 
         def run_helper(reseed):
             plan = {
+                "lock_file": str(lock_file),
                 "state_dir": str(state),
                 "files": [
                     {
@@ -3793,6 +4677,37 @@ def test_execute_real_child_graceful_sigterm_and_kill_after_grace(tmp_path, cont
 
 
 @pytest.mark.integration
+def test_execute_kills_stdout_holding_grandchild_and_does_not_hang(tmp_path, controller, monkeypatch):
+    grandchild_marker = tmp_path / "grandchild.pid"
+    parent_script = tmp_path / "parent_with_grandchild.py"
+    parent_script.write_text(
+        "import pathlib, signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: None)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"pathlib.Path({str(grandchild_marker)!r}).write_text(str(child.pid))\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(controller, "GRACEFUL_STOP_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(controller, "DESCENDANT_STOP_TIMEOUT_SECONDS", 2)
+    start = time.monotonic()
+    with pytest.raises(controller.CommandTimeout):
+        controller.execute([sys.executable, str(parent_script)], timeout=0.4)
+    elapsed = time.monotonic() - start
+    assert elapsed < 8
+    assert grandchild_marker.exists()
+    grandchild_pid = int(grandchild_marker.read_text())
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() >= deadline:
+            pytest.fail(f"grandchild process {grandchild_pid} survived timeout cleanup")
+        time.sleep(0.05)
+
+
+@pytest.mark.integration
 def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(tmp_path, controller, monkeypatch):
     env = build_environment(tmp_path)
     prior = prior_recovery_state(controller)
@@ -3805,8 +4720,19 @@ def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(
         zpool_script,
         f"#!{sys.executable}\n"
         "import sys\n"
-        "assert sys.argv[1:] == ['list', '-H', '-o', 'name,guid,health', 'syntheticpool']\n"
-        "print('syntheticpool\\t1000000000000001\\tONLINE')\n",
+        "assert sys.argv[1:] == ['list', '-H', '-p', '-o', 'name,guid,health,cap,free', 'syntheticpool']\n"
+        "print('syntheticpool\\t1000000000000001\\tONLINE\\t12%\\t1000000000000')\n",
+        0o755,
+    )
+    zfs_script = bin_dir / "zfs"
+    write_text(
+        zfs_script,
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"assert sys.argv[1:] == ['get', '-H', '-p', '-o', 'property,value', 'type,guid,creation', {DATASET!r} + '@' + {env.snapshot_name!r}]\n"
+        "print('type\\tsnapshot')\n"
+        f"print('guid\\t{env.snapshot_guid}')\n"
+        f"print('creation\\t{env.snapshot_creation}')\n",
         0o755,
     )
     restic_script = bin_dir / "restic"
@@ -3826,6 +4752,7 @@ def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(
         0o755,
     )
     env.policy["zpool_path"] = str(zpool_script)
+    env.policy["zfs_path"] = str(zfs_script)
     env.policy["restic_path"] = str(restic_script)
     write_json(env.policy_file, env.policy)
     launcher = (
@@ -3880,7 +4807,7 @@ def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(
 def test_apply_config_helper_lock_contention_blocks_all_writes(tmp_path):
     workspace = _helper_workspace(tmp_path)
     plan = _helper_plan(workspace)
-    lock_path = workspace.state / "operation.lock"
+    lock_path = workspace.lock_file
     descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)

@@ -6,6 +6,7 @@
       - offsite_backup_schedule_enabled is boolean
       - offsite_backup_confirm_init is boolean
       - offsite_backup_rclone_reseed_config is boolean
+      - offsite_backup_restore_representative is boolean
     fail_msg: Off-site backup management, scheduling, confirmation, and rclone reseed inputs must be strict booleans.
 
 - name: Validate off-site backup bounded integer inputs
@@ -20,7 +21,7 @@
       - offsite_backup_probe_retry_delay_seconds is integer and offsite_backup_probe_retry_delay_seconds is not boolean
       - 0 <= offsite_backup_probe_retry_delay_seconds <= 3600
       - offsite_backup_backup_timeout_seconds is integer and offsite_backup_backup_timeout_seconds is not boolean
-      - 1 <= offsite_backup_backup_timeout_seconds <= 604800
+      - 1 <= offsite_backup_backup_timeout_seconds <= 1209600
       - offsite_backup_check_timeout_seconds is integer and offsite_backup_check_timeout_seconds is not boolean
       - 1 <= offsite_backup_check_timeout_seconds <= 604800
       - offsite_backup_restore_timeout_seconds is integer and offsite_backup_restore_timeout_seconds is not boolean
@@ -29,7 +30,18 @@
       - 0 <= offsite_backup_rclone_retries <= 20
       - offsite_backup_rclone_low_level_retries is integer and offsite_backup_rclone_low_level_retries is not boolean
       - 1 <= offsite_backup_rclone_low_level_retries <= 100
-    fail_msg: Off-site backup timeout, retry, and lock parameters must be strictly bounded integers.
+      - offsite_backup_source_snapshot_max_start_age_seconds is integer
+      - offsite_backup_source_snapshot_max_start_age_seconds is not boolean
+      - 60 <= offsite_backup_source_snapshot_max_start_age_seconds <= 2592000
+      - offsite_backup_source_snapshot_max_retention_age_seconds is integer
+      - offsite_backup_source_snapshot_max_retention_age_seconds is not boolean
+      - 300 <= offsite_backup_source_snapshot_max_retention_age_seconds <= 7776000
+      - offsite_backup_source_snapshot_max_retention_age_seconds >= offsite_backup_source_snapshot_max_start_age_seconds
+      - offsite_backup_source_max_pool_capacity_percent is integer and offsite_backup_source_max_pool_capacity_percent is not boolean
+      - 1 <= offsite_backup_source_max_pool_capacity_percent <= 95
+      - offsite_backup_source_min_pool_free_bytes is integer and offsite_backup_source_min_pool_free_bytes is not boolean
+      - 0 <= offsite_backup_source_min_pool_free_bytes <= 9223372036854775807
+    fail_msg: Off-site backup timeout, retry, lock, and snapshot threshold parameters must be strictly bounded integers.
 
 - name: Validate off-site backup service account and group names
   vars:
@@ -63,6 +75,8 @@
       - offsite_backup_action in ['', 'init', 'backup', 'check', 'restore-verify']
       - offsite_backup_backup_mode is string
       - offsite_backup_backup_mode in ['pilot', 'complete']
+      - offsite_backup_source_view_mode is string
+      - offsite_backup_source_view_mode in ['snapshot_view', 'live_dataset']
       - offsite_backup_selection_source is string
       - offsite_backup_selection_source in ['host_file', 'local_file', 'infisical']
       - offsite_backup_pilot_selection_source is string
@@ -276,16 +290,42 @@
       - offsite_backup_zpool_path is string
       - offsite_backup_zpool_path is match(offsite_backup_path_pattern)
       - offsite_backup_zpool_path.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_zfs_path is string
+      - offsite_backup_zfs_path is match(offsite_backup_path_pattern)
+      - offsite_backup_zfs_path.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_source_live_mountpoint is string
+      - >-
+        offsite_backup_source_live_mountpoint == ''
+        or (
+          offsite_backup_source_live_mountpoint is match(offsite_backup_path_pattern)
+          and offsite_backup_source_live_mountpoint.split('/') | intersect(['.', '..']) | length == 0
+        )
+      - offsite_backup_source_snapshot_name_pattern is string
+      - offsite_backup_source_snapshot_name_pattern | length >= 2
+      - offsite_backup_source_snapshot_name_pattern | length <= 256
+      - offsite_backup_source_snapshot_name_pattern[0] == '^'
+      - offsite_backup_source_snapshot_name_pattern[-1] == '$'
+      - "'\\n' not in offsite_backup_source_snapshot_name_pattern"
+      - "'\\r' not in offsite_backup_source_snapshot_name_pattern"
+      - ('' | regex_search(offsite_backup_source_snapshot_name_pattern) | default('', true)) is string
+      - offsite_backup_lock_dir is string
+      - offsite_backup_lock_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_lock_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_lock_file is string
+      - offsite_backup_lock_file is match(offsite_backup_path_pattern)
+      - offsite_backup_lock_file.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_lock_file | dirname == offsite_backup_lock_dir
       - >-
         [
           offsite_backup_config_dir,
+          offsite_backup_lock_dir,
           offsite_backup_state_dir,
           offsite_backup_cache_dir,
           offsite_backup_runtime_dir,
           offsite_backup_rclone_dir,
           offsite_backup_metrics_dir,
           offsite_backup_source_mountpoint
-        ] | unique | length == 7
+        ] | unique | length == 8
       - >-
         not (
           offsite_backup_source_mountpoint.startswith(offsite_backup_config_dir ~ '/')
@@ -385,6 +425,80 @@
     loop_var: offsite_backup_managed_root_pair
     label: offsite-backup-managed-root-pair
 
+- name: Validate off-site backup lock path does not overlap managed paths
+  when: offsite_backup_manage
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_lock_pair[0] != offsite_backup_lock_pair[1]
+      - >-
+        not offsite_backup_lock_pair[0].startswith(offsite_backup_lock_pair[1] ~ '/')
+      - >-
+        not offsite_backup_lock_pair[1].startswith(offsite_backup_lock_pair[0] ~ '/')
+    fail_msg: Off-site backup lock directory must not overlap source or managed paths.
+  loop:
+    - ["{{ offsite_backup_lock_dir }}", "{{ offsite_backup_source_mountpoint }}"]
+    - ["{{ offsite_backup_lock_dir }}", "{{ offsite_backup_config_dir }}"]
+    - ["{{ offsite_backup_lock_dir }}", "{{ offsite_backup_state_dir }}"]
+    - ["{{ offsite_backup_lock_dir }}", "{{ offsite_backup_cache_dir }}"]
+    - ["{{ offsite_backup_lock_dir }}", "{{ offsite_backup_runtime_dir }}"]
+    - ["{{ offsite_backup_lock_dir }}", "{{ offsite_backup_rclone_dir }}"]
+    - ["{{ offsite_backup_lock_dir }}", "{{ offsite_backup_metrics_dir }}"]
+    - ["{{ offsite_backup_lock_dir }}", "{{ offsite_backup_script_path }}"]
+  loop_control:
+    loop_var: offsite_backup_lock_pair
+    label: offsite-backup-lock-pair
+
+- name: Validate off-site backup live source mountpoint does not overlap managed paths
+  when:
+    - offsite_backup_manage
+    - offsite_backup_source_live_mountpoint | length > 0
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_live_pair[0] != offsite_backup_live_pair[1]
+      - >-
+        not offsite_backup_live_pair[0].startswith(offsite_backup_live_pair[1] ~ '/')
+      - >-
+        not offsite_backup_live_pair[1].startswith(offsite_backup_live_pair[0] ~ '/')
+    fail_msg: Off-site backup source live mountpoint must not overlap snapshot view or managed paths.
+  loop:
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_source_mountpoint }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_config_dir }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_lock_dir }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_lock_file }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_state_dir }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_cache_dir }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_runtime_dir }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_rclone_dir }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_metrics_dir }}"]
+    - ["{{ offsite_backup_source_live_mountpoint }}", "{{ offsite_backup_script_path }}"]
+  loop_control:
+    loop_var: offsite_backup_live_pair
+    label: offsite-backup-live-pair
+
+- name: Validate off-site backup restore target does not overlap lock or live source paths
+  when:
+    - offsite_backup_manage
+    - offsite_backup_restore_target_dir | length > 0
+  ansible.builtin.assert:
+    that:
+      - >-
+        offsite_backup_restore_guard_pair[1] == ''
+        or offsite_backup_restore_guard_pair[0] != offsite_backup_restore_guard_pair[1]
+      - >-
+        offsite_backup_restore_guard_pair[1] == ''
+        or not offsite_backup_restore_guard_pair[0].startswith(offsite_backup_restore_guard_pair[1] ~ '/')
+      - >-
+        offsite_backup_restore_guard_pair[1] == ''
+        or not offsite_backup_restore_guard_pair[1].startswith(offsite_backup_restore_guard_pair[0] ~ '/')
+    fail_msg: Off-site backup restore target must not overlap lock, live source, or snapshot view paths.
+  loop:
+    - ["{{ offsite_backup_restore_target_dir }}", "{{ offsite_backup_lock_dir }}"]
+    - ["{{ offsite_backup_restore_target_dir }}", "{{ offsite_backup_lock_file }}"]
+    - ["{{ offsite_backup_restore_target_dir }}", "{{ offsite_backup_source_live_mountpoint }}"]
+  loop_control:
+    loop_var: offsite_backup_restore_guard_pair
+    label: offsite-backup-restore-guard-pair
+
 - name: Validate off-site backup rclone directory placement
   when: offsite_backup_manage
   ansible.builtin.assert:
@@ -454,4 +568,17 @@
       - offsite_backup_restore_target_dir != offsite_backup_metrics_dir
       - not offsite_backup_restore_target_dir.startswith(offsite_backup_metrics_dir ~ '/')
       - not offsite_backup_metrics_dir.startswith(offsite_backup_restore_target_dir ~ '/')
+      - offsite_backup_restore_target_dir != offsite_backup_lock_dir
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_lock_dir ~ '/')
+      - not offsite_backup_lock_dir.startswith(offsite_backup_restore_target_dir ~ '/')
+      - offsite_backup_restore_target_dir != offsite_backup_lock_file
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_lock_file ~ '/')
+      - not offsite_backup_lock_file.startswith(offsite_backup_restore_target_dir ~ '/')
+      - >-
+        offsite_backup_source_live_mountpoint == ''
+        or (
+          offsite_backup_restore_target_dir != offsite_backup_source_live_mountpoint
+          and not offsite_backup_restore_target_dir.startswith(offsite_backup_source_live_mountpoint ~ '/')
+          and not offsite_backup_source_live_mountpoint.startswith(offsite_backup_restore_target_dir ~ '/')
+        )
     fail_msg: Off-site backup restore verification requires an owner-only manifest file and a target disjoint from all managed paths.

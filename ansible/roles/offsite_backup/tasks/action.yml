@@ -32,12 +32,18 @@
           '--property=ReadOnlyPaths=' ~ offsite_backup_config_dir,
           '--property=ReadWritePaths=' ~ (
             [
+              offsite_backup_lock_file,
               offsite_backup_state_dir,
               offsite_backup_cache_dir,
               offsite_backup_metrics_dir
             ] | join(' ')
           ),
           '--property=InaccessiblePaths=-' ~ offsite_backup_source_mountpoint
+          ~ (
+            ' -' ~ offsite_backup_source_live_mountpoint
+            if offsite_backup_source_live_mountpoint | length > 0
+            else ''
+          )
           ~ ' -/etc/app-state-backup -/etc/restic -/var/backups'
           ~ ' -/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote',
           '--property=RuntimeDirectory=offsite-backup',
@@ -138,6 +144,7 @@
           ),
           '--property=ReadWritePaths=' ~ (
             [
+              offsite_backup_lock_file,
               offsite_backup_state_dir,
               offsite_backup_cache_dir,
               offsite_backup_metrics_dir,
@@ -145,6 +152,11 @@
             ] | join(' ')
           ),
           '--property=InaccessiblePaths=-' ~ offsite_backup_source_mountpoint
+          ~ (
+            ' -' ~ offsite_backup_source_live_mountpoint
+            if offsite_backup_source_live_mountpoint | length > 0
+            else ''
+          )
           ~ ' -/etc/app-state-backup -/etc/restic -/var/backups'
           ~ ' -/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote',
           '--property=RuntimeDirectory=offsite-backup',
@@ -165,7 +177,7 @@
           offsite_backup_restore_target_dir,
           '--expected-manifest',
           offsite_backup_restore_expected_manifest
-        ]
+        ] + (['--representative'] if offsite_backup_restore_representative else [])
       }}
   changed_when: true
 

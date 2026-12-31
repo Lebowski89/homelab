@@ -135,6 +135,26 @@
     mode: "0750"
     follow: false
 
+- name: Create root-owned off-site backup lock directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_lock_dir }}"
+    state: directory
+    owner: root
+    group: "{{ offsite_backup_group }}"
+    mode: "0750"
+    follow: false
+
+- name: Create root-owned off-site backup lock file
+  ansible.builtin.file:
+    path: "{{ offsite_backup_lock_file }}"
+    state: touch
+    owner: root
+    group: "{{ offsite_backup_group }}"
+    mode: "0660"
+    access_time: preserve
+    modification_time: preserve
+    follow: false
+
 - name: Create private off-site backup state root directory
   ansible.builtin.file:
     path: "{{ offsite_backup_state_dir }}"
@@ -145,29 +165,29 @@
     follow: false
 
 - name: Create private off-site backup state directory
+  become: true
+  become_user: "{{ offsite_backup_user }}"
   ansible.builtin.file:
     path: "{{ offsite_backup_state_dir }}/state"
     state: directory
-    owner: "{{ offsite_backup_user }}"
-    group: "{{ offsite_backup_group }}"
     mode: "0700"
     follow: false
 
 - name: Create private off-site backup receipts directory
+  become: true
+  become_user: "{{ offsite_backup_user }}"
   ansible.builtin.file:
     path: "{{ offsite_backup_state_dir }}/state/receipts"
     state: directory
-    owner: "{{ offsite_backup_user }}"
-    group: "{{ offsite_backup_group }}"
     mode: "0700"
     follow: false
 
 - name: Create private off-site backup rclone directory
+  become: true
+  become_user: "{{ offsite_backup_user }}"
   ansible.builtin.file:
     path: "{{ offsite_backup_rclone_dir }}"
     state: directory
-    owner: "{{ offsite_backup_user }}"
-    group: "{{ offsite_backup_group }}"
     mode: "0700"
     follow: false
 
@@ -552,6 +572,7 @@
           'rclone_remote_name': offsite_backup_rclone_remote_name,
           'selection_file': offsite_backup_selection_file,
           'pilot_selection_file': offsite_backup_pilot_selection_file,
+          'lock_file': offsite_backup_lock_file,
           'state_dir': offsite_backup_state_dir,
           'cache_dir': offsite_backup_cache_dir,
           'runtime_dir': offsite_backup_runtime_dir,
@@ -559,13 +580,21 @@
           'restic_path': offsite_backup_restic_path,
           'rclone_path': offsite_backup_rclone_path,
           'zpool_path': offsite_backup_zpool_path,
+          'zfs_path': offsite_backup_zfs_path,
           'snapshot_host': offsite_backup_snapshot_host,
           'expected_repository_id': offsite_backup_expected_repository_id,
           'source': {
             'pool': offsite_backup_source_pool,
             'pool_guid': offsite_backup_source_pool_guid,
             'dataset': offsite_backup_source_dataset,
-            'mountpoint': offsite_backup_source_mountpoint
+            'mountpoint': offsite_backup_source_mountpoint,
+            'view_mode': offsite_backup_source_view_mode,
+            'live_mountpoint': offsite_backup_source_live_mountpoint,
+            'snapshot_name_pattern': offsite_backup_source_snapshot_name_pattern,
+            'snapshot_max_start_age_seconds': offsite_backup_source_snapshot_max_start_age_seconds | int,
+            'snapshot_max_retention_age_seconds': offsite_backup_source_snapshot_max_retention_age_seconds | int,
+            'max_pool_capacity_percent': offsite_backup_source_max_pool_capacity_percent | int,
+            'min_pool_free_bytes': offsite_backup_source_min_pool_free_bytes | int
           },
           'retry_lock': offsite_backup_retry_lock,
           'lock_wait_seconds': offsite_backup_lock_wait_seconds | int,
@@ -595,6 +624,7 @@
     offsite_backup_apply_plan: >-
       {{
         {
+          'lock_file': offsite_backup_lock_file,
           'state_dir': offsite_backup_state_dir,
           'files': [
             {
@@ -723,6 +753,8 @@
 
 - name: Pre-initialize off-site backup metrics file
   when: not offsite_backup_metrics_file_stat.stat.exists
+  become: true
+  become_user: "{{ offsite_backup_user }}"
   ansible.builtin.copy:
     content: |
       # HELP offsite_backup_in_progress Whether an off-site backup operation is currently in progress.
@@ -774,12 +806,16 @@
       # HELP offsite_backup_partial_backup_detected Whether a partial off-site backup was detected.
       # TYPE offsite_backup_partial_backup_detected gauge
       offsite_backup_partial_backup_detected 0
+      # HELP offsite_backup_source_snapshot_age_seconds Age in seconds of the verified read-only ZFS source snapshot at backup completion.
+      # TYPE offsite_backup_source_snapshot_age_seconds gauge
+      offsite_backup_source_snapshot_age_seconds 0
+      # HELP offsite_backup_source_snapshot_retention_exceeded Whether the verified source ZFS snapshot exceeded the retention age limit.
+      # TYPE offsite_backup_source_snapshot_retention_exceeded gauge
+      offsite_backup_source_snapshot_retention_exceeded 0
       # HELP offsite_backup_metrics_generated_timestamp_seconds Off-site backup metrics generation timestamp.
       # TYPE offsite_backup_metrics_generated_timestamp_seconds gauge
       offsite_backup_metrics_generated_timestamp_seconds 0
     dest: "{{ offsite_backup_metrics_file }}"
-    owner: "{{ offsite_backup_user }}"
-    group: "{{ offsite_backup_group }}"
     mode: "0644"
     force: false
     follow: false
