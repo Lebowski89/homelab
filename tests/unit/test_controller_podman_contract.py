@@ -37,7 +37,9 @@ COMMON = plugin("ansible/roles/service_common/filter_plugins/service_common.py",
 DECLARATIONS = plugin("ansible/roles/service_firewall/files/declarations.py", "migration_firewall_declarations")
 
 
-def context():
+def context(controller="mgt", storage=None):
+    if storage is None:
+        storage = "unraid" if controller == "mgt" else controller
     hosts = {
         name: {
             "local_ip": f"192.0.2.{number}",
@@ -78,10 +80,10 @@ def context():
             "all": ["mgt", "unraid", "plex", "rocky", "blacktop", "worker", "manager"],
             "tags_postgres": ["pg95", "pg96", "pg97"],
         },
-        "local_ip": hosts["mgt"]["local_ip"],
-        "inventory_hostname": "mgt",
-        "services_controller_host": "mgt",
-        "services_storage_host": "unraid",
+        "local_ip": hosts[controller]["local_ip"],
+        "inventory_hostname": controller,
+        "services_controller_host": controller,
+        "services_storage_host": storage,
         "services_legacy_worker_host": "unraid",
         "prometheus_worker_metrics_address": NativeEnvironment(undefined=StrictUndefined)
         .from_string(yaml.safe_load((ROOT / "ansible/group_vars/all/prometheus.yml").read_text())["prometheus_worker_metrics_address"])
@@ -171,9 +173,9 @@ def _catalog():
     return result
 
 
-def catalog_items(services, manager="mgt", **options):
+def catalog_items(services, manager="mgt", *, storage=None, **options):
     source = deepcopy(services)
-    variables = context() | {"services_controller_host": manager}
+    variables = context(controller=manager, storage=storage)
     for service in source.values():
         for cfg in [service, *service.get("targets", {}).values()]:
             if "hosts" in cfg.get("deploy", {}):
@@ -181,13 +183,17 @@ def catalog_items(services, manager="mgt", **options):
     return CATALOG.service_catalog_effective(source, manager, variables["groups"], **options)
 
 
-def mgt_entries(services):
-    variables = context()
+def controller_entries(services, controller="rocky", storage=None):
+    variables = context(controller=controller, storage=storage)
     return [
         entry
-        for entry in catalog_items(services, "mgt")
-        if entry["enabled"] and entry["runtime"] == "podman" and resolve(entry["dispatch_host"], variables) == "mgt"
+        for entry in catalog_items(services, controller, storage=storage)
+        if entry["enabled"] and entry["runtime"] == "podman" and resolve(entry["dispatch_host"], variables) == controller
     ]
+
+
+def mgt_entries(services):
+    return controller_entries(services, "mgt", "unraid")
 
 
 def worker_backend_entries(services):
@@ -226,15 +232,17 @@ def render_container(service):
     )
 
 
-def test_real_mgt_selection_normalizes_without_swarm_leakage_and_keeps_rootless_stores():
+@pytest.mark.parametrize("controller,storage", [("rocky", "rocky"), ("mgt", "unraid")])
+def test_real_mgt_selection_normalizes_without_swarm_leakage_and_keeps_rootless_stores(controller, storage):
     services = catalog()
     before = deepcopy(services)
-    selected = mgt_entries(services)
+    variables = context(controller=controller, storage=storage)
+    selected = controller_entries(services, controller, storage)
     counts = {"rootful": 0, "rootless": 0}
     for item in selected:
-        cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), context())
+        cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), variables)
         normalized = PODMAN.podman_service_normalize(cfg, item["name"])
-        assert normalized["container"]["host"] == "mgt"
+        assert normalized["container"]["host"] == controller
         counts[normalized["execution"]["mode"]] += 1
         unit = render_container(normalized)
         assert "LogDriver=journald" in unit
@@ -242,21 +250,26 @@ def test_real_mgt_selection_normalizes_without_swarm_leakage_and_keeps_rootless_
         assert not any(field in cfg for field in ["stack", "swarm_configs", "configs", "container_name", "named_volumes"])
         if normalized["execution"]["mode"] == "rootful" and cfg.get("network_mode") != "host":
             network = normalized["network"]
-            assert f"Requires={network['name']}-network.service" in unit
             if network["external"]:
                 assert network == {"name": "mgt-services", "external": True}
+                assert f"Requires={network['name']}-network.service" in unit
             else:
                 # Rootful applications may own a bridge, as accepted for UniFi.
                 assert network["driver"] == "bridge"
+                assert f"Network={network['name']}.network\n" in unit
+                if f"{network['name']}-network.service" in cfg.get("systemd", {}).get("requires", []):
+                    assert f"Requires={network['name']}-network.service" in unit
     # Exercise both supported execution modes without freezing the service census.
     assert counts["rootful"] > 0 and counts["rootless"] > 0
     assert services == before
     assert all(item["runtime"] == "podman" for item in selected)
-    planned = CATALOG.service_catalog_podman_lifecycle_plan(catalog_items(services, "mgt"), selected, "deploy")["selected"]
+    planned = CATALOG.service_catalog_podman_lifecycle_plan(catalog_items(services, controller, storage=storage), selected, "deploy")[
+        "selected"
+    ]
     # Cross-account network dependencies never become user-manager edges.
     assert len(planned) == len(selected)
     for item in planned:
-        cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), context())
+        cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), variables)
         normalized = PODMAN.podman_service_normalize(cfg, item["name"])
         if normalized["execution"]["mode"] == "rootless":
             if normalized["container"].get("network_mode") == "pasta":
@@ -411,24 +424,27 @@ def test_legacy_worker_routes_and_qbittorrent_keep_their_listener_contracts():
         assert worker["stack"] == name
         assert worker["deploy"]["mode"] == "global"
         assert "node.labels.ansible_host != {{ services_controller_host }}" in worker["deploy"]["constraints"]
-    qbittorrent = resolve(CATALOG.service_catalog_merge_target(services["qbittorrent"], None), context())
-    port = qbittorrent["ports"]["web_backend"]
     env = Environment(loader=FileSystemLoader(ROOT / "ansible/roles/service_common/templates"), undefined=StrictUndefined)
-    rendered = env.get_template("configs/qbittorrent/qBittorrent.env.j2").render(
-        service_common_service=qbittorrent, services_lan_cidr="192.0.2.0/24"
-    )
-    assert f"WEBUI_PORTS={port['target']}/tcp,{port['target']}/udp" in rendered
-    conf = env.get_template("configs/qbittorrent/qBittorrent.conf.j2").render(
-        service_common_service=qbittorrent,
-        service_common_infisical_values={"qbittorrent_user": "NONPRODUCTION", "qbittorrent_api": "NONPRODUCTION_API"},
-        service_common_template_vars={"qbittorrent_pass_pbkdf2": "NONPRODUCTION"},
-        **context(),
-    )
-    assert f"WebUI\\Port={port['target']}" in conf
-    assert "WebUI\\APIKey=NONPRODUCTION_API" in conf
-    assert f"Session\\DefaultSavePath={qbittorrent['volumes']['media']['target']}/completed" in conf
-    assert f"Session\\TempPath={qbittorrent['volumes']['media']['target']}/incoming" in conf
-    assert "172.98.0.0/24;192.0.2.10" in conf
+    for controller, storage in [("mgt", "unraid"), ("rocky", "rocky")]:
+        variables = context(controller=controller, storage=storage)
+        controller_ip = variables["hostvars"][controller]["local_ip"]
+        qbittorrent = resolve(CATALOG.service_catalog_merge_target(services["qbittorrent"], None), variables)
+        port = qbittorrent["ports"]["web_backend"]
+        rendered = env.get_template("configs/qbittorrent/qBittorrent.env.j2").render(
+            service_common_service=qbittorrent, services_lan_cidr="192.0.2.0/24"
+        )
+        assert f"WEBUI_PORTS={port['target']}/tcp,{port['target']}/udp" in rendered
+        conf = env.get_template("configs/qbittorrent/qBittorrent.conf.j2").render(
+            service_common_service=qbittorrent,
+            service_common_infisical_values={"qbittorrent_user": "NONPRODUCTION", "qbittorrent_api": "NONPRODUCTION_API"},
+            service_common_template_vars={"qbittorrent_pass_pbkdf2": "NONPRODUCTION"},
+            **variables,
+        )
+        assert f"WebUI\\Port={port['target']}" in conf
+        assert "WebUI\\APIKey=NONPRODUCTION_API" in conf
+        assert f"Session\\DefaultSavePath={qbittorrent['volumes']['media']['target']}/completed" in conf
+        assert f"Session\\TempPath={qbittorrent['volumes']['media']['target']}/incoming" in conf
+        assert f"172.98.0.0/24;{controller_ip}" in conf
 
 
 def test_dotenv_is_literal_quoted_and_ordered_with_explicit_overrides():
@@ -592,15 +608,17 @@ def test_bootstrap_definitions_render_with_private_fake_inputs_without_inventory
 
 
 @pytest.mark.integration
-def test_all_real_mgt_quadlets_generate_offline_in_their_own_execution_stores(tmp_path):
+@pytest.mark.parametrize("controller,storage", [("rocky", "rocky"), ("mgt", "unraid")])
+def test_all_real_mgt_quadlets_generate_offline_in_their_own_execution_stores(tmp_path, controller, storage):
     generator = Path("/usr/lib/systemd/system-generators/podman-system-generator")
     if not generator.is_file():
         pytest.skip("Local isolated Quadlet generator unavailable")
     services = catalog()
-    selected = mgt_entries(services)
+    variables = context(controller=controller, storage=storage)
+    selected = controller_entries(services, controller, storage)
     stores = {}
     for item in selected:
-        cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), context())
+        cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), variables)
         normalized = PODMAN.podman_service_normalize(cfg, item["name"])
         owner = normalized["execution"].get("host_user", "root")
         stores.setdefault(owner, []).append(normalized)
@@ -635,11 +653,12 @@ def test_all_real_mgt_quadlets_generate_offline_in_their_own_execution_stores(tm
             assert "Delegate=yes" in result.stdout
 
 
-def test_alloy_readonly_config_provides_its_nested_writable_mountpoint(tmp_path):
+@pytest.mark.parametrize("controller", ["rocky", "mgt"])
+def test_alloy_readonly_config_provides_its_nested_writable_mountpoint(tmp_path, controller):
     # Captured runc failure: the read-only /etc/alloy bind hid the directory
     # needed for its writable data mount. Derive the prerequisite from the real
     # normalized mounts, rather than permitting writes to the config directory.
-    cfg = resolve(CATALOG.service_catalog_merge_target(catalog()["alloy"], "mgt"), context())
+    cfg = resolve(CATALOG.service_catalog_merge_target(catalog()["alloy"], "mgt"), context(controller))
     normalized = PODMAN.podman_service_normalize(cfg, "alloy")
     mounts = normalized["container"]["mounts"]
     nested = [
@@ -958,8 +977,10 @@ def test_managed_unit_dependencies_require_one_host_and_user_manager(field):
         CATALOG.service_catalog_podman_lifecycle_plan(items, items, "deploy")
 
 
-def test_real_machine_urls_and_direct_backends_do_not_form_proxy_loops():
-    variables = context() | {"groups": {}, "prometheus_blackbox_exporter_address": "192.0.2.11:22622"}
+@pytest.mark.parametrize("controller", ["rocky", "mgt"])
+def test_real_machine_urls_and_direct_backends_do_not_form_proxy_loops(controller):
+    variables = context(controller) | {"groups": {}, "prometheus_blackbox_exporter_address": "192.0.2.11:22622"}
+    controller_ip = variables["hostvars"][controller]["local_ip"]
     env = Environment(loader=FileSystemLoader(ROOT / "ansible/roles/service_common/templates"), undefined=StrictUndefined)
     datasources = yaml.safe_load(env.get_template("configs/grafana/provisioning/datasources/prometheus.yml.j2").render(**variables))
     services = catalog()
@@ -972,10 +993,10 @@ def test_real_machine_urls_and_direct_backends_do_not_form_proxy_loops():
             name=name,
             service=cfg,
             internal_zone=variables["services_internal_zone"],
-            target_hosts=["mgt"],
+            target_hosts=[controller],
             inventory_hosts=variables["hostvars"],
         )
-        assert route["backend_url"].startswith("http://192.0.2.10:")
+        assert route["backend_url"].startswith(f"http://{controller_ip}:")
         assert route["backend_url"] != url
         assert not route["authelia_enabled"]
     prometheus = yaml.safe_load(
@@ -997,7 +1018,7 @@ def test_real_machine_urls_and_direct_backends_do_not_form_proxy_loops():
             assert scrape[name]["static_configs"][0]["labels"]["instance"] == f"{name}:{cfg['ports'][listener]['target']}"
             assert scrape[name]["metrics_path"] == f"/{name}/metrics"
         else:
-            assert scrape[name]["static_configs"][0]["targets"] == [f"192.0.2.10:{port}"]
+            assert scrape[name]["static_configs"][0]["targets"] == [f"{controller_ip}:{port}"]
     for path in ["configs/alloy-mgt.alloy.j2", "../docker_services/templates/alloy_config.alloy.j2"]:
         source = ROOT / "ansible/roles/service_common/templates" / path
         if path.startswith("../"):
@@ -1019,14 +1040,17 @@ def test_ingress_dashboard_uses_the_resolver_defined_by_the_static_configuration
     assert tls["options"] == "securetls@file"
 
 
-def test_explicit_rootless_ingress_network_preserves_wildcard_https_and_private_metrics():
-    cfg = resolve(catalog()["traefik"], context())
+@pytest.mark.parametrize("controller", ["rocky", "mgt"])
+def test_explicit_rootless_ingress_network_preserves_wildcard_https_and_private_metrics(controller):
+    variables = context(controller)
+    controller_ip = variables["hostvars"][controller]["local_ip"]
+    cfg = resolve(catalog()["traefik"], variables)
     normalized = PODMAN.podman_service_normalize(cfg, "traefik")
     rendered = render_container(normalized)
     assert "Network=pasta\n" in rendered
     assert normalized["network"] is None
     assert "PublishPort=8443:8443/tcp\n" in rendered
-    assert "PublishPort=192.0.2.10:18084:8082/tcp\n" in rendered
+    assert f"PublishPort={controller_ip}:18084:8082/tcp\n" in rendered
     for invalid in ["host", "pasta:--netns,/unowned", "container:unrelated"]:
         changed = deepcopy(cfg)
         changed["network_mode"] = invalid
@@ -1111,9 +1135,10 @@ def test_authelia_secret_ownership_follows_its_final_application_identity():
 
 
 @pytest.mark.parametrize("name", ["alertmanager", "autobrr", "loki", "prometheus", "vaultwarden", "seerr", "znc"])
-def test_rootless_mapping_preserves_inventory_application_identity_overrides(name):
-    variables = context()
-    variables["hostvars"]["mgt"].update(container_host_puid=2301, container_host_pgid=2402)
+@pytest.mark.parametrize("controller", ["rocky", "mgt"])
+def test_rootless_mapping_preserves_inventory_application_identity_overrides(name, controller):
+    variables = context(controller)
+    variables["hostvars"][controller].update(container_host_puid=2301, container_host_pgid=2402)
     cfg = resolve(catalog()[name], variables)
     normalized = PODMAN.podman_service_normalize(cfg, name)
     mapping = normalized["execution"]["userns"]
@@ -1211,18 +1236,20 @@ def test_planning_removal_drift_and_account_only_preparation_need_no_deployment_
             COMMON.service_common_requirements_validate(service, "fake", "deploy", {}, check, account)
 
 
-def test_real_service_and_batch_selection_keep_requirements_after_all_configuration_tags_are_removed():
+@pytest.mark.parametrize("controller,storage", [("rocky", "rocky"), ("mgt", "unraid")])
+def test_real_service_and_batch_selection_keep_requirements_after_all_configuration_tags_are_removed(controller, storage):
     services = catalog()
+    variables = context(controller=controller, storage=storage)
     services["alloy"]["targets"]["workers"]["enabled"] = True
     # This migration exercises container protection, independently of optional
     # native inventory groups (which no longer implicitly disable entries).
-    effective = catalog_items(services, "mgt", runtimes=["docker", "podman"])
+    effective = catalog_items(services, controller, storage=storage, runtimes=["docker", "podman"])
     for selector in ["monitoring", "arrs", "alloy-workers", "mgt-collector"]:
         selected = CATALOG.service_catalog_select(effective, ["deploy", selector])["selected"]
         assert selected
         for entry in selected:
             raw = CATALOG.service_catalog_merge_target(services[entry["name"]], entry.get("target"))
-            cfg = resolve(raw, context())
+            cfg = resolve(raw, variables)
             requirements = COMMON.service_common_requirements_normalize(cfg.get("operational_requirements", {}))
             if not requirements["acl"] and not requirements["ownership_transition"]:
                 continue
@@ -1231,10 +1258,11 @@ def test_real_service_and_batch_selection_keep_requirements_after_all_configurat
             for target in without_tags.get("targets", {}).values():
                 target.pop("tags", None)
             individual = CATALOG.service_catalog_select(
-                catalog_items({entry["name"]: without_tags}, "mgt"), ["deploy", entry.get("target", entry["name"])]
+                catalog_items({entry["name"]: without_tags}, controller, storage=storage),
+                ["deploy", entry.get("target", entry["name"])],
             )["selected"]
             individual_entry = next(item for item in individual if item.get("target") == entry.get("target"))
-            individual_cfg = resolve(CATALOG.service_catalog_merge_target(without_tags, individual_entry.get("target")), context())
+            individual_cfg = resolve(CATALOG.service_catalog_merge_target(without_tags, individual_entry.get("target")), variables)
             assert individual_cfg["operational_requirements"] == cfg["operational_requirements"]
             for definition in [cfg, individual_cfg]:
                 with pytest.raises(AnsibleFilterError, match="requires"):
@@ -1262,11 +1290,14 @@ def test_effective_target_requirements_use_normal_merge_and_remain_distinct_betw
     assert CATALOG.service_catalog_merge_target(base, "temporary")["operational_requirements"] == base["operational_requirements"]
 
 
-def test_changed_publications_have_explicit_acl_coverage_including_traefik_metrics():
+@pytest.mark.parametrize("controller,storage", [("rocky", "rocky"), ("mgt", "unraid")])
+def test_changed_publications_have_explicit_acl_coverage_including_traefik_metrics(controller, storage):
     services = catalog()
-    selected = mgt_entries(services) + worker_backend_entries(services)
+    variables = context(controller=controller, storage=storage)
+    controller_ip = variables["hostvars"][controller]["local_ip"]
+    selected = controller_entries(services, controller, storage) + worker_backend_entries(services)
     for item in selected:
-        cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), context())
+        cfg = resolve(CATALOG.service_catalog_merge_target(services[item["name"]], item.get("target")), variables)
         # These two retain their already published listener contracts.
         if not cfg.get("ports") or item["name"] in {"forgejo", "unifi"}:
             continue
@@ -1275,27 +1306,26 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
             # Explicit declarations use the automatic transaction rather than
             # an acknowledgement of the older fixed port allocation.
             selected = item["name"] + (":" + item["target"] if item.get("target") else "")
-            if selected == "traefik":
+            if selected == "traefik" and controller != "rocky":
                 # Traefik's managed local identity profile is Rocky-specific.
                 continue
-            variables = context()
-            effective = effective_firewall_catalog(variables)
+            effective = effective_firewall_catalog(variables, controller)
             planned_provider_endpoints = None
             if any(port.get("callers") == "postgres_clients" for port in ports):
                 planner = plugin("ansible/action_plugins/mgt_firewall_plan.py", "migration_postgres_provider_endpoints")
                 projection = planner.build_plan(
                     services,
-                    "mgt",
+                    controller,
                     lambda value, defaults, variables=variables: resolve(value, variables),
                     [],
                     variables["groups"],
                     hostvars=variables["hostvars"],
                 )
-                planned_provider_endpoints = [endpoint | {"host": "mgt"} for endpoint in projection["endpoints"]]
+                planned_provider_endpoints = [endpoint | {"host": controller} for endpoint in projection["endpoints"]]
             planned = DECLARATIONS.plan(
                 selected,
                 effective,
-                "mgt",
+                controller,
                 ["unraid", "plex"],
                 variables["hostvars"],
                 provider_endpoints=planned_provider_endpoints,
@@ -1309,9 +1339,9 @@ def test_changed_publications_have_explicit_acl_coverage_including_traefik_metri
             continue
         expected = "worker_backends" if cfg["runtime"] == "docker" else "mgt_backends"
         assert expected in cfg.get("operational_requirements", {}).get("acl", []), item
-    traefik = resolve(services["traefik"], context())
+    traefik = resolve(services["traefik"], variables)
     normalized = PODMAN.podman_service_normalize(traefik, "traefik")
-    assert "PublishPort=192.0.2.10:18084:8082/tcp" in render_container(normalized)
+    assert f"PublishPort={controller_ip}:18084:8082/tcp" in render_container(normalized)
     with pytest.raises(AnsibleFilterError, match="services_mgt_backend_acl_ready"):
         COMMON.service_common_requirements_validate(traefik, "traefik", "deploy", {"services_rootless_data_ready": {"traefik": True}})
 

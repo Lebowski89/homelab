@@ -234,7 +234,7 @@ Repository checks remain separate from guest acceptance. Focused runs passed
 `e49f085db0d1b1113d936cf926836f700aa81dac`, not the PR merge base, and does not
 establish that those failures were unrelated to this branch. The PR #726 CI
 follow-up and its repository-only validation are recorded in
-[the testing guide](../docs/testing.md#pr-726-ci-repairs). Controlled VM CI was
+[the testing history](../docs/testing-history.md#pr-726-ci-repairs). Controlled VM CI was
 not enabled or executed, and actionlint was unavailable.
 
 The full completion record is archived as `molecule-results.md` in the private

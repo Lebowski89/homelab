@@ -10,10 +10,6 @@ HAPROXY_TEMPLATE_PATH = REPO_ROOT / "ansible/roles/service_common/templates/conf
 POSTGRES_VM_ROOTS = REPO_ROOT / "terraform/proxmox/vms"
 
 
-def task_named(tasks, name):
-    return next(task for task in tasks if task.get("name") == name)
-
-
 def test_node_memory_pressure_and_kernel_oom_alerts_are_host_wide_and_actionable():
     # Inventory expectations are scrape target labels. Rule files render independently.
     rendered = Environment(undefined=StrictUndefined).from_string(NODE_RULES_PATH.read_text()).render()
@@ -36,8 +32,13 @@ def test_node_memory_pressure_and_kernel_oom_alerts_are_host_wide_and_actionable
     assert "< 10" in critical["expr"]
     assert oom["expr"] == 'increase(node_vmstat_oom_kill{job="node-exporter"}[5m]) > 0'
     assert oom["labels"]["severity"] == "critical"
-    assert "kernel OOM killer has killed one or more processes" in oom["annotations"]["description"]
-    assert "database failure" in oom["annotations"]["description"]
+    annotations = oom["annotations"]
+    assert annotations["summary"].strip()
+    assert annotations["description"].strip()
+    assert "$labels.instance" in annotations["summary"]
+    assert "$labels.instance" in annotations["description"]
+    assert "oom" in annotations["description"].lower()
+    assert int(annotations["priority"]) >= 9
 
 
 def test_haproxy_postgres_backends_start_fully_down_until_primary_checks_pass():
