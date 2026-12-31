@@ -81,7 +81,7 @@ SERVICE_DEFINITION_INTEGRATION_TARGETS = (
     "tests/unit/test_service_catalog_action.py",
     "tests/unit/test_service_catalog_filter.py",
     "tests/unit/test_renovate_container_images.py",
-    "tests/unit/test_mgt_podman_migration.py",
+    "tests/unit/test_controller_podman_contract.py",
     "tests/unit/test_container_host_defaults.py",
     "tests/unit/test_service_prepare.py",
     "tests/unit/test_scoped_operations.py",
