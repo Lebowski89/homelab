@@ -245,6 +245,63 @@ Docsible itself.
   behavior, and roll back non-destructively by clearing the enable variable(s)
   if behavior is unexpected.
 
+## Handling CodeRabbit inline review threads
+
+`AGENTS.md` grants the lead implementation agent narrow standing authorisation
+to reply to and resolve authentic CodeRabbit-authored inline review threads on
+pull requests within its currently authorised task, using existing authorised
+GitHub access only. This workflow introduces no additional credentials,
+permissions, or automation. It preserves explicit operator authority over
+merges, commits, pushes, opening or modifying pull requests, human-authored
+review threads, unrelated GitHub mutations, production access, and deployment;
+all of those continue to require explicit current-task authorisation.
+
+### Assessment and correction discipline
+
+Assess every CodeRabbit finding independently against the current
+implementation, repository conventions, and tests. Automated review findings
+are not automatically authoritative. Consolidate actionable findings into a
+bounded correction pass rather than iterative per-comment churn or endless
+review loops. After fixes have been committed and pushed with appropriate
+authorisation, independently verify them against the actual remote pull request
+head.
+
+### Pre-mutation verification and API idempotence
+
+Before mutating any thread, verify:
+
+- pull request identity, confirming it belongs to the current authorised task;
+- authentic CodeRabbit thread authorship;
+- the current remote pull request head;
+- unresolved thread state.
+
+Avoid duplicate replies. Treat timeouts, network failures, 5xx responses, and
+partial state as ambiguous; reconcile them against actual remote state before
+retrying, and fail closed when the outcome remains unclear.
+
+### Replying and resolving criteria
+
+Reply directly to each addressed CodeRabbit thread with a concise explanation,
+the relevant commit SHA, and genuine validation evidence, then resolve the
+thread. Findings that are demonstrably incorrect or already addressed may also
+be explained directly on the thread with concrete verification evidence and
+resolved following independent verification.
+
+Do not resolve findings solely because they are outdated, minor, inconvenient,
+or preventing merge. Leave uncertain, deferred, disputed, unverified,
+security-critical, or outstanding correctness findings open for operator
+assessment. Do not resolve human-authored review threads without explicit
+operator authorisation.
+
+### Automation and reporting boundaries
+
+This workflow preserves the existing review-request automation, per-pull-request
+and global cooldowns, retry budgets, and no-polling policy described above. Do
+not automatically request another CodeRabbit review after resolving threads.
+Thread-resolution actions, including threads replied to and resolved and any
+threads left open for operator assessment, must be reported in the
+Implementation Completion Report defined in `AGENTS.md`.
+
 ## Expected limitations of the free OSS tier
 
 CodeRabbit's free OSS tier has limited included review capacity and variable
