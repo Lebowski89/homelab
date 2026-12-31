@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Schedule encrypted off-site Restic backup {{ offsite_backup_operation }}
+
+[Timer]
+OnCalendar={{ offsite_backup_schedules[offsite_backup_operation] }}
+Persistent=true
+RandomizedDelaySec={{ offsite_backup_timer_randomized_delay_sec }}
+AccuracySec=1m
+Unit={{ offsite_backup_unit_prefix }}-{{ offsite_backup_operation }}.service
+
+[Install]
+WantedBy=timers.target

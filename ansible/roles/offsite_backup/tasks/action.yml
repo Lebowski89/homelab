@@ -1,0 +1,81 @@
+---
+- name: Initialize encrypted off-site backup repository
+  when:
+    - offsite_backup_action == 'init'
+    - not ansible_check_mode
+  become: true
+  become_user: "{{ offsite_backup_user }}"
+  ansible.builtin.command:
+    argv:
+      - "{{ offsite_backup_script_path }}"
+      - --config
+      - "{{ offsite_backup_config_dir }}/policy.json"
+      - init
+      - --confirm-empty-target
+  register: offsite_backup_init_result
+  changed_when: "'OFFSITE_BACKUP_RESULT=INITIALIZED ' in (offsite_backup_init_result.stdout | default(''))"
+
+- name: Run encrypted off-site backup
+  when:
+    - offsite_backup_action == 'backup'
+    - not ansible_check_mode
+  become: true
+  become_user: "{{ offsite_backup_user }}"
+  ansible.builtin.command:
+    argv:
+      - "{{ offsite_backup_script_path }}"
+      - --config
+      - "{{ offsite_backup_config_dir }}/policy.json"
+      - backup
+      - --mode
+      - "{{ offsite_backup_backup_mode }}"
+  changed_when: true
+
+- name: Check encrypted off-site backup repository integrity
+  when:
+    - offsite_backup_action == 'check'
+    - not ansible_check_mode
+  become: true
+  become_user: "{{ offsite_backup_user }}"
+  ansible.builtin.command:
+    argv:
+      - "{{ offsite_backup_script_path }}"
+      - --config
+      - "{{ offsite_backup_config_dir }}/policy.json"
+      - check
+  changed_when: false
+
+- name: Verify encrypted off-site backup restore
+  when:
+    - offsite_backup_action == 'restore-verify'
+    - not ansible_check_mode
+  become: true
+  become_user: "{{ offsite_backup_user }}"
+  no_log: true
+  diff: false
+  ansible.builtin.command:
+    argv: >-
+      {{
+        [
+          offsite_backup_script_path,
+          '--config',
+          offsite_backup_config_dir ~ '/policy.json',
+          'restore-verify',
+          '--snapshot-id',
+          offsite_backup_restore_snapshot_id,
+          '--target',
+          offsite_backup_restore_target_dir
+        ] + (
+          ['--expected-manifest', offsite_backup_restore_expected_manifest]
+          if offsite_backup_restore_expected_manifest | length > 0
+          else []
+        )
+      }}
+  changed_when: true
+
+- name: Report deferred off-site backup action in check mode
+  when: ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      Check mode: off-site backup action {{ offsite_backup_action }} is deferred;
+      no repository or backup operation was executed.

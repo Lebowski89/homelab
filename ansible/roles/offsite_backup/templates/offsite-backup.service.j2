@@ -1,0 +1,37 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Encrypted off-site Restic backup {{ offsite_backup_operation }}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ offsite_backup_user }}
+Group={{ offsite_backup_group }}
+UMask=0077
+RuntimeDirectory=offsite-backup
+CacheDirectory=offsite-backup
+Environment=RESTIC_CACHE_DIR={{ offsite_backup_cache_dir }}
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateMounts=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+DevicePolicy=closed
+DeviceAllow=/dev/zfs r
+ReadOnlyPaths={{ offsite_backup_config_dir }}
+ReadOnlyPaths=-{{ offsite_backup_source_mountpoint }}
+ReadWritePaths={{ offsite_backup_state_dir }} {{ offsite_backup_cache_dir }} {{ offsite_backup_metrics_dir }}
+InaccessiblePaths=-/etc/app-state-backup -/etc/restic -/var/backups -/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec={{ (offsite_backup_backup_timeout_seconds if offsite_backup_operation == 'backup' else offsite_backup_check_timeout_seconds) + 300 }}s
+ExecStart={{ offsite_backup_script_path }} --config {{ offsite_backup_config_dir }}/policy.json {{ 'backup --mode ' ~ offsite_backup_backup_mode if offsite_backup_operation == 'backup' else 'check' }}

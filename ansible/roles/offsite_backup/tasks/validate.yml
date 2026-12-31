@@ -1,0 +1,310 @@
+---
+- name: Validate off-site backup boolean inputs
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_manage is boolean
+      - offsite_backup_schedule_enabled is boolean
+      - offsite_backup_confirm_init is boolean
+      - offsite_backup_rclone_reseed_config is boolean
+    fail_msg: Off-site backup management, scheduling, confirmation, and rclone reseed inputs must be strict booleans.
+
+- name: Validate off-site backup bounded integer inputs
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_lock_wait_seconds is integer and offsite_backup_lock_wait_seconds is not boolean
+      - 0 <= offsite_backup_lock_wait_seconds <= 86400
+      - offsite_backup_probe_timeout_seconds is integer and offsite_backup_probe_timeout_seconds is not boolean
+      - 1 <= offsite_backup_probe_timeout_seconds <= 3600
+      - offsite_backup_probe_max_retries is integer and offsite_backup_probe_max_retries is not boolean
+      - 0 <= offsite_backup_probe_max_retries <= 20
+      - offsite_backup_probe_retry_delay_seconds is integer and offsite_backup_probe_retry_delay_seconds is not boolean
+      - 0 <= offsite_backup_probe_retry_delay_seconds <= 3600
+      - offsite_backup_backup_timeout_seconds is integer and offsite_backup_backup_timeout_seconds is not boolean
+      - 1 <= offsite_backup_backup_timeout_seconds <= 604800
+      - offsite_backup_check_timeout_seconds is integer and offsite_backup_check_timeout_seconds is not boolean
+      - 1 <= offsite_backup_check_timeout_seconds <= 604800
+      - offsite_backup_restore_timeout_seconds is integer and offsite_backup_restore_timeout_seconds is not boolean
+      - 1 <= offsite_backup_restore_timeout_seconds <= 604800
+      - offsite_backup_rclone_retries is integer and offsite_backup_rclone_retries is not boolean
+      - 0 <= offsite_backup_rclone_retries <= 20
+      - offsite_backup_rclone_low_level_retries is integer and offsite_backup_rclone_low_level_retries is not boolean
+      - 1 <= offsite_backup_rclone_low_level_retries <= 100
+    fail_msg: Off-site backup timeout, retry, and lock parameters must be strictly bounded integers.
+
+- name: Validate off-site backup service account and group names
+  vars:
+    offsite_backup_forbidden_accounts:
+      - root
+      - wheel
+      - sudo
+      - disk
+      - adm
+      - systemd-journal
+      - docker
+      - podman
+      - storage
+      - tape
+      - cdrom
+      - floppy
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_user is string
+      - offsite_backup_user is match('^[a-z_][a-z0-9_-]{0,31}\Z')
+      - offsite_backup_user not in offsite_backup_forbidden_accounts
+      - offsite_backup_group is string
+      - offsite_backup_group is match('^[a-z_][a-z0-9_-]{0,31}\Z')
+      - offsite_backup_group not in offsite_backup_forbidden_accounts
+    fail_msg: Off-site backup must use a dedicated non-privileged system account and group.
+
+- name: Validate off-site backup enumerations and durations
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_action is string
+      - offsite_backup_action in ['', 'init', 'backup', 'check', 'restore-verify']
+      - offsite_backup_backup_mode is string
+      - offsite_backup_backup_mode in ['pilot', 'complete']
+      - offsite_backup_selection_source is string
+      - offsite_backup_selection_source in ['host_file', 'local_file', 'infisical']
+      - offsite_backup_rclone_drive_scope is string
+      - offsite_backup_rclone_drive_scope in ['drive.file', 'drive.appfolder', 'drive']
+      - offsite_backup_rclone_remote_name is string
+      - offsite_backup_rclone_remote_name is match('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z')
+      - "'..' not in offsite_backup_rclone_remote_name"
+      - offsite_backup_rclone_root_folder_id is string
+      - offsite_backup_rclone_root_folder_id is match('^[A-Za-z0-9_-]*\Z')
+      - offsite_backup_retry_lock is string
+      - offsite_backup_retry_lock is match('^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h))+\Z')
+      - offsite_backup_rclone_timeout is string
+      - offsite_backup_rclone_timeout is match('^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h))+\Z')
+      - offsite_backup_rclone_contimeout is string
+      - offsite_backup_rclone_contimeout is match('^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h))+\Z')
+      - offsite_backup_check_read_data_subset is string
+      - >-
+        offsite_backup_check_read_data_subset == ''
+        or offsite_backup_check_read_data_subset is match('^(?:[1-9][0-9]*%|[1-9][0-9]*/[1-9][0-9]*)\Z')
+      - offsite_backup_snapshot_host is string
+      - offsite_backup_snapshot_host is match('^[A-Za-z0-9_.-]+\Z')
+      - offsite_backup_unit_prefix is string
+      - offsite_backup_unit_prefix is match('^[A-Za-z0-9_.@-]+\Z')
+      - offsite_backup_timer_randomized_delay_sec is string
+      - offsite_backup_timer_randomized_delay_sec | trim | length > 0
+      - offsite_backup_schedules is mapping
+      - "'backup' in offsite_backup_schedules"
+      - "'check' in offsite_backup_schedules"
+      - offsite_backup_schedules['backup'] is string
+      - offsite_backup_schedules['backup'] | trim | length > 0
+      - offsite_backup_schedules['check'] is string
+      - offsite_backup_schedules['check'] | trim | length > 0
+      - offsite_backup_restore_snapshot_id is string
+      - >-
+        offsite_backup_restore_snapshot_id == ''
+        or offsite_backup_restore_snapshot_id is match('^[0-9a-f]{64}\Z')
+      - offsite_backup_restore_target_dir is string
+      - offsite_backup_restore_expected_manifest is string
+      - >-
+        offsite_backup_restore_expected_manifest == ''
+        or (
+          offsite_backup_restore_expected_manifest is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+          and offsite_backup_restore_expected_manifest.split('/') | intersect(['.', '..']) | length == 0
+        )
+      - offsite_backup_selection_local_file is string
+      - offsite_backup_expected_repository_id is string
+      - >-
+        offsite_backup_expected_repository_id == ''
+        or offsite_backup_expected_repository_id is match('^[0-9a-f]{64}\Z')
+    fail_msg: Off-site backup enumeration, duration, schedule, or runner configuration is invalid.
+
+- name: Validate off-site backup Infisical secret declarations
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_secret_declaration is mapping
+      - offsite_backup_secret_declaration.keys() | difference(['path', 'name']) | length == 0
+      - offsite_backup_secret_declaration.path | default('') is string
+      - offsite_backup_secret_declaration.path | default('') | trim | length > 0
+      - offsite_backup_secret_declaration.name | default('') is string
+      - offsite_backup_secret_declaration.name | default('') | trim | length > 0
+    fail_msg: Off-site backup Infisical secret declarations must be value-free path and name mappings.
+  loop:
+    - "{{ offsite_backup_password_secret }}"
+    - "{{ offsite_backup_rclone_client_id_secret }}"
+    - "{{ offsite_backup_rclone_client_secret_secret }}"
+    - "{{ offsite_backup_rclone_token_secret }}"
+  loop_control:
+    loop_var: offsite_backup_secret_declaration
+    label: offsite-backup-secret-declaration
+
+- name: Validate off-site backup selection secret declaration shape
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_selection_secret is mapping
+      - offsite_backup_selection_secret.keys() | difference(['path', 'name']) | length == 0
+      - offsite_backup_selection_secret.path | default('') is string
+      - offsite_backup_selection_secret.name | default('') is string
+    fail_msg: Off-site backup selection secret declaration must be a value-free path and name mapping.
+
+- name: Validate off-site backup management prerequisites
+  ansible.builtin.assert:
+    that:
+      - not (offsite_backup_schedule_enabled or offsite_backup_action != '') or offsite_backup_manage
+      - >-
+        not (offsite_backup_action == 'init')
+        or offsite_backup_confirm_init
+      - >-
+        not (offsite_backup_action == 'restore-verify')
+        or (
+          offsite_backup_restore_snapshot_id is match('^[0-9a-f]{64}\Z')
+          and offsite_backup_restore_target_dir is string
+          and offsite_backup_restore_target_dir is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+          and offsite_backup_restore_target_dir.split('/') | intersect(['.', '..']) | length == 0
+          and offsite_backup_source_mountpoint is string
+          and offsite_backup_restore_target_dir != offsite_backup_source_mountpoint
+          and not offsite_backup_restore_target_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+          and not offsite_backup_source_mountpoint.startswith(offsite_backup_restore_target_dir ~ '/')
+        )
+    fail_msg: Off-site backup actions require management enablement, explicit confirmation, or valid restore-verification inputs.
+
+- name: Validate off-site backup managed paths and secrets
+  when: offsite_backup_manage
+  vars:
+    offsite_backup_path_pattern: '^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z'
+    offsite_backup_repository_pattern: >-
+      ^rclone:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_./-]{0,255}\Z
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_source_pool is string
+      - offsite_backup_source_pool | trim | length > 0
+      - offsite_backup_source_pool is match('^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z')
+      - not (offsite_backup_source_pool is match('^phase1rocky(?:/|$)'))
+      - offsite_backup_source_pool_guid is string
+      - offsite_backup_source_pool_guid is match('^[0-9]{1,20}\Z')
+      - offsite_backup_source_dataset is string
+      - offsite_backup_source_dataset | trim | length > 0
+      - offsite_backup_source_dataset is match('^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,254}\Z')
+      - not (offsite_backup_source_dataset is match('^phase1rocky(?:/|$)'))
+      - offsite_backup_source_dataset == offsite_backup_source_pool
+        or offsite_backup_source_dataset.startswith(offsite_backup_source_pool ~ '/')
+      - "'..' not in offsite_backup_source_dataset"
+      - "'//' not in offsite_backup_source_dataset"
+      - not offsite_backup_source_dataset.endswith('/')
+      - offsite_backup_source_dataset.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_source_mountpoint is string
+      - offsite_backup_source_mountpoint is match(offsite_backup_path_pattern)
+      - offsite_backup_source_mountpoint.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_repository is string
+      - offsite_backup_repository is match(offsite_backup_repository_pattern)
+      - "'..' not in offsite_backup_repository"
+      - "'//' not in offsite_backup_repository"
+      - not offsite_backup_repository.endswith('/')
+      - offsite_backup_repository.split(':', 2)[1] == offsite_backup_rclone_remote_name
+      - offsite_backup_config_dir is string
+      - offsite_backup_config_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_config_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_state_dir is string
+      - offsite_backup_state_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_state_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_cache_dir is string
+      - offsite_backup_cache_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_cache_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_runtime_dir is string
+      - offsite_backup_runtime_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_runtime_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_rclone_dir is string
+      - offsite_backup_rclone_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_rclone_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_rclone_dir.startswith(offsite_backup_state_dir ~ '/')
+      - offsite_backup_rclone_dir != offsite_backup_config_dir
+      - offsite_backup_rclone_config_file is string
+      - offsite_backup_rclone_config_file is match(offsite_backup_path_pattern)
+      - offsite_backup_rclone_config_file | dirname == offsite_backup_rclone_dir
+      - offsite_backup_metrics_dir is string
+      - offsite_backup_metrics_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_metrics_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_metrics_dir.startswith('/var/lib/node_exporter/textfile_collector_')
+      - offsite_backup_metrics_dir != '/var/lib/node_exporter/textfile_collector'
+      - offsite_backup_metrics_dir != '/var/lib/node_exporter/textfile_collector_postgres'
+      - offsite_backup_metrics_file is string
+      - offsite_backup_metrics_file is match(offsite_backup_path_pattern)
+      - offsite_backup_metrics_file | dirname == offsite_backup_metrics_dir
+      - offsite_backup_selection_file is string
+      - offsite_backup_selection_file is match(offsite_backup_path_pattern)
+      - offsite_backup_selection_file.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_selection_file | dirname == offsite_backup_config_dir
+      - >-
+        offsite_backup_selection_file not in [
+          offsite_backup_config_dir ~ '/policy.json',
+          offsite_backup_config_dir ~ '/repository',
+          offsite_backup_config_dir ~ '/repository.password'
+        ]
+      - offsite_backup_script_path is string
+      - offsite_backup_script_path is match(offsite_backup_path_pattern)
+      - offsite_backup_restic_path is string
+      - offsite_backup_restic_path is match(offsite_backup_path_pattern)
+      - offsite_backup_rclone_path is string
+      - offsite_backup_rclone_path is match(offsite_backup_path_pattern)
+      - offsite_backup_zpool_path is string
+      - offsite_backup_zpool_path is match(offsite_backup_path_pattern)
+      - >-
+        [
+          offsite_backup_config_dir,
+          offsite_backup_state_dir,
+          offsite_backup_cache_dir,
+          offsite_backup_runtime_dir,
+          offsite_backup_rclone_dir,
+          offsite_backup_metrics_dir,
+          offsite_backup_source_mountpoint
+        ] | unique | length == 7
+      - >-
+        not (
+          offsite_backup_source_mountpoint.startswith(offsite_backup_config_dir ~ '/')
+          or offsite_backup_config_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+        )
+      - >-
+        not (
+          offsite_backup_source_mountpoint.startswith(offsite_backup_state_dir ~ '/')
+          or offsite_backup_state_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+        )
+      - >-
+        not (
+          offsite_backup_source_mountpoint.startswith(offsite_backup_cache_dir ~ '/')
+          or offsite_backup_cache_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+        )
+      - >-
+        not (
+          offsite_backup_source_mountpoint.startswith(offsite_backup_runtime_dir ~ '/')
+          or offsite_backup_runtime_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+        )
+      - >-
+        not (
+          offsite_backup_source_mountpoint.startswith(offsite_backup_rclone_dir ~ '/')
+          or offsite_backup_rclone_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+        )
+      - >-
+        not (
+          offsite_backup_source_mountpoint.startswith(offsite_backup_metrics_dir ~ '/')
+          or offsite_backup_metrics_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+        )
+      - >-
+        not (
+          offsite_backup_config_dir.startswith(offsite_backup_state_dir ~ '/')
+          or offsite_backup_state_dir.startswith(offsite_backup_config_dir ~ '/')
+        )
+      - >-
+        not (
+          offsite_backup_schedule_enabled
+          or offsite_backup_action in ['backup', 'check', 'restore-verify']
+        )
+        or offsite_backup_expected_repository_id is match('^[0-9a-f]{64}\Z')
+      - >-
+        offsite_backup_selection_source != 'local_file'
+        or (
+          offsite_backup_selection_local_file is string
+          and offsite_backup_selection_local_file is match(offsite_backup_path_pattern)
+          and offsite_backup_selection_local_file.split('/') | intersect(['.', '..']) | length == 0
+        )
+      - >-
+        offsite_backup_selection_source != 'infisical'
+        or (
+          offsite_backup_selection_secret.path | default('') | trim | length > 0
+          and offsite_backup_selection_secret.name | default('') | trim | length > 0
+        )
+    fail_msg: Off-site backup source, repository, path, or selection configuration is invalid.

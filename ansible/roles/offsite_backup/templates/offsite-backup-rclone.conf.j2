@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[{{ offsite_backup_rclone_remote_name }}]
+type = drive
+scope = {{ offsite_backup_rclone_drive_scope }}
+client_id = {{ offsite_backup_resolved_rclone_client_id }}
+client_secret = {{ offsite_backup_resolved_rclone_client_secret }}
+token = {{ offsite_backup_resolved_rclone_token }}
+{% if offsite_backup_rclone_root_folder_id | length > 0 %}
+root_folder_id = {{ offsite_backup_rclone_root_folder_id }}
+{% endif %}
