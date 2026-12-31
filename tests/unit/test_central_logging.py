@@ -4,6 +4,7 @@ import re
 import shlex
 from pathlib import Path, PurePosixPath
 
+import pytest
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
@@ -569,13 +570,7 @@ def test_technitium_owners_and_alloy_host_gate_remain_isolation_boundaries():
         ("/host/rootfs/etc/dns/logs/*.log", "rocky"),
         ("/host/rootfs/opt/technitium/logs/*.log", "plex"),
     ]
-    application_gate = config.split('discovery.relabel "application_paths_owned" {', 1)[1].split('local.file_match "applications" {', 1)[0]
-    traefik_gate = config.split('discovery.relabel "traefik_access_path_owned" {', 1)[1].split('local.file_match "traefik_access" {', 1)[0]
-    for gate in (application_gate, traefik_gate):
-        assert gate.count('action        = "keepequal"') == 1
-        assert gate.count('source_labels = ["__tmp_owner_host"]') == 1
-        assert gate.count('replacement  = sys.env("ALLOY_HOST")') == 1
-    assert "constants.hostname" not in config
+    assert_owned_file_match_gates(config)
 
 
 def test_rocky_controller_alloy_drops_filename_and_bounds_traefik_labels():
@@ -660,6 +655,62 @@ def test_traefik_logrotate_and_reopen_templates_render_with_current_rocky_contex
     assert "podman_as_traefik kill --signal USR1" in podman_reopen
 
 
+def extract_alloy_block(config: str, header: str) -> str:
+    match = re.search(rf"(?m)^\s*{re.escape(header)}\s*\{{", config)
+    assert match is not None, f"missing Alloy block: {header}"
+    opening = match.end() - 1
+    depth = 0
+    for index in range(opening, len(config)):
+        if config[index] == "{":
+            depth += 1
+        elif config[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return config[opening + 1 : index]
+    raise AssertionError(f"unclosed Alloy block: {header}")
+
+
+def assert_owned_file_match_gates(config: str) -> None:
+    for relabel, file_match in [
+        ("application_paths_owned", "applications"),
+        ("traefik_access_path_owned", "traefik_access"),
+    ]:
+        relabel_block = extract_alloy_block(config, f'discovery.relabel "{relabel}"')
+        for pattern in [
+            r'action\s*=\s*"keepequal"',
+            r'source_labels\s*=\s*\[\s*"__tmp_owner_host"\s*\]',
+            r'replacement\s*=\s*sys\.env\(\s*"ALLOY_HOST"\s*\)',
+        ]:
+            assert len(re.findall(pattern, relabel_block)) == 1, (relabel, pattern)
+        file_match_block = extract_alloy_block(config, f'local.file_match "{file_match}"')
+        targets = [value.strip() for value in re.findall(r"(?m)^\s*path_targets\s*=\s*([^\n]+)$", file_match_block)]
+        assert targets == [f"discovery.relabel.{relabel}.output"], (file_match, targets)
+    assert "constants.hostname" not in config
+
+
+def replace_file_match_path_targets(config: str, file_match: str, path_targets: str) -> str:
+    header = f'local.file_match "{file_match}"'
+    block = extract_alloy_block(config, header)
+    updated = re.sub(r"(?m)^\s*path_targets\s*=\s*[^\n]+$", f"  path_targets = {path_targets}", block, count=1)
+    assert updated != block
+    return config.replace(block, updated, 1)
+
+
+def mutate_unwired_applications(config: str) -> str:
+    config = replace_file_match_path_targets(config, "applications", '[{__path__ = "/host/rootfs"}]')
+    return config + "\n# path_targets = discovery.relabel.application_paths_owned.output\n"
+
+
+def mutate_unwired_traefik_access(config: str) -> str:
+    config = replace_file_match_path_targets(config, "traefik_access", '[{__path__ = "/host/rootfs"}]')
+    return config + "\n# path_targets = discovery.relabel.traefik_access_path_owned.output\n"
+
+
+def mutate_swapped_file_match_gates(config: str) -> str:
+    config = replace_file_match_path_targets(config, "applications", "discovery.relabel.traefik_access_path_owned.output")
+    return replace_file_match_path_targets(config, "traefik_access", "discovery.relabel.application_paths_owned.output")
+
+
 def owned_file_targets(config: str) -> list[tuple[str, str, str]]:
     return re.findall(
         r"""\{\s+__path__\s*=\s*"([^"]+)",\s+
@@ -700,12 +751,21 @@ def test_docker_file_targets_are_filtered_to_their_inventory_owner_before_discov
     assert {service for _, owner, service in targets if owner == "mgt"} == controller_services
     assert all(path.startswith("/host/rootfs/mnt/user/appdata/") for path, owner, _ in targets if owner == "unraid")
     assert all("/mnt/firecuda/appdata" not in path for path, _, _ in targets)
-    application_gate = config.split('discovery.relabel "application_paths_owned" {', 1)[1].split('local.file_match "applications" {', 1)[0]
-    traefik_gate = config.split('discovery.relabel "traefik_access_path_owned" {', 1)[1].split('local.file_match "traefik_access" {', 1)[0]
-    for gate in (application_gate, traefik_gate):
-        assert gate.count('action        = "keepequal"') == 1
-        assert gate.count('source_labels = ["__tmp_owner_host"]') == 1
-        assert gate.count('replacement  = sys.env("ALLOY_HOST")') == 1
-    assert "constants.hostname" not in config
-    assert "path_targets = discovery.relabel.application_paths_owned.output" in config
-    assert "path_targets = discovery.relabel.traefik_access_path_owned.output" in config
+    assert_owned_file_match_gates(config)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(mutate_unwired_applications, id="unwired-applications"),
+        pytest.param(mutate_unwired_traefik_access, id="unwired-traefik-access"),
+        pytest.param(mutate_swapped_file_match_gates, id="swapped-gated-outputs"),
+    ],
+)
+def test_alloy_host_gate_assertion_rejects_unwired_or_misplaced_file_matchers(mutate):
+    config = render_controller_alloy(shared_appdata_root=True)
+    assert_owned_file_match_gates(config)
+    mutated = mutate(config)
+    assert mutated != config
+    with pytest.raises(AssertionError):
+        assert_owned_file_match_gates(mutated)
