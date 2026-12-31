@@ -12,7 +12,7 @@ unifi:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/lemker/unifi-os-server:v1.7.0@sha256:a5922924d7408413ebb3312adbbd650a6eef646e22b626899c092970b72322bb
+  image: ghcr.io/lemker/unifi-os-server:v2.1.0@sha256:56773bfd310d1b74cc99c880d9c339b14595e9c8d8ad66d8e7f493c41f8ee109
   ################################
   # ENVIRONMENT/SECRETS
   ################################
