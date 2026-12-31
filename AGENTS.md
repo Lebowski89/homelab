@@ -508,7 +508,68 @@ For infrastructure and network changes, include relevant coverage for:
 * generated configuration consumption;
 * idempotent present and absent states.
 
-Run relevant focused tests first, then the fast non-integration unit suite (`python -m pytest tests/unit -m "not integration"`).
+### Test Lifecycle and Retention
+
+Permanent regression coverage is distinct from temporary engineering validation.
+Temporary tests, probes, fixtures, diagnostics, and rehearsals used to investigate
+a defect, validate a migration, establish a hypothesis, or prove a transition do
+not automatically belong in the permanent suite.
+
+A test should normally remain permanent when it:
+
+* protects a supported operating contract;
+* prevents a demonstrated defect that could recur;
+* protects data integrity, security, privacy, recovery, or an important failure boundary;
+* verifies maintained compatibility;
+* exercises behaviour future changes could break.
+
+A test may be eligible for retirement when it:
+
+* exclusively validates a completed one-off migration whose implementation has been retired;
+* depends on a historical topology, service identity, or configuration that is no longer supported;
+* is a temporary diagnostic or acceptance experiment;
+* duplicates stronger behavioural coverage;
+* validates deliberately removed implementation machinery.
+
+Before retaining a migration-specific test, consider whether it should instead
+verify the resulting permanent operating contract.
+
+Migration implementation plans should distinguish:
+
+1. permanent operational code;
+2. temporary transition or migration code;
+3. temporary validation artifacts;
+4. permanent regression tests;
+5. rollback dependencies;
+6. explicit retirement criteria.
+
+At migration closeout, review the continued necessity of transition code and its
+tests. Temporary validation artifacts must be stored in task-owned private
+workspace locations where appropriate, with useful non-sensitive validation
+evidence retained.
+
+Agents must not weaken assertions, delete useful regression coverage, demote
+tests, or remove compatibility solely to improve CI timings; removing permanent
+guards requires a documented reason and independent review.
+
+Agents must not add tests merely to mirror implementation text, task names,
+declarative values, or a particular implementation choice unless enforcing a
+concrete operating or safety contract. Prefer the smallest meaningful set of
+behavioural tests with representative parameterisations; test count is not a
+quality metric. Prefer focused tests for narrow changes and complete regression
+coverage when shared behaviour, security, compatibility, recovery, or safety
+boundaries change. Preserve the existing unit/integration process boundary.
+
+### Temporary Workspace Safety
+
+* Allocate unique task-owned temporary directories before running validation.
+* Pass a fresh, unique, task-owned `--basetemp=<dir>` directory on every local pytest invocation; pytest clears `--basetemp` before each run.
+* Do not reuse another invocation's `--basetemp` directory or share a `--basetemp` path across invocations.
+* Do not recursively delete shared pytest roots, shared temporary directories, or unrelated agent artifacts.
+* Verify cleanup paths and ownership before deletion, and record cleanup destinations in the mutation journal.
+* Never change live configurations or production systems to compensate for an offline test failure.
+
+Run relevant focused tests first, then the fast non-integration unit suite (`python -m pytest tests/unit -m "not integration" --basetemp=<fresh-task-basetemp>`).
 
 * Run relevant integration tests according to affected behaviour, and run full regression coverage for significant shared-contract or safety-critical changes.
 * Documentation-only changes do not ordinarily require running application tests; validate Markdown/references and `git diff --check`.
@@ -517,7 +578,7 @@ Run relevant focused tests first, then the fast non-integration unit suite (`pyt
 Typical repository-only validation may include:
 
 ```text
-python -m pytest tests/unit -m "not integration"
+python -m pytest tests/unit -m "not integration" --basetemp=<fresh-task-basetemp>
 ruff check .
 ruff format --check .
 ansible-lint <affected paths>

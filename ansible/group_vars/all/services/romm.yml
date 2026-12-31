@@ -101,7 +101,7 @@ romm:
       state: directory
       mode: '0750'
   copies:
-    # Seed only; service_prepare merges required filesystem settings on every update.
+    # Seed only; service_prepare validates existing config.yml before deployment without overwriting it.
     - src: files/romm/config.yml
       dest: "{{ hostvars['rocky'].container_host_appdata_root }}/romm/config/config.yml"
       mode: "0644"

@@ -42,7 +42,6 @@
     "test_prometheus_worker_metrics.py": 3.01,
     "test_recovery_target.py": 23.12,
     "test_renovate_container_images.py": 0.44,
-    "test_romm_migration.py": 70.9,
     "test_scoped_operations.py": 18.75,
     "test_service_catalog_action.py": 1.5,
     "test_service_catalog_filter.py": 0.03,
