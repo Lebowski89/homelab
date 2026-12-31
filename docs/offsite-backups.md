@@ -23,14 +23,16 @@ The implementation favors a small, fail-closed operating surface:
 - One explicit source dataset and one explicit private inclusion allowlist.
 - No source mutation, pool import, pool export, mount, unmount, snapshot, or
   property change from the backup path.
-- Strict source identity verification against the expected pool GUID and the
-  exact ZFS dataset mount before and after every backup.
+- Strict source identity verification against the expected pool GUID, exact
+  ZFS dataset mount (including `mountinfo` field 4 `mount_root == "/"`), and
+  per-component inode/device/file-type identities before and after every backup.
 - Client-side Restic encryption over an rclone `serve restic --stdio`
   transport, with no plaintext repository copy operation.
 - A dedicated unprivileged account and systemd sandboxing.
 - Explicit, separately gated repository initialisation.
-- Separated pilot and complete recovery points, explicit integrity checks, and
-  independent restore verification.
+- Separated pilot and complete selection files and recovery points, explicit
+  integrity checks, local restore verification, and separately authorised C3
+  independent recovery acceptance.
 - Bounded labels in metrics and no private paths, filenames, snapshot IDs, or
   credentials in Prometheus output or journal logs.
 
@@ -51,23 +53,35 @@ specific files from a separately approved path must provide a narrow private
 allowlist and a separately reviewed source declaration. Do not use this role
 as a broad whole-pool or whole-dataset copy mechanism.
 
-The inclusion allowlist is a private `selection.json` file owned by `root` and
-the dedicated backup group, mode `0640`, and kept outside Git. It contains
-only a schema version and a non-empty list of relative entries:
+The inclusion allowlists are private `selection.json` files owned by `root`
+and the dedicated backup group, mode `0640`, and kept outside Git. Complete
+backups use `selection_file` (default `/etc/offsite-backup/selection.json`);
+pilot backups use a distinct `pilot_selection_file` (default
+`/etc/offsite-backup/pilot-selection.json`). Each file contains only a schema
+version, an optional `scope` (`"pilot"` or `"complete"`), and a non-empty list
+of relative entries:
 
 ```json
 {
   "version": 1,
+  "scope": "complete",
   "entries": ["approved_directory", "approved_file.txt"]
 }
 ```
+
+`backup --mode complete` selects `selection_file` and rejects a file declaring
+`"scope": "pilot"`; `backup --mode pilot` selects `pilot_selection_file` and
+rejects a file declaring `"scope": "complete"`. A shared complete/pilot file
+path is rejected by both Ansible validation and controller policy validation.
 
 The controller rejects an empty or missing allowlist, empty or whitespace
 entries, `.`, `./`, `/`, `..`, absolute paths, trailing `/`, `//`, any `.` or
 `..` path component, glob metacharacters (`*`, `?`, `[`, `]`), newlines,
 carriage returns, NUL bytes, duplicate entries, and overlapping
 ancestor/descendant entries such as `photos` together with `photos/2025`.
-Selection errors identify only a 1-based entry number, never the private path.
+Overlap checks use an ancestor-prefix check scaled to the selection depth
+rather than a quadratic pair scan. Selection errors identify only a 1-based
+entry number, never the private path.
 
 Every selected path is resolved from the declared mountpoint with `lstat`.
 Missing components, symlink components, mount-boundary crossings, special
@@ -76,21 +90,34 @@ files, and escaping paths fail closed. Selected directories are walked with
 the mountpoint, which rejects nested mounts. Absolute symlinks inside a
 selected directory are rejected, as are relative or dangling symlinks whose
 resolved target escapes the selected entry or source mountpoint. Only regular
-files and directories on the verified filesystem are uploaded.
+files and directories on the verified filesystem are uploaded. The declared
+source mount entry in `/proc/self/mountinfo` must have mount root `/`
+(`mountinfo` field 4); bind-mounted subtrees, nested mounts, or a non-ZFS
+source are rejected.
 
-A selection SHA-256 digest is recorded in private receipts and recovery state.
-Raw selection paths and filenames are never emitted to logs, metrics,
-exception messages, or receipts. The selected paths are written to a private
-ephemeral `--files-from-verbatim` file in the runtime or controller state
-directory and removed in a `finally` block.
+A selection SHA-256 digest is recorded in private receipts and included as a
+non-sensitive `selection:<sha256[:16]>` snapshot tag. Raw selection paths and
+filenames are never emitted to logs, metrics, exception messages, or receipts.
+The selected paths are written to a private ephemeral `--files-from-verbatim`
+file in the runtime or controller state directory and removed in a `finally`
+block, including on timeout and `SIGTERM`.
 
-The selection source can be:
+Before a candidate snapshot is promoted, and again when the promoted snapshot
+is queried, the controller verifies the snapshot ID, all required non-sensitive
+tags (`offsite-backup`, `mode:<mode>`, `run:<run_id>`, selection digest, and
+candidate/promoted state tags), and that the snapshot `paths` exactly match the
+validated selection path set. This closes the Restic 0.17.1–0.18.1 gap where a
+skipped top-level root could still exit 0; a missing or extra path fails closed
+without promotion.
 
-- `host_file` (default): operator-managed file at `selection_file`; setup
-  never overwrites it and checks that an existing file is a regular non-symlink
-  file.
-- `local_file`: an operator-supplied controller-local file copied to
-  `selection_file` with `no_log` and `diff: false`.
+The selection source can be configured independently for complete and pilot
+selection files (`offsite_backup_selection_source` and
+`offsite_backup_pilot_selection_source`):
+
+- `host_file` (default): operator-managed file; setup never overwrites it and
+  checks that an existing file is a regular non-symlink file.
+- `local_file`: an operator-supplied controller-local file copied atomically
+  into place with `no_log` and `diff: false`.
 - `infisical`: a value-free Infisical declaration supplying the selection JSON;
   check mode uses a deterministic non-sensitive stand-in and never contacts
   Infisical.
@@ -111,7 +138,8 @@ The ownership and permission matrix is intentional:
 | `/etc/offsite-backup/repository` | `root:offsite-backup` | `0640` | Repository endpoint (`rclone:<remote>:<repo-dir>`) |
 | `/etc/offsite-backup/repository.password` | `root:offsite-backup` | `0640` | Private Restic repository password |
 | `/etc/offsite-backup/policy.json` | `root:offsite-backup` | `0640` | Non-secret controller policy and bounded limits |
-| `/etc/offsite-backup/selection.json` | `root:offsite-backup` | `0640` | Private inclusion allowlist |
+| `/etc/offsite-backup/selection.json` | `root:offsite-backup` | `0640` | Private complete-mode inclusion allowlist |
+| `/etc/offsite-backup/pilot-selection.json` | `root:offsite-backup` | `0640` | Private pilot-mode inclusion allowlist |
 | `/var/lib/offsite-backup` | `offsite-backup:offsite-backup` | `0700` | Writable state root |
 | `/var/lib/offsite-backup/state` | `offsite-backup:offsite-backup` | `0700` | Recovery state, identity receipt, receipts directory |
 | `/var/lib/offsite-backup/state/receipts` | `offsite-backup:offsite-backup` | `0700` | Private recovery receipts |
@@ -120,6 +148,7 @@ The ownership and permission matrix is intentional:
 | `/var/lib/node_exporter/textfile_collector_offsite_backup` | `offsite-backup:offsite-backup` | `0755` | Dedicated metrics directory |
 | `/var/lib/node_exporter/textfile_collector_offsite_backup/offsite_backup.prom` | `offsite-backup:offsite-backup` | `0644` | Atomically published metrics |
 | `/usr/local/sbin/offsite-backup` | `root:root` | `0755` | Installed controller |
+| `/usr/local/sbin/offsite-backup.apply-config` | `root:root` | `0700` | Lock-coordinated privileged configuration applier helper |
 
 The controller also verifies at runtime that `rclone.conf` is a regular
 non-symlink file with no group/world permission bits, and that the password
@@ -130,9 +159,42 @@ The service runs as `User=offsite-backup` and `Group=offsite-backup` with
 `UMask=0077`, `NoNewPrivileges=yes`, an empty capability bounding set and
 ambient capability set, `ProtectSystem=strict`, `ProtectHome=yes`,
 `PrivateTmp=yes`, `PrivateMounts=yes`, kernel/control-group protections,
-`RestrictSUIDSGID=yes`, and `LockPersonality=yes`. `DevicePolicy=closed` with `DeviceAllow=/dev/zfs r` restricts device access
+`RestrictSUIDSGID=yes`, and `LockPersonality=yes`. `RuntimeDirectory=offsite-backup`
+and `CacheDirectory=offsite-backup` are created with explicit
+`RuntimeDirectoryMode=0700` and `CacheDirectoryMode=0700`.
+`DevicePolicy=closed` with `DeviceAllow=/dev/zfs r` restricts device access
 to read-only `/dev/zfs` for the required pool identity check without granting
-general block-device access or elevating the worker.
+general block-device access or elevating the worker. The `check` unit uses
+`DevicePolicy=closed` without even read-only `/dev/zfs`; backup and pilot-backup
+units retain `DeviceAllow=/dev/zfs r` unchanged.
+
+Manual execution uses the **same systemd sandbox** rather than an unsandboxed
+`become_user` command:
+
+- `backup` (`complete`) runs
+  `systemctl start --wait offsite-backup-backup.service`;
+- `backup` (`pilot`) runs
+  `systemctl start --wait offsite-backup-pilot-backup.service`;
+- `check` runs `systemctl start --wait offsite-backup-check.service`;
+- `init` and `restore-verify` run through
+  `systemd-run --wait --collect --pipe --quiet` with the equivalent `User`,
+  `Group`, `UMask`, capability, mount, kernel, device, `RuntimeDirectoryMode`,
+  `CacheDirectoryMode`, `ReadOnlyPaths`, `ReadWritePaths`, and
+  `InaccessiblePaths` sandbox properties. `restore-verify` additionally exposes
+  only the owner-only manifest as read-only and the isolated `0700` target as
+  writable.
+
+Setup validation rejects any `.`/`..` path component in configured paths,
+rejects controller script destinations inside or overlapping the source
+mountpoint or managed directories, and rejects pairwise overlapping managed
+roots. Setup refuses to modify configuration while an off-site backup unit is
+`active` or `activating`, creates parent directories before children with
+`follow: false`, and applies repository/password/policy/selection/rclone/
+controller updates atomically through the lock-coordinated privileged helper
+while holding `<state_dir>/operation.lock`. The helper rejects symlinks along
+every ancestor/target, rejects unsafe group/world-writable non-sticky ancestors
+for privileged destinations, preserves refreshed `rclone.conf` contents unless
+reseed is explicitly true, and emits only a sanitized JSON changed-count summary.
 
 **Outstanding OpenZFS `/dev/zfs` device-access compatibility question:**
 `libzfs` (invoked by `zpool list -H -o name,guid,health <pool>`) may attempt to
@@ -153,6 +215,31 @@ state locations (`/etc/app-state-backup`, `/etc/restic`, `/var/backups`,
 listed as inaccessible paths. The `node_exporter` service continues to read
 the dedicated metrics directory through its existing wildcard textfile
 collector configuration.
+
+### Approved-source boundary and truthful TOCTOU assessment
+
+The controller parses `/proc/self/mountinfo` including field 4 (`root`) and
+requires `mount_root == "/"` for the declared source mountpoint. It records
+the mount ID/root, mountpoint inode and device, and per-component
+`(st_dev, st_ino, file_type)` identities for every intermediate component and
+final target of every selected entry in a frozen source-identity snapshot. The
+same identity is recomputed after `restic backup`; any change fails closed with
+`source_changed` and the candidate is not promoted.
+
+**Honest limitation:** pre/post identity checks on a live, writable dataset
+cannot eliminate transient same-filesystem rename, replace, or redirect races
+that begin and complete entirely during `restic backup`. They detect changes
+persisting at the pre/post checkpoints, but they are not a filesystem snapshot
+isolation boundary.
+
+**Stable Source View Evaluation:** a stronger design evaluates an
+operator-authorised read-only ZFS snapshot view instead of a live writable
+dataset. P2 does **not** perform automatic production snapshot creation,
+mounting, destruction, or any other ZFS mutation, and does not require the
+`skynet` pool to remain offline or read-only for the controller to operate.
+Adopting a snapshot-backed source lifecycle is an operator-approved
+architectural decision for a future phase, with its own authorisation, naming,
+retention, and rollback rules.
 
 ## Optional storage isolation
 
@@ -208,11 +295,15 @@ Reseeding replaces the token state and requires a fresh verified backup.
 
 ## Operations and state
 
-Setup installs Restic and rclone, checks Restic is at least 0.17.1 for
-differentiated repository/password error handling, creates directories and
-immutable configuration, installs the controller, pre-initialises the metrics
-file only when absent, renders the static service and timer units, and applies
-the explicit scheduling choice. Setup never initialises a repository.
+Setup installs Restic and rclone with package state `present` (no automated
+package upgrade), requires Restic `>= 0.18.0` for both differentiated
+repository/password exit codes (`0.17.1+`) and `restore --exclude-xattr`
+(`0.18.0+`), and verifies `restic restore --help` advertises
+`--exclude-xattr`. It creates directories and immutable configuration, installs
+the controller and lock-coordinated apply helper, pre-initialises the metrics
+file only when absent, renders the static service units (`backup`,
+`pilot-backup`, `check`) and timer units only for `backup` and `check`, and
+applies the explicit scheduling choice. Setup never initialises a repository.
 
 Operations are separate:
 
@@ -229,37 +320,73 @@ Operations are separate:
      `ALREADY_INITIALIZED` without re-initialising or overwriting state;
    - exit 12: fails closed because the password was rejected;
    - any other exit: fails closed because the repository/backend is unhealthy;
-   - exit 10: requires `rclone lsf --max-depth 1` to succeed and produce empty
-     stdout before running `restic init`, then confirms a 64-hex repository ID
-     and writes a private `0600` repository identity receipt.
+   - exit 10: refuses initialization when `expected_repository_id` is pinned
+     (`pinned_repository_missing`), when `state/repository_identity.json`
+     already exists (`existing_repository_identity_present`), or when
+     `state/recovery_state.json` exists with prior backup/check/restore records
+     or is corrupt/unreadable (`existing_recovery_state_present`). Otherwise it
+     requires `rclone lsf --max-depth 1` to succeed and produce empty stdout
+     before running `restic init`, then confirms a 64-hex repository ID and
+     writes a private `0600` repository identity receipt.
 3. **Backup**: `offsite_backup_action: backup` with
-   `offsite_backup_backup_mode: pilot` or `complete`. The controller verifies
-   the expected repository ID, verifies source identity, writes `candidate`
-   snapshot tags, verifies source identity again, checks the candidate exists
-   with the run tag, promotes it to `state:pilot` or `state:complete`, re-queries
-   the promoted ID, and writes a private receipt. `pilot` never advances the
-   complete recovery point or complete metrics; only `complete` resets partial
-   backup detection.
+   `offsite_backup_backup_mode: pilot` or `complete`. `pilot` uses
+   `pilot_selection_file` and `complete` uses `selection_file`. The controller
+   verifies the expected repository ID, verifies source identity, writes
+   `candidate` snapshot tags including the mode/run/selection digest, verifies
+   source identity (including per-component inode/type identities) again,
+   checks the candidate exists with all required tags and exact selection
+   `paths`, promotes it to `state:pilot` or `state:complete`, re-queries the
+   promoted ID and verifies its tags and exact `paths`, and writes a private
+   receipt containing `selection_scope`. `pilot` never advances the complete
+   recovery point or complete metrics; only `complete` resets partial backup
+   detection. There is no `pilot-backup` timer; pilot runs are manual only.
 4. **Integrity check**: `offsite_backup_action: check` runs `restic check` with the
    configured bounded `--read-data-subset` (default `1%`). Success advances the
    integrity timestamp; failure preserves the prior success timestamp.
 5. **Restore verification**: `offsite_backup_action: restore-verify` with a
    64-hex promoted snapshot ID, an existing empty non-symlink target directory
-   disjoint from the source mountpoint, and an optional owner-only expected
-   SHA-256 manifest file. Unpromoted `candidate` snapshots are rejected.
-   Complete and pilot restore verification timestamps remain separate.
-   Restore operations extract the mountpoint-relative subfolder
+   owned by the effective user with strict `0700` permissions and disjoint from
+   the source mountpoint and all managed configuration/state/cache/runtime/
+   rclone/metrics roots, and a **required non-empty** owner-only (`0600`)
+   expected SHA-256 manifest file. Unpromoted `candidate` or missing/wrong-tag
+   snapshots are rejected. Complete and pilot restore verification timestamps
+   remain separate. `restore-verify` passes `--no-cache` to Restic so it always
+   fetches and decrypts fresh packs rather than relying on a warm local cache,
+   and records `verification_scope: local_host_restore_verify` and
+   `fresh_cache_used: true` in the private receipt. Restore operations extract
+   the mountpoint-relative subfolder
    `<snapshot_id>:<source_mountpoint>` and omit `security.selinux` xattrs with
    `--exclude-xattr security.selinux` so unprivileged restore verification does
    not attempt host parent-directory ownership changes.
 
-`backup`, `check`, `init`, and `restore-verify` share a host-local lock at
-`<state_dir>/operation.lock` using `fcntl.flock` with bounded wait. Contention
-fails closed before changing recovery state or metrics. Restic operations also
-pass `--retry-lock` for repository-lock contention. Restic repository/lock
-commands such as unlock/forget/prune are never invoked by this controller; only
-read/check/backup/tag/init/restore operations needed for this workflow are
-used. Integrity checks never perform retention or pruning.
+`backup`, `check`, `init`, `restore`, and `restore-verify` share a host-local
+lock at `<state_dir>/operation.lock` using `fcntl.flock` with bounded wait.
+Contention fails closed before changing recovery state or metrics. Restic
+operations also pass `--retry-lock` for repository-lock contention. Restic
+repository/lock commands such as unlock/forget/prune are never invoked
+automatically by this controller; only read/check/backup/tag/init/restore
+operations needed for this workflow are used. Integrity checks never perform
+retention or pruning.
+
+### Graceful timeout shutdown and manual repository lock recovery
+
+On a command timeout or `SIGTERM`, the controller sends `SIGTERM` to the active
+Restic child process only (not a process group so Restic can cleanly release
+its repository locks and reap its rclone child), waits up to 30 seconds
+(`GRACEFUL_STOP_TIMEOUT_SECONDS`, strictly below the 300-second systemd
+`TimeoutStartSec` margin), and only then sends `SIGKILL` and reaps the child.
+The SIGTERM path traverses the same failure/finally persistence logic: it
+records `operation_failed=1` and `last_run_success=0`, clears `in_progress=0`,
+removes the private ephemeral `paths-*` file, and releases the host lock while
+preserving prior recovery success state.
+
+If a repository lock is left stale after an abnormal transport failure, lock
+recovery is **operator-only**. Before running any manual `restic unlock`,
+verify on every host sharing the repository that no backup, check, tag, or
+restore operation is running (`systemctl status` for the offsite backup units
+and confirm `<state_dir>/operation.lock` is not held), then run `restic unlock`
+manually with the recovery credentials. The controller never runs
+`restic unlock`, `forget`, or `prune` automatically.
 
 Restic backup exit code 3 (partial backup) is treated as failure: the
 controller records `partial_backup_detected=1`, does not promote the candidate,
@@ -277,15 +404,18 @@ counters.
 
 ## Independent recovery
 
-Use a promoted snapshot ID from a private receipt or recovery state. The
-controller can restore independently without mutating recovery state or
-metrics:
+Use a promoted snapshot ID from a private receipt or recovery state. `restore`
+requires the expected repository identity, a promoted non-candidate snapshot
+with matching `state:<state>` and `mode:<state>` tags, coordinates with the
+other operations through `<state_dir>/operation.lock`, requires a `0700`
+target owned by the effective user that does not overlap managed paths, and
+does not mutate recovery state or metrics:
 
 ```bash
 sudo -u offsite-backup /usr/local/sbin/offsite-backup \
   --config /etc/offsite-backup/policy.json \
   restore --snapshot-id <64-hex-promoted-snapshot-id> \
-  --target <existing-empty-directory>
+  --target <existing-empty-0700-owned-directory>
 ```
 
 Both restore operations use Restic subfolder restoration
@@ -295,22 +425,38 @@ target directory instead of recreating host parent directories such as `/mnt`
 or `/tmp`, and avoids SELinux xattr ownership failures during unprivileged
 verification.
 
-Restore verification is a separate operation with a fresh empty target and an
-optional owner-only SHA-256 manifest file mapping mountpoint-relative restored
-paths to digests:
+**Local host `restore-verify`** is a separate operation that requires a fresh
+empty `0700` target owned by the effective user, a non-empty owner-only
+SHA-256 reference manifest file mapping mountpoint-relative restored paths to
+digests, and passes `--no-cache` to fetch and decrypt fresh repository packs.
+Count-only restores are rejected (`manifest_required`) and never advance the
+restore verification success timestamp. On a managed production host, invoke
+`restore-verify` through `offsite-backup.yml` with
+`offsite_backup_action: restore-verify` (the role runs it in the hardened
+`systemd-run` unit with `InaccessiblePaths` hiding the source mountpoint)
+rather than an unsandboxed `sudo -u offsite-backup` command:
 
 ```bash
 sudo -u offsite-backup /usr/local/sbin/offsite-backup \
   --config /etc/offsite-backup/policy.json \
   restore-verify --snapshot-id <64-hex-promoted-snapshot-id> \
-  --target <fresh-empty-directory> \
-  --expected-manifest <owner-only-manifest-file>
+  --target <fresh-empty-0700-owned-directory> \
+  --expected-manifest <owner-only-reference-manifest-file>
 ```
 
-`--expected-manifest` accepts only a canonical regular non-symlink file path
-owned with no group write or world access. Inline JSON is rejected so private
-filenames never appear in `/proc/<pid>/cmdline` or process listings. Omit the
-option for a count-only restore verification.
+`--expected-manifest` is required and accepts only a canonical regular
+non-symlink file path owned with no group write or world access (mode `0600`
+recommended). Inline JSON is rejected so private filenames never appear in
+`/proc/<pid>/cmdline` or process listings.
+
+**C3 independent recovery acceptance** is distinct from local host
+`restore-verify`. C3 must identify the exact intended `state:complete` snapshot
+of the complete operator-approved selection (never an unpromoted `candidate` or
+a pilot snapshot), use separately available emergency credentials rather than
+relying solely on the source host's Infisical access, use a fresh empty cache
+or `--no-cache`, restore into an isolated `0700` target outside the source
+mountpoint, and verify byte-for-byte SHA-256 against an operator-held reference
+manifest. Count-only restore verification is never acceptable for C3.
 
 For recovery on a clean host without Ansible, install Restic and rclone from
 the distribution, restore the password and OAuth client material to private
@@ -407,23 +553,69 @@ P3 alerting should use bounded labels only and fail closed on missing evidence:
 Do not alert on raw snapshot IDs or any private selection identifier; those
 belong only in private receipts and operator tickets.
 
-## Commissioning gates and live authorisation
+## Reconciled acceptance sequence, rehearsal plan, and live authorisation
 
-Repository-only implementation, offline tests, local check-mode rendering,
-and documentation checks are **not** production acceptance. Disposable
-rehearsals (both the P1 OpenZFS 2.4/systemd rehearsal described in
-[Rocky optional daily-use storage boot](rocky-storage-daily-use.md) and a
-disposable P2 backup/sandbox rehearsal) are **separately authorised
-prerequisites** and must never run against production pools. In particular, the
-disposable OpenZFS 2.4/systemd rehearsal must empirically verify the open
-`libzfs` `/dev/zfs` `O_RDWR` vs `DeviceAllow=/dev/zfs r` compatibility question,
-SELinux enforcement, systemd `RuntimeDirectory`/`CacheDirectory` behaviour,
-optional storage isolation, read-only source visibility, fail-closed unmounted
-behaviour, and live Node Exporter textfile collection before production
-commissioning.
+### 1. Completed offline P2 validation (not live acceptance)
 
-The commissioning progression preserves the original **C0–C6** gates, each
-requiring separate operator authorisation:
+Repository-only P2 validation has completed synthetic unit coverage for the
+controller, lock-coordinated configuration applier, negative security/privacy/
+recovery-integrity regressions, local Ansible check-mode validation, Jinja
+template rendering, and documentation/lint checks. Offline integration tests
+also exercise a real local Restic 0.18.0 installation with a synthetic local
+repository backend, synthetic `rclone`/`zpool` shims, and local helper/lock/
+process-boundary scenarios. These results prove repository logic only; they do
+not prove live Google Drive OAuth refresh, Infisical availability, live
+OpenZFS/SELinux/systemd behavior, Node Exporter scraping, or production
+recovery.
+
+### 2. Outstanding separately authorised disposable rehearsal plan
+
+The following rehearsal is **not authorised by repository implementation** and
+must run only against a disposable non-production VM/pool/storage target after
+explicit operator authorisation. Record concrete command output, exit codes,
+unit properties, and fail-closed evidence for each criterion.
+
+- **OpenZFS 2.4 and mount semantics**: boot/mount a disposable pool, run the
+  real `zpool` identity probe, and confirm `/proc/self/mountinfo` field 4
+  `mount_root == "/"` for the selected dataset. Verify optional storage boot
+  isolation and child-first mount ordering; pass only when the backup service
+  is not pulled in by optional boot, child mounts complete before parent
+  visibility, bind-mounted subtrees are rejected, and no automatic ZFS
+  snapshot/mount/import/export mutation occurs.
+- **Systemd sandboxing and manual execution**: verify installed units expose
+  `RuntimeDirectoryMode=0700`, `CacheDirectoryMode=0700`,
+  `ProtectSystem=strict`, read-only configuration/source paths, writable
+  state/cache/metrics paths, and inaccessible prior backup locations. Exercise
+  manual `systemctl start --wait` for `backup`/`pilot-backup`/`check` and
+  `systemd-run` sandboxing for `init`/`restore-verify`; confirm no unsandboxed
+  `become_user` path exists. Send `SIGTERM` during an active synthetic backup:
+  pass only when the child receives graceful termination, state records
+  failure with `in_progress=0`, ephemeral `paths-*` is removed, the host lock is
+  released, and no orphan process remains after the 30-second grace window.
+- **SELinux enforcing and `/dev/zfs` `O_RDWR` compatibility**: on a
+  SELinux-enforcing disposable host, run the sandboxed `zpool` identity query
+  and capture AVC denials plus `strace` open-mode evidence for `/dev/zfs`.
+  Pass only if read-only device access succeeds without weakening
+  `DevicePolicy=closed`/`DeviceAllow=/dev/zfs r`, disabling SELinux, or
+  elevating the worker. If `libzfs` requires `O_RDWR` or SELinux denies access,
+  stop and resolve deliberately through a narrow read-only pool-identity probe
+  with separate review; do not broaden the worker sandbox speculatively.
+- **Real Restic >= 0.18.0 through real `rclone serve restic --stdio`**:
+  against disposable non-production storage, verify `rclone lsf --max-depth 1`
+  empty-target gating, explicit `init --confirm-empty-target`, pilot and
+  complete backups against distinct selection files, candidate tag/path
+  verification, promotion to `state:pilot`/`state:complete`, `restic check`
+  with bounded `--read-data-subset` reads, subfolder `restore --exclude-xattr
+  security.selinux`, `--no-cache` restore verification, and refreshed OAuth
+  token preservation across routine setup without reseed. Pass only when all
+  operations succeed with the expected evidence and no partial snapshot is
+  promoted or restored.
+
+### 3. Original C0-C6 production commissioning gates
+
+Each gate below requires **separate operator authorisation**; completion of an
+earlier gate, repository merge, or offline validation does not authorise the
+next.
 
 - **C0 (read-only preflight and repository-only review)**: complete code,
   role, controller, template, test, and documentation review with synthetic
@@ -439,16 +631,21 @@ requiring separate operator authorisation:
   all off-site backup schedules disabled.
 - **C2 (off-site backup setup, gated init, and pilot verification)**: configure
   operator-owned Google OAuth (`drive.file`), value-free Infisical declarations,
-  and private `selection.json` outside Git; run `offsite-backup.yml` setup with
+  and private `selection.json` plus distinct `pilot-selection.json` outside
+  Git; run `offsite-backup.yml` setup with
   `offsite_backup_schedule_enabled: false`; run explicitly gated
   `init --confirm-empty-target` on a confirmed empty Google Drive target and
-  pin `offsite_backup_expected_repository_id`; run a `pilot` backup and
-  independent pilot restore verification.
-- **C3 (first complete encrypted off-site recovery point and restore
-  verification)**: complete the first `complete` backup of the entire
+  pin `offsite_backup_expected_repository_id`; run a `pilot` backup and local
+  restore verification with a non-empty `0600` reference manifest.
+- **C3 (first complete encrypted off-site recovery point and independent
+  recovery acceptance)**: complete the first `complete` backup of the entire
   operator-approved selection (never the full `skynet/skynetz1` dataset), run
-  an integrity `check`, and complete an independent `restore-verify` into a
-  clean empty target. C3 is a hard prerequisite before writable daily-use
+  an integrity `check`, and complete C3 independent recovery acceptance as
+  defined above: identify the exact intended `state:complete` snapshot, use
+  separately available emergency credentials, use a fresh empty cache or
+  `--no-cache`, restore into an isolated `0700` target, and verify byte-for-byte
+  SHA-256 against an operator-held reference manifest. Count-only verification
+  is not acceptable. C3 is a hard prerequisite before writable daily-use
   storage transitions or extended disk stress testing.
 - **C4 (writable daily-use storage transition)**: only after the disposable
   rehearsal prerequisites and the C3 independently restore-verified recovery

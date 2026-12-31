@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from typing import Any
 MOUNTINFO_PATH = Path("/proc/self/mountinfo")
 SCHEMA_VERSION = 1
 LOCK_RETRY_SECONDS = 0.25
+GRACEFUL_STOP_TIMEOUT_SECONDS = 30
 OPERATIONS = ("backup", "check", "restore_verify")
 FORBIDDEN_POOL_PREFIX = "phase1rocky"
 
@@ -45,6 +47,7 @@ _REQUIRED_POLICY_KEYS = (
     "rclone_config_file",
     "rclone_remote_name",
     "selection_file",
+    "pilot_selection_file",
     "state_dir",
     "cache_dir",
     "runtime_dir",
@@ -94,6 +97,10 @@ class CommandTimeout(RuntimeError):
         super().__init__(f"{tool_name} timed out after {timeout} seconds")
 
 
+class TerminationRequested(BaseException):
+    pass
+
+
 @dataclasses.dataclass(frozen=True)
 class SourceIdentitySnapshot:
     pool: str
@@ -101,15 +108,19 @@ class SourceIdentitySnapshot:
     dataset: str
     mountpoint: str
     mount_id: int
+    mount_root: str
+    mountpoint_ino: int
     st_dev: int
     selection_sha256: str
     resolved_paths: tuple[str, ...]
+    entry_identities: tuple[tuple[str, int, int, int], ...]
 
 
 @dataclasses.dataclass(frozen=True)
 class MountInfoEntry:
     mount_id: int
     mount_point: str
+    mount_root: str
     fstype: str
     mount_source: str
 
@@ -301,6 +312,7 @@ def validate_policy(policy: Any) -> dict[str, Any]:
         "password_file",
         "rclone_config_file",
         "selection_file",
+        "pilot_selection_file",
         "state_dir",
         "cache_dir",
         "runtime_dir",
@@ -321,6 +333,9 @@ def validate_policy(policy: Any) -> dict[str, Any]:
     expected_repository_id = _require_string(policy, "expected_repository_id")
     if expected_repository_id and not _HEX64.fullmatch(expected_repository_id):
         raise BackupError("invalid_policy", "expected_repository_id must be 64 lowercase hexadecimal characters")
+
+    if policy["selection_file"] == policy["pilot_selection_file"]:
+        raise BackupError("invalid_policy", "pilot_selection_file must be distinct from selection_file")
 
     _validate_source(policy.get("source"))
     _repository_parts(policy)
@@ -377,6 +392,24 @@ def clean_environment(policy: dict[str, Any]) -> dict[str, str]:
     return environment
 
 
+def _graceful_stop_process(process: Any) -> None:
+    if process.poll() is None:
+        with contextlib.suppress(OSError):
+            process.terminate()
+    try:
+        process.communicate(timeout=GRACEFUL_STOP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            process.kill()
+        with contextlib.suppress(Exception):
+            process.communicate()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            process.kill()
+        with contextlib.suppress(Exception):
+            process.communicate()
+
+
 def execute(
     argv: list[str] | tuple[str, ...],
     *,
@@ -388,23 +421,31 @@ def execute(
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise BackupError("invalid_command", "Command timeout must be positive")
     tool = Path(argv[0]).name or "command"
+    process: Any = None
     try:
-        result = subprocess.run(
-            list(argv),
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-            env=env,
-            shell=False,
-            stdin=subprocess.DEVNULL,
-        )
+        try:
+            process = subprocess.Popen(
+                list(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                shell=False,
+            )
+        except OSError:
+            raise CommandFailure(tool, 127) from None
+        stdout, _stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        if process is not None:
+            _graceful_stop_process(process)
         raise CommandTimeout(tool, timeout) from None
-    except OSError:
-        raise CommandFailure(tool, 127) from None
-    if result.returncode != 0:
-        raise CommandFailure(tool, result.returncode)
-    return result.stdout
+    except BaseException:
+        if process is not None:
+            _graceful_stop_process(process)
+        raise
+    if process.returncode != 0:
+        raise CommandFailure(tool, process.returncode)
+    return stdout
 
 
 def restic_command(policy: dict[str, Any], *args: str) -> list[str]:
@@ -519,6 +560,7 @@ def parse_mountinfo(text: str) -> list[MountInfoEntry]:
             MountInfoEntry(
                 mount_id=mount_id,
                 mount_point=_decode_mountinfo_field(before[4]),
+                mount_root=_decode_mountinfo_field(before[3]),
                 fstype=after[0],
                 mount_source=_decode_mountinfo_field(after[1]),
             )
@@ -583,11 +625,13 @@ def _validate_directory_tree(
         raise _selection_failure(index, "is unreadable") from None
 
 
-def load_and_validate_selection(
+def _load_and_validate_selection_details(
     selection_file: str | Path,
     mountpoint: str | Path,
     mountpoint_dev: int,
-) -> tuple[str, tuple[str, ...]]:
+    *,
+    expected_scope: str | None = None,
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, int, int, int], ...]]:
     selection_path = Path(selection_file)
     mountpoint_path = Path(mountpoint)
     raw_text = _read_regular_file_text(
@@ -606,6 +650,12 @@ def load_and_validate_selection(
     version = data.get("version")
     if isinstance(version, bool) or version != 1:
         raise BackupError("invalid_selection", "Selection allowlist schema version is invalid")
+    scope = data.get("scope")
+    if scope is not None:
+        if not isinstance(scope, str) or scope not in ("pilot", "complete"):
+            raise BackupError("invalid_selection", "Selection allowlist scope must be pilot or complete")
+        if expected_scope is not None and scope != expected_scope:
+            raise BackupError("invalid_selection", "Selection allowlist scope does not match the requested backup mode")
     entries = data.get("entries")
     if not isinstance(entries, list) or not entries:
         raise BackupError("invalid_selection", "Selection allowlist must contain a non-empty entries list")
@@ -632,10 +682,9 @@ def load_and_validate_selection(
         validated.append((entry, index))
 
     for entry, index in validated:
-        for other, _other_index in validated:
-            if entry == other:
-                continue
-            if entry.startswith(other + "/") or other.startswith(entry + "/"):
+        parts = entry.split("/")
+        for depth in range(1, len(parts)):
+            if "/".join(parts[:depth]) in seen:
                 raise _selection_failure(index, "overlaps another selected path")
 
     sorted_entries = sorted(validated, key=lambda item: item[0])
@@ -644,6 +693,7 @@ def load_and_validate_selection(
 
     mountpoint_real = Path(os.path.realpath(mountpoint_path))
     resolved_paths: list[str] = []
+    identities: dict[str, tuple[str, int, int, int]] = {}
     for entry, index in sorted_entries:
         current = mountpoint_path
         final_stat: os.stat_result | None = None
@@ -657,6 +707,12 @@ def load_and_validate_selection(
                 raise _selection_failure(index, "contains a symlink component")
             if current_stat.st_dev != mountpoint_dev:
                 raise _selection_failure(index, "crosses a mount boundary")
+            identities[str(current)] = (
+                str(current),
+                current_stat.st_dev,
+                current_stat.st_ino,
+                stat.S_IFMT(current_stat.st_mode),
+            )
             final_stat = current_stat
         if final_stat is None:
             raise _selection_failure(index, "is missing or unreadable")
@@ -684,10 +740,33 @@ def load_and_validate_selection(
             _validate_directory_tree(current, resolved, mountpoint_real, mountpoint_dev, index)
         resolved_paths.append(str(current))
 
-    return selection_sha256, tuple(resolved_paths)
+    entry_identities = tuple(identities[path] for path in sorted(identities))
+    return selection_sha256, tuple(resolved_paths), entry_identities
 
 
-def verify_source_identity(policy: dict[str, Any], *, mountinfo_path: str | Path | None = None) -> SourceIdentitySnapshot:
+def load_and_validate_selection(
+    selection_file: str | Path,
+    mountpoint: str | Path,
+    mountpoint_dev: int,
+    *,
+    expected_scope: str | None = None,
+) -> tuple[str, tuple[str, ...]]:
+    selection_sha256, resolved_paths, _entry_identities = _load_and_validate_selection_details(
+        selection_file,
+        mountpoint,
+        mountpoint_dev,
+        expected_scope=expected_scope,
+    )
+    return selection_sha256, resolved_paths
+
+
+def verify_source_identity(
+    policy: dict[str, Any],
+    *,
+    mountinfo_path: str | Path | None = None,
+    selection_file: str | Path | None = None,
+    expected_scope: str | None = None,
+) -> SourceIdentitySnapshot:
     pool, pool_guid, dataset, mountpoint = _validate_source(policy.get("source"))
     zpool_path = policy.get("zpool_path", "/usr/sbin/zpool")
     timeout = int(policy.get("probe_timeout_seconds", 60))
@@ -727,6 +806,8 @@ def verify_source_identity(policy: dict[str, Any], *, mountinfo_path: str | Path
     selected_entry = matching[0]
     if selected_entry.fstype != "zfs" or selected_entry.mount_source != dataset:
         raise BackupError("source_identity_mismatch", "Declared source mountpoint does not match the expected ZFS dataset")
+    if selected_entry.mount_root != "/":
+        raise BackupError("source_identity_mismatch", "Declared source mountpoint is a bind-mounted subtree rather than a dataset root")
     nested_prefix = mountpoint.rstrip("/") + "/"
     for entry in entries:
         if entry is not selected_entry and entry.mount_point.startswith(nested_prefix):
@@ -754,10 +835,12 @@ def verify_source_identity(policy: dict[str, Any], *, mountinfo_path: str | Path
     if os.path.realpath(mountpoint_path) != mountpoint:
         raise BackupError("source_identity_mismatch", "Source mountpoint does not resolve to its canonical path")
 
-    selection_sha256, resolved_paths = load_and_validate_selection(
-        Path(policy["selection_file"]),
+    selected_selection_file = selection_file if selection_file is not None else policy["selection_file"]
+    selection_sha256, resolved_paths, entry_identities = _load_and_validate_selection_details(
+        Path(selected_selection_file),
         mountpoint_path,
         final_stat.st_dev,
+        expected_scope=expected_scope,
     )
     return SourceIdentitySnapshot(
         pool=pool,
@@ -765,9 +848,12 @@ def verify_source_identity(policy: dict[str, Any], *, mountinfo_path: str | Path
         dataset=dataset,
         mountpoint=mountpoint,
         mount_id=selected_entry.mount_id,
+        mount_root=selected_entry.mount_root,
+        mountpoint_ino=final_stat.st_ino,
         st_dev=final_stat.st_dev,
         selection_sha256=selection_sha256,
         resolved_paths=resolved_paths,
+        entry_identities=entry_identities,
     )
 
 
@@ -1008,6 +1094,19 @@ def _persist_state_and_metrics(policy: dict[str, Any], state: dict[str, Any]) ->
     publish_metrics(policy, state)
 
 
+def _persist_final_state(policy: dict[str, Any], state: dict[str, Any], primary_failure: BaseException | None) -> None:
+    try:
+        atomic_write_json(_recovery_state_path(policy), state, 0o600)
+    except BaseException:
+        if primary_failure is None:
+            raise
+    try:
+        publish_metrics(policy, state)
+    except BaseException:
+        if primary_failure is None:
+            raise
+
+
 def _metadata_timeout(policy: dict[str, Any]) -> int:
     return int(policy["probe_timeout_seconds"])
 
@@ -1028,6 +1127,9 @@ def _parse_snapshot_list(output: bytes) -> list[dict[str, Any]]:
         tags = item.get("tags")
         if tags is not None and (not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags)):
             raise BackupError("invalid_snapshot_output", "Snapshot metadata contains invalid tags")
+        paths = item.get("paths")
+        if not isinstance(paths, list) or not paths or not all(isinstance(path, str) and path for path in paths):
+            raise BackupError("invalid_snapshot_output", "Snapshot metadata contains invalid paths")
     return data
 
 
@@ -1038,6 +1140,19 @@ def _snapshot_tags(snapshot: dict[str, Any]) -> list[str]:
     if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
         raise BackupError("invalid_snapshot_output", "Snapshot metadata contains invalid tags")
     return tags
+
+
+def _snapshot_paths(snapshot: dict[str, Any]) -> list[str]:
+    paths = snapshot.get("paths")
+    if not isinstance(paths, list) or not paths or not all(isinstance(path, str) and path for path in paths):
+        raise BackupError("invalid_snapshot_output", "Snapshot metadata contains invalid paths")
+    return paths
+
+
+def _require_exact_snapshot_paths(snapshot: dict[str, Any], expected_paths: tuple[str, ...], code: str, message: str) -> None:
+    paths = _snapshot_paths(snapshot)
+    if len(paths) != len(expected_paths) or set(paths) != set(expected_paths):
+        raise BackupError(code, message)
 
 
 def _query_snapshots(policy: dict[str, Any], *selector: str) -> list[dict[str, Any]]:
@@ -1109,20 +1224,65 @@ def _write_ephemeral_paths(policy: dict[str, Any], paths: tuple[str, ...]) -> Pa
     raise BackupError("runtime_unavailable", "Could not create private ephemeral paths file")
 
 
-def _verify_candidate_snapshot(policy: dict[str, Any], candidate_id: str, run_id: str) -> None:
+def _verify_candidate_snapshot(
+    policy: dict[str, Any],
+    candidate_id: str,
+    mode: str,
+    run_id: str,
+    expected_paths: tuple[str, ...],
+    selection_sha256: str,
+) -> None:
     items = _query_snapshots(policy, candidate_id)
     matches = [item for item in items if item.get("id") == candidate_id]
     if len(matches) != 1:
         raise BackupError("candidate_snapshot_missing", "Candidate snapshot could not be verified")
-    if f"run:{run_id}" not in _snapshot_tags(matches[0]):
-        raise BackupError("candidate_snapshot_invalid", "Candidate snapshot is missing its run tag")
+    snapshot = matches[0]
+    tags = _snapshot_tags(snapshot)
+    required_tags = {
+        "offsite-backup",
+        f"mode:{mode}",
+        "candidate",
+        f"run:{run_id}",
+        f"selection:{selection_sha256[:16]}",
+    }
+    if not required_tags <= set(tags):
+        raise BackupError("candidate_snapshot_invalid", "Candidate snapshot is missing required tags")
+    _require_exact_snapshot_paths(
+        snapshot,
+        expected_paths,
+        "candidate_snapshot_invalid",
+        "Candidate snapshot paths do not match the validated selection",
+    )
 
 
-def _query_promoted_snapshot(policy: dict[str, Any], mode: str, run_id: str) -> str:
+def _query_promoted_snapshot(
+    policy: dict[str, Any],
+    mode: str,
+    run_id: str,
+    expected_paths: tuple[str, ...],
+    selection_sha256: str,
+) -> str:
     items = _query_snapshots(policy, "--tag", f"state:{mode},run:{run_id}")
     if len(items) != 1:
         raise BackupError("promoted_snapshot_invalid", "Expected exactly one promoted snapshot")
-    return str(items[0]["id"])
+    snapshot = items[0]
+    tags = _snapshot_tags(snapshot)
+    required_tags = {
+        "offsite-backup",
+        f"mode:{mode}",
+        f"state:{mode}",
+        f"run:{run_id}",
+        f"selection:{selection_sha256[:16]}",
+    }
+    if "candidate" in tags or not required_tags <= set(tags):
+        raise BackupError("promoted_snapshot_invalid", "Promoted snapshot tags do not match the requested backup state")
+    _require_exact_snapshot_paths(
+        snapshot,
+        expected_paths,
+        "promoted_snapshot_invalid",
+        "Promoted snapshot paths do not match the validated selection",
+    )
+    return str(snapshot["id"])
 
 
 def _apply_backup_success(
@@ -1156,19 +1316,22 @@ def backup(policy: dict[str, Any], mode: str) -> str:
     validate_policy(policy)
     if not isinstance(mode, str) or mode not in ("pilot", "complete"):
         raise BackupError("invalid_backup_mode", "Backup mode must be pilot or complete")
+    selection_policy_key = "pilot_selection_file" if mode == "pilot" else "selection_file"
+    selection_file = Path(policy[selection_policy_key])
     _ensure_state_layout(policy)
     with operation_lock(policy):
         state = load_recovery_state(policy)
         started_at = int(time.time())
         run_id = uuid.uuid4().hex
         paths_file: Path | None = None
+        primary_failure: BaseException | None = None
         state["in_progress"]["backup"] = 1
         state["last_attempt"]["backup"] = started_at
-        _persist_state_and_metrics(policy, state)
         try:
+            _persist_state_and_metrics(policy, state)
             require_expected_repository(policy)
             repository_id = policy["expected_repository_id"]
-            pre_identity = verify_source_identity(policy)
+            pre_identity = verify_source_identity(policy, selection_file=selection_file, expected_scope=mode)
             paths_file = _write_ephemeral_paths(policy, pre_identity.resolved_paths)
             try:
                 output = run_restic(
@@ -1179,7 +1342,7 @@ def backup(policy: dict[str, Any], mode: str) -> str:
                     "--host",
                     policy["snapshot_host"],
                     "--tag",
-                    f"offsite-backup,mode:{mode},candidate,run:{run_id}",
+                    (f"offsite-backup,mode:{mode},candidate,run:{run_id},selection:{pre_identity.selection_sha256[:16]}"),
                     "--files-from-verbatim",
                     str(paths_file),
                     timeout=int(policy["backup_timeout_seconds"]),
@@ -1190,13 +1353,20 @@ def backup(policy: dict[str, Any], mode: str) -> str:
                     raise BackupError("partial_backup", "Restic exited with status 3 (partial backup); failing closed") from None
                 raise
             candidate_id, total_bytes, added_bytes = _parse_backup_output(output)
-            post_identity = verify_source_identity(policy)
+            post_identity = verify_source_identity(policy, selection_file=selection_file, expected_scope=mode)
             if post_identity != pre_identity:
                 raise BackupError(
                     "source_changed",
                     "Source identity changed during backup; candidate snapshot was not promoted",
                 )
-            _verify_candidate_snapshot(policy, candidate_id, run_id)
+            _verify_candidate_snapshot(
+                policy,
+                candidate_id,
+                mode,
+                run_id,
+                pre_identity.resolved_paths,
+                pre_identity.selection_sha256,
+            )
             run_restic(
                 policy,
                 "tag",
@@ -1207,13 +1377,20 @@ def backup(policy: dict[str, Any], mode: str) -> str:
                 candidate_id,
                 timeout=_metadata_timeout(policy),
             )
-            promoted_id = _query_promoted_snapshot(policy, mode, run_id)
+            promoted_id = _query_promoted_snapshot(
+                policy,
+                mode,
+                run_id,
+                pre_identity.resolved_paths,
+                pre_identity.selection_sha256,
+            )
             completed_at = int(time.time())
             receipt_relative = f"state/receipts/{run_id}.json"
             receipt = {
                 "schema_version": 1,
                 "operation": "backup",
                 "mode": mode,
+                "selection_scope": mode,
                 "run_id": run_id,
                 "repository_id": repository_id,
                 "snapshot_id": promoted_id,
@@ -1245,7 +1422,8 @@ def backup(policy: dict[str, Any], mode: str) -> str:
             state["operation_failed"]["backup"] = 0
             state["last_run_success"]["backup"] = 1
             return promoted_id
-        except BaseException:
+        except BaseException as error:
+            primary_failure = error
             state["operation_failed"]["backup"] = 1
             state["last_run_success"]["backup"] = 0
             raise
@@ -1255,7 +1433,7 @@ def backup(policy: dict[str, Any], mode: str) -> str:
                     paths_file.unlink()
             state["in_progress"]["backup"] = 0
             state["last_duration"]["backup"] = max(0, int(time.time()) - started_at)
-            _persist_state_and_metrics(policy, state)
+            _persist_final_state(policy, state, primary_failure)
 
 
 def check(policy: dict[str, Any]) -> None:
@@ -1264,10 +1442,11 @@ def check(policy: dict[str, Any]) -> None:
     with operation_lock(policy):
         state = load_recovery_state(policy)
         started_at = int(time.time())
+        primary_failure: BaseException | None = None
         state["in_progress"]["check"] = 1
         state["last_attempt"]["check"] = started_at
-        _persist_state_and_metrics(policy, state)
         try:
+            _persist_state_and_metrics(policy, state)
             require_expected_repository(policy)
             subset = str(policy["check_read_data_subset"])
             check_arguments = ["check"]
@@ -1283,14 +1462,15 @@ def check(policy: dict[str, Any]) -> None:
             }
             state["operation_failed"]["check"] = 0
             state["last_run_success"]["check"] = 1
-        except BaseException:
+        except BaseException as error:
+            primary_failure = error
             state["operation_failed"]["check"] = 1
             state["last_run_success"]["check"] = 0
             raise
         finally:
             state["in_progress"]["check"] = 0
             state["last_duration"]["check"] = max(0, int(time.time()) - started_at)
-            _persist_state_and_metrics(policy, state)
+            _persist_final_state(policy, state, primary_failure)
 
 
 def init_repository(policy: dict[str, Any], confirm_empty_target: bool) -> dict[str, str]:
@@ -1303,6 +1483,37 @@ def init_repository(policy: dict[str, Any], confirm_empty_target: bool) -> dict[
             existing_config = probe_repository(policy, allow_retry=False)
         except CommandFailure as error:
             if error.returncode == 10:
+                if policy.get("expected_repository_id"):
+                    raise BackupError(
+                        "pinned_repository_missing",
+                        "previously pinned repository is missing; refusing initialization",
+                    ) from None
+                if os.path.lexists(_repository_identity_path(policy)):
+                    raise BackupError(
+                        "existing_repository_identity_present",
+                        "repository identity record exists; refusing initialization",
+                    ) from None
+                recovery_state_path = _recovery_state_path(policy)
+                if os.path.lexists(recovery_state_path):
+                    try:
+                        existing_state = load_recovery_state(policy)
+                    except BackupError:
+                        raise BackupError(
+                            "existing_recovery_state_present",
+                            "persistent recovery state is corrupt or unreadable; refusing initialization",
+                        ) from None
+                    recovery_keys = (
+                        "last_complete_backup",
+                        "last_pilot_backup",
+                        "last_integrity_check",
+                        "last_restore_verification",
+                        "last_pilot_restore_verification",
+                    )
+                    if any(existing_state.get(key) is not None for key in recovery_keys):
+                        raise BackupError(
+                            "existing_recovery_state_present",
+                            "persistent recovery points exist; refusing initialization",
+                        ) from None
                 existing_config = None
             elif error.returncode == 12:
                 raise BackupError("repository_password_rejected", "repository password rejected; refusing initialization") from None
@@ -1373,19 +1584,40 @@ def _require_snapshot_id(value: Any) -> str:
     return value
 
 
+def _paths_overlap(first: str, second: str) -> bool:
+    return first == second or first.startswith(second + "/") or second.startswith(first + "/")
+
+
+def _protected_restore_roots(policy: dict[str, Any]) -> list[str]:
+    source_mountpoint = policy.get("source", {}).get("mountpoint") if isinstance(policy.get("source"), dict) else None
+    if not isinstance(source_mountpoint, str):
+        raise BackupError("invalid_policy", "source mountpoint declaration is invalid")
+    roots = [source_mountpoint]
+    for key in ("repository_file", "password_file", "selection_file", "pilot_selection_file", "rclone_config_file", "metrics_file"):
+        value = policy.get(key)
+        if isinstance(value, str):
+            roots.append(str(Path(value).parent))
+    for key in ("state_dir", "cache_dir", "runtime_dir"):
+        value = policy.get(key)
+        if isinstance(value, str):
+            roots.append(value)
+    unique_roots: list[str] = []
+    for root in roots:
+        if root not in unique_roots:
+            unique_roots.append(root)
+    return unique_roots
+
+
 def _validate_restore_target(policy: dict[str, Any], target: Any) -> str:
     if isinstance(target, Path):
         target = str(target)
     target_value = _canonical_path(target, "restore target", code="invalid_restore_target")
-    source_mountpoint = policy.get("source", {}).get("mountpoint") if isinstance(policy.get("source"), dict) else None
-    if not isinstance(source_mountpoint, str):
-        raise BackupError("invalid_policy", "source mountpoint declaration is invalid")
-    if (
-        target_value == source_mountpoint
-        or target_value.startswith(source_mountpoint + "/")
-        or source_mountpoint.startswith(target_value + "/")
-    ):
-        raise BackupError("invalid_restore_target", "Restore target must not overlap the source mountpoint")
+    for protected_root in _protected_restore_roots(policy):
+        if _paths_overlap(target_value, protected_root):
+            raise BackupError(
+                "invalid_restore_target",
+                "Restore target must not overlap protected off-site backup paths or the source mountpoint",
+            )
     target_path = Path(target_value)
     current = Path("/")
     final_stat: os.stat_result | None = None
@@ -1398,6 +1630,8 @@ def _validate_restore_target(policy: dict[str, Any], target: Any) -> str:
                 raise BackupError("invalid_restore_target", "Restore target must not contain symlinks")
             if not stat.S_ISDIR(current_stat.st_mode):
                 raise BackupError("invalid_restore_target", "Restore target must be an existing directory")
+            if current_stat.st_mode & 0o002 and not current_stat.st_mode & stat.S_ISVTX:
+                raise BackupError("invalid_restore_target", "Restore target ancestor must not be world-writable without a sticky bit")
             final_stat = current_stat
     except BackupError:
         raise
@@ -1405,6 +1639,10 @@ def _validate_restore_target(policy: dict[str, Any], target: Any) -> str:
         raise BackupError("invalid_restore_target", "Restore target must be an existing directory") from None
     if final_stat is None or not stat.S_ISDIR(final_stat.st_mode) or stat.S_ISLNK(final_stat.st_mode):
         raise BackupError("invalid_restore_target", "Restore target must be an existing directory")
+    if final_stat.st_uid != os.geteuid():
+        raise BackupError("invalid_restore_target", "Restore target must be owned by the current effective user")
+    if stat.S_IMODE(final_stat.st_mode) & 0o077 != 0:
+        raise BackupError("invalid_restore_target", "Restore target must be strictly private to the current effective user")
     if os.path.realpath(target_path) != target_value:
         raise BackupError("invalid_restore_target", "Restore target must be a canonical directory")
     try:
@@ -1418,23 +1656,47 @@ def _validate_restore_target(policy: dict[str, Any], target: Any) -> str:
     return target_value
 
 
+def _require_promoted_snapshot(policy: dict[str, Any], snapshot_id: str) -> tuple[str, dict[str, Any]]:
+    validated_snapshot = _require_snapshot_id(snapshot_id)
+    items = _query_snapshots(policy, validated_snapshot)
+    matches = [item for item in items if item.get("id") == validated_snapshot]
+    if len(matches) != 1:
+        raise BackupError("snapshot_not_found", "Requested snapshot was not uniquely found")
+    snapshot = matches[0]
+    tags = _snapshot_tags(snapshot)
+    if "candidate" in tags:
+        raise BackupError("snapshot_not_promoted", "Candidate snapshots cannot be used for restore operations")
+    if "offsite-backup" not in tags:
+        raise BackupError("snapshot_not_promoted", "Requested snapshot is not an off-site backup snapshot")
+    promoted_states = [tag for tag in tags if tag in ("state:complete", "state:pilot")]
+    if len(promoted_states) != 1:
+        raise BackupError("snapshot_not_promoted", "Requested snapshot does not have exactly one promoted state")
+    snapshot_state = promoted_states[0].split(":", 1)[1]
+    if f"mode:{snapshot_state}" not in tags:
+        raise BackupError("snapshot_not_promoted", "Requested snapshot mode tag does not match its promoted state")
+    return snapshot_state, snapshot
+
+
 def restore(policy: dict[str, Any], snapshot_id: str, target: str | Path) -> None:
     validate_policy(policy)
     validated_snapshot = _require_snapshot_id(snapshot_id)
     target_value = _validate_restore_target(policy, target)
     require_expected_repository(policy)
-    source_mountpoint = policy["source"]["mountpoint"]
-    run_restic(
-        policy,
-        "restore",
-        f"{validated_snapshot}:{source_mountpoint}",
-        "--target",
-        target_value,
-        "--verify",
-        "--exclude-xattr",
-        "security.selinux",
-        timeout=int(policy["restore_timeout_seconds"]),
-    )
+    _ensure_state_layout(policy)
+    with operation_lock(policy):
+        _require_promoted_snapshot(policy, validated_snapshot)
+        source_mountpoint = policy["source"]["mountpoint"]
+        run_restic(
+            policy,
+            "restore",
+            f"{validated_snapshot}:{source_mountpoint}",
+            "--target",
+            target_value,
+            "--verify",
+            "--exclude-xattr",
+            "security.selinux",
+            timeout=int(policy["restore_timeout_seconds"]),
+        )
 
 
 def load_expected_manifest(value: Any) -> dict[str, str] | None:
@@ -1554,26 +1816,22 @@ def restore_verify(
         state = load_recovery_state(policy)
         started_at = int(time.time())
         run_id = uuid.uuid4().hex
+        primary_failure: BaseException | None = None
         state["in_progress"]["restore_verify"] = 1
         state["last_attempt"]["restore_verify"] = started_at
-        _persist_state_and_metrics(policy, state)
         try:
+            _persist_state_and_metrics(policy, state)
             validated_snapshot = _require_snapshot_id(snapshot_id)
             target_value = _validate_restore_target(policy, target)
             manifest = load_expected_manifest(expected_manifest)
+            if not manifest:
+                raise BackupError(
+                    "manifest_required",
+                    "Restore verification requires a non-empty expected manifest",
+                )
             require_expected_repository(policy)
             repository_id = policy["expected_repository_id"]
-            items = _query_snapshots(policy, validated_snapshot)
-            matches = [item for item in items if item.get("id") == validated_snapshot]
-            if len(matches) != 1:
-                raise BackupError("snapshot_not_found", "Requested snapshot was not uniquely found")
-            tags = _snapshot_tags(matches[0])
-            if "candidate" in tags:
-                raise BackupError("snapshot_not_promoted", "Candidate snapshots cannot be used for restore verification")
-            promoted_states = [tag for tag in tags if tag in ("state:complete", "state:pilot")]
-            if len(promoted_states) != 1:
-                raise BackupError("snapshot_not_promoted", "Requested snapshot does not have exactly one promoted state")
-            snapshot_state = promoted_states[0].split(":", 1)[1]
+            snapshot_state, _snapshot = _require_promoted_snapshot(policy, validated_snapshot)
             source_mountpoint = policy["source"]["mountpoint"]
             run_restic(
                 policy,
@@ -1584,6 +1842,7 @@ def restore_verify(
                 "--verify",
                 "--exclude-xattr",
                 "security.selinux",
+                "--no-cache",
                 timeout=int(policy["restore_timeout_seconds"]),
             )
             file_count, byte_count = _inspect_restored_tree(Path(target_value), manifest)
@@ -1596,12 +1855,14 @@ def restore_verify(
                 "repository_id": repository_id,
                 "snapshot_id": validated_snapshot,
                 "snapshot_state": snapshot_state,
+                "verification_scope": "local_host_restore_verify",
+                "fresh_cache_used": True,
                 "started_at": started_at,
                 "completed_at": completed_at,
                 "duration_seconds": max(0, completed_at - started_at),
                 "verified_file_count": file_count,
                 "verified_bytes": byte_count,
-                "manifest_verified": manifest is not None,
+                "manifest_verified": True,
                 "receipt_file": receipt_relative,
             }
             atomic_write_json(_receipts_dir(policy) / f"restore-{run_id}.json", receipt, 0o600)
@@ -1623,14 +1884,15 @@ def restore_verify(
             state["operation_failed"]["restore_verify"] = 0
             state["last_run_success"]["restore_verify"] = 1
             return receipt
-        except BaseException:
+        except BaseException as error:
+            primary_failure = error
             state["operation_failed"]["restore_verify"] = 1
             state["last_run_success"]["restore_verify"] = 0
             raise
         finally:
             state["in_progress"]["restore_verify"] = 0
             state["last_duration"]["restore_verify"] = max(0, int(time.time()) - started_at)
-            _persist_state_and_metrics(policy, state)
+            _persist_final_state(policy, state, primary_failure)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1653,14 +1915,24 @@ def _build_parser() -> argparse.ArgumentParser:
     restore_verify_parser = subparsers.add_parser("restore-verify")
     restore_verify_parser.add_argument("--snapshot-id", required=True)
     restore_verify_parser.add_argument("--target", required=True)
-    restore_verify_parser.add_argument("--expected-manifest")
+    restore_verify_parser.add_argument("--expected-manifest", required=True)
 
     return parser
+
+
+def _handle_termination_signal(_signum: int, _frame: Any) -> None:
+    raise TerminationRequested()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    previous_handler: Any = None
+    try:
+        previous_handler = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _handle_termination_signal)
+    except (ValueError, OSError):
+        previous_handler = None
     try:
         policy = load_policy(Path(args.config))
         if args.operation == "init":
@@ -1676,6 +1948,9 @@ def main(argv: list[str] | None = None) -> int:
             restore_verify(policy, args.snapshot_id, args.target, args.expected_manifest)
         else:
             raise BackupError("invalid_operation", "Unsupported off-site backup operation")
+    except TerminationRequested:
+        logging.error("Operation terminated by signal")
+        return 1
     except (BackupError, CommandFailure, CommandTimeout) as error:
         logging.error("%s", error)
         return 1
@@ -1685,6 +1960,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:  # noqa: BLE001
         logging.error("Operation failed (%s)", type(error).__name__)
         return 1
+    finally:
+        if previous_handler is not None:
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(signal.SIGTERM, previous_handler)
     return 0
 
 

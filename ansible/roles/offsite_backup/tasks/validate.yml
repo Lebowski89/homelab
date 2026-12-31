@@ -65,6 +65,8 @@
       - offsite_backup_backup_mode in ['pilot', 'complete']
       - offsite_backup_selection_source is string
       - offsite_backup_selection_source in ['host_file', 'local_file', 'infisical']
+      - offsite_backup_pilot_selection_source is string
+      - offsite_backup_pilot_selection_source in ['host_file', 'local_file', 'infisical']
       - offsite_backup_rclone_drive_scope is string
       - offsite_backup_rclone_drive_scope in ['drive.file', 'drive.appfolder', 'drive']
       - offsite_backup_rclone_remote_name is string
@@ -142,6 +144,15 @@
       - offsite_backup_selection_secret.name | default('') is string
     fail_msg: Off-site backup selection secret declaration must be a value-free path and name mapping.
 
+- name: Validate off-site backup pilot selection secret declaration shape
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_pilot_selection_secret is mapping
+      - offsite_backup_pilot_selection_secret.keys() | difference(['path', 'name']) | length == 0
+      - offsite_backup_pilot_selection_secret.path | default('') is string
+      - offsite_backup_pilot_selection_secret.name | default('') is string
+    fail_msg: Off-site backup pilot selection secret declaration must be a value-free path and name mapping.
+
 - name: Validate off-site backup management prerequisites
   ansible.builtin.assert:
     that:
@@ -156,6 +167,10 @@
           and offsite_backup_restore_target_dir is string
           and offsite_backup_restore_target_dir is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
           and offsite_backup_restore_target_dir.split('/') | intersect(['.', '..']) | length == 0
+          and offsite_backup_restore_expected_manifest is string
+          and offsite_backup_restore_expected_manifest | trim | length > 0
+          and offsite_backup_restore_expected_manifest is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+          and offsite_backup_restore_expected_manifest.split('/') | intersect(['.', '..']) | length == 0
           and offsite_backup_source_mountpoint is string
           and offsite_backup_restore_target_dir != offsite_backup_source_mountpoint
           and not offsite_backup_restore_target_dir.startswith(offsite_backup_source_mountpoint ~ '/')
@@ -196,6 +211,7 @@
       - "'//' not in offsite_backup_repository"
       - not offsite_backup_repository.endswith('/')
       - offsite_backup_repository.split(':', 2)[1] == offsite_backup_rclone_remote_name
+      - offsite_backup_repository.split(':', 2)[2].split('/') | intersect(['.', '..']) | length == 0
       - offsite_backup_config_dir is string
       - offsite_backup_config_dir is match(offsite_backup_path_pattern)
       - offsite_backup_config_dir.split('/') | intersect(['.', '..']) | length == 0
@@ -215,6 +231,7 @@
       - offsite_backup_rclone_dir != offsite_backup_config_dir
       - offsite_backup_rclone_config_file is string
       - offsite_backup_rclone_config_file is match(offsite_backup_path_pattern)
+      - offsite_backup_rclone_config_file.split('/') | intersect(['.', '..']) | length == 0
       - offsite_backup_rclone_config_file | dirname == offsite_backup_rclone_dir
       - offsite_backup_metrics_dir is string
       - offsite_backup_metrics_dir is match(offsite_backup_path_pattern)
@@ -224,6 +241,7 @@
       - offsite_backup_metrics_dir != '/var/lib/node_exporter/textfile_collector_postgres'
       - offsite_backup_metrics_file is string
       - offsite_backup_metrics_file is match(offsite_backup_path_pattern)
+      - offsite_backup_metrics_file.split('/') | intersect(['.', '..']) | length == 0
       - offsite_backup_metrics_file | dirname == offsite_backup_metrics_dir
       - offsite_backup_selection_file is string
       - offsite_backup_selection_file is match(offsite_backup_path_pattern)
@@ -235,14 +253,29 @@
           offsite_backup_config_dir ~ '/repository',
           offsite_backup_config_dir ~ '/repository.password'
         ]
+      - offsite_backup_pilot_selection_file is string
+      - offsite_backup_pilot_selection_file is match(offsite_backup_path_pattern)
+      - offsite_backup_pilot_selection_file.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_pilot_selection_file | dirname == offsite_backup_config_dir
+      - >-
+        offsite_backup_pilot_selection_file not in [
+          offsite_backup_config_dir ~ '/policy.json',
+          offsite_backup_config_dir ~ '/repository',
+          offsite_backup_config_dir ~ '/repository.password',
+          offsite_backup_selection_file
+        ]
       - offsite_backup_script_path is string
       - offsite_backup_script_path is match(offsite_backup_path_pattern)
+      - offsite_backup_script_path.split('/') | intersect(['.', '..']) | length == 0
       - offsite_backup_restic_path is string
       - offsite_backup_restic_path is match(offsite_backup_path_pattern)
+      - offsite_backup_restic_path.split('/') | intersect(['.', '..']) | length == 0
       - offsite_backup_rclone_path is string
       - offsite_backup_rclone_path is match(offsite_backup_path_pattern)
+      - offsite_backup_rclone_path.split('/') | intersect(['.', '..']) | length == 0
       - offsite_backup_zpool_path is string
       - offsite_backup_zpool_path is match(offsite_backup_path_pattern)
+      - offsite_backup_zpool_path.split('/') | intersect(['.', '..']) | length == 0
       - >-
         [
           offsite_backup_config_dir,
@@ -307,4 +340,118 @@
           offsite_backup_selection_secret.path | default('') | trim | length > 0
           and offsite_backup_selection_secret.name | default('') | trim | length > 0
         )
+      - >-
+        offsite_backup_pilot_selection_source != 'local_file'
+        or (
+          offsite_backup_pilot_selection_local_file is string
+          and offsite_backup_pilot_selection_local_file is match(offsite_backup_path_pattern)
+          and offsite_backup_pilot_selection_local_file.split('/') | intersect(['.', '..']) | length == 0
+        )
+      - >-
+        offsite_backup_pilot_selection_source != 'infisical'
+        or (
+          offsite_backup_pilot_selection_secret.path | default('') | trim | length > 0
+          and offsite_backup_pilot_selection_secret.name | default('') | trim | length > 0
+        )
     fail_msg: Off-site backup source, repository, path, or selection configuration is invalid.
+
+- name: Validate off-site backup managed roots do not overlap
+  when: offsite_backup_manage
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_managed_root_pair[0] != offsite_backup_managed_root_pair[1]
+      - >-
+        not offsite_backup_managed_root_pair[0].startswith(offsite_backup_managed_root_pair[1] ~ '/')
+      - >-
+        not offsite_backup_managed_root_pair[1].startswith(offsite_backup_managed_root_pair[0] ~ '/')
+    fail_msg: Off-site backup managed roots must not overlap.
+  loop:
+    - ["{{ offsite_backup_source_mountpoint }}", "{{ offsite_backup_config_dir }}"]
+    - ["{{ offsite_backup_source_mountpoint }}", "{{ offsite_backup_state_dir }}"]
+    - ["{{ offsite_backup_source_mountpoint }}", "{{ offsite_backup_cache_dir }}"]
+    - ["{{ offsite_backup_source_mountpoint }}", "{{ offsite_backup_runtime_dir }}"]
+    - ["{{ offsite_backup_source_mountpoint }}", "{{ offsite_backup_metrics_dir }}"]
+    - ["{{ offsite_backup_config_dir }}", "{{ offsite_backup_state_dir }}"]
+    - ["{{ offsite_backup_config_dir }}", "{{ offsite_backup_cache_dir }}"]
+    - ["{{ offsite_backup_config_dir }}", "{{ offsite_backup_runtime_dir }}"]
+    - ["{{ offsite_backup_config_dir }}", "{{ offsite_backup_metrics_dir }}"]
+    - ["{{ offsite_backup_state_dir }}", "{{ offsite_backup_cache_dir }}"]
+    - ["{{ offsite_backup_state_dir }}", "{{ offsite_backup_runtime_dir }}"]
+    - ["{{ offsite_backup_state_dir }}", "{{ offsite_backup_metrics_dir }}"]
+    - ["{{ offsite_backup_cache_dir }}", "{{ offsite_backup_runtime_dir }}"]
+    - ["{{ offsite_backup_cache_dir }}", "{{ offsite_backup_metrics_dir }}"]
+    - ["{{ offsite_backup_runtime_dir }}", "{{ offsite_backup_metrics_dir }}"]
+  loop_control:
+    loop_var: offsite_backup_managed_root_pair
+    label: offsite-backup-managed-root-pair
+
+- name: Validate off-site backup rclone directory placement
+  when: offsite_backup_manage
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_rclone_dir.startswith(offsite_backup_state_dir ~ '/')
+      - offsite_backup_rclone_dir != offsite_backup_state_dir ~ '/state'
+      - not offsite_backup_rclone_dir.startswith(offsite_backup_state_dir ~ '/state/')
+      - not (offsite_backup_state_dir ~ '/state').startswith(offsite_backup_rclone_dir ~ '/')
+      - offsite_backup_rclone_dir != offsite_backup_state_dir ~ '/operation.lock'
+      - not offsite_backup_rclone_dir.startswith(offsite_backup_state_dir ~ '/operation.lock/')
+      - not (offsite_backup_state_dir ~ '/operation.lock').startswith(offsite_backup_rclone_dir ~ '/')
+    fail_msg: Off-site backup rclone directory must remain inside the private state root and outside controller-reserved state paths.
+
+- name: Validate off-site backup controller script placement
+  when: offsite_backup_manage
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_script_path != offsite_backup_source_mountpoint
+      - not offsite_backup_script_path.startswith(offsite_backup_source_mountpoint ~ '/')
+      - not offsite_backup_source_mountpoint.startswith(offsite_backup_script_path ~ '/')
+      - offsite_backup_script_path != offsite_backup_config_dir
+      - not offsite_backup_script_path.startswith(offsite_backup_config_dir ~ '/')
+      - not offsite_backup_config_dir.startswith(offsite_backup_script_path ~ '/')
+      - offsite_backup_script_path != offsite_backup_state_dir
+      - not offsite_backup_script_path.startswith(offsite_backup_state_dir ~ '/')
+      - not offsite_backup_state_dir.startswith(offsite_backup_script_path ~ '/')
+      - offsite_backup_script_path != offsite_backup_cache_dir
+      - not offsite_backup_script_path.startswith(offsite_backup_cache_dir ~ '/')
+      - not offsite_backup_cache_dir.startswith(offsite_backup_script_path ~ '/')
+      - offsite_backup_script_path != offsite_backup_runtime_dir
+      - not offsite_backup_script_path.startswith(offsite_backup_runtime_dir ~ '/')
+      - not offsite_backup_runtime_dir.startswith(offsite_backup_script_path ~ '/')
+      - offsite_backup_script_path != offsite_backup_rclone_dir
+      - not offsite_backup_script_path.startswith(offsite_backup_rclone_dir ~ '/')
+      - not offsite_backup_rclone_dir.startswith(offsite_backup_script_path ~ '/')
+      - offsite_backup_script_path != offsite_backup_metrics_dir
+      - not offsite_backup_script_path.startswith(offsite_backup_metrics_dir ~ '/')
+      - not offsite_backup_metrics_dir.startswith(offsite_backup_script_path ~ '/')
+    fail_msg: Off-site backup controller script must not overlap the source mountpoint or managed directories.
+
+- name: Validate off-site backup restore verification boundaries
+  when: offsite_backup_action == 'restore-verify'
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_restore_expected_manifest is string
+      - offsite_backup_restore_expected_manifest | trim | length > 0
+      - offsite_backup_restore_expected_manifest is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+      - offsite_backup_restore_expected_manifest.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_restore_target_dir != offsite_backup_source_mountpoint
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+      - not offsite_backup_source_mountpoint.startswith(offsite_backup_restore_target_dir ~ '/')
+      - offsite_backup_restore_target_dir != offsite_backup_config_dir
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_config_dir ~ '/')
+      - not offsite_backup_config_dir.startswith(offsite_backup_restore_target_dir ~ '/')
+      - offsite_backup_restore_target_dir != offsite_backup_state_dir
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_state_dir ~ '/')
+      - not offsite_backup_state_dir.startswith(offsite_backup_restore_target_dir ~ '/')
+      - offsite_backup_restore_target_dir != offsite_backup_cache_dir
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_cache_dir ~ '/')
+      - not offsite_backup_cache_dir.startswith(offsite_backup_restore_target_dir ~ '/')
+      - offsite_backup_restore_target_dir != offsite_backup_runtime_dir
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_runtime_dir ~ '/')
+      - not offsite_backup_runtime_dir.startswith(offsite_backup_restore_target_dir ~ '/')
+      - offsite_backup_restore_target_dir != offsite_backup_rclone_dir
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_rclone_dir ~ '/')
+      - not offsite_backup_rclone_dir.startswith(offsite_backup_restore_target_dir ~ '/')
+      - offsite_backup_restore_target_dir != offsite_backup_metrics_dir
+      - not offsite_backup_restore_target_dir.startswith(offsite_backup_metrics_dir ~ '/')
+      - not offsite_backup_metrics_dir.startswith(offsite_backup_restore_target_dir ~ '/')
+    fail_msg: Off-site backup restore verification requires an owner-only manifest file and a target disjoint from all managed paths.

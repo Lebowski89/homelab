@@ -1,34 +1,91 @@
 ---
-- name: Initialize encrypted off-site backup repository
+- name: Initialize encrypted off-site backup repository in hardened transient unit
   when:
     - offsite_backup_action == 'init'
     - not ansible_check_mode
   become: true
-  become_user: "{{ offsite_backup_user }}"
   ansible.builtin.command:
-    argv:
-      - "{{ offsite_backup_script_path }}"
-      - --config
-      - "{{ offsite_backup_config_dir }}/policy.json"
-      - init
-      - --confirm-empty-target
+    argv: >-
+      {{
+        [
+          'systemd-run',
+          '--wait',
+          '--collect',
+          '--pipe',
+          '--quiet',
+          '--property=User=' ~ offsite_backup_user,
+          '--property=Group=' ~ offsite_backup_group,
+          '--property=UMask=0077',
+          '--property=NoNewPrivileges=yes',
+          '--property=CapabilityBoundingSet=',
+          '--property=AmbientCapabilities=',
+          '--property=PrivateTmp=yes',
+          '--property=PrivateMounts=yes',
+          '--property=ProtectSystem=strict',
+          '--property=ProtectHome=yes',
+          '--property=ProtectKernelTunables=yes',
+          '--property=ProtectKernelModules=yes',
+          '--property=ProtectControlGroups=yes',
+          '--property=RestrictSUIDSGID=yes',
+          '--property=LockPersonality=yes',
+          '--property=DevicePolicy=closed',
+          '--property=ReadOnlyPaths=' ~ offsite_backup_config_dir,
+          '--property=ReadWritePaths=' ~ (
+            [
+              offsite_backup_state_dir,
+              offsite_backup_cache_dir,
+              offsite_backup_metrics_dir
+            ] | join(' ')
+          ),
+          '--property=InaccessiblePaths=-' ~ offsite_backup_source_mountpoint
+          ~ ' -/etc/app-state-backup -/etc/restic -/var/backups'
+          ~ ' -/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote',
+          '--property=RuntimeDirectory=offsite-backup',
+          '--property=RuntimeDirectoryMode=0700',
+          '--property=CacheDirectory=offsite-backup',
+          '--property=CacheDirectoryMode=0700',
+          '--property=Environment=RESTIC_CACHE_DIR=' ~ offsite_backup_cache_dir,
+          '--property=TimeoutStartSec='
+          ~ (
+            ([offsite_backup_probe_timeout_seconds | int, 120] | max) + 300
+          ) ~ 's',
+          '--',
+          offsite_backup_script_path,
+          '--config',
+          offsite_backup_config_dir ~ '/policy.json',
+          'init',
+          '--confirm-empty-target'
+        ]
+      }}
   register: offsite_backup_init_result
   changed_when: "'OFFSITE_BACKUP_RESULT=INITIALIZED ' in (offsite_backup_init_result.stdout | default(''))"
 
-- name: Run encrypted off-site backup
+- name: Run encrypted complete off-site backup
   when:
     - offsite_backup_action == 'backup'
+    - offsite_backup_backup_mode == 'complete'
     - not ansible_check_mode
   become: true
-  become_user: "{{ offsite_backup_user }}"
   ansible.builtin.command:
     argv:
-      - "{{ offsite_backup_script_path }}"
-      - --config
-      - "{{ offsite_backup_config_dir }}/policy.json"
-      - backup
-      - --mode
-      - "{{ offsite_backup_backup_mode }}"
+      - systemctl
+      - start
+      - --wait
+      - "{{ offsite_backup_unit_prefix }}-backup.service"
+  changed_when: true
+
+- name: Run encrypted pilot off-site backup
+  when:
+    - offsite_backup_action == 'backup'
+    - offsite_backup_backup_mode == 'pilot'
+    - not ansible_check_mode
+  become: true
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - start
+      - --wait
+      - "{{ offsite_backup_unit_prefix }}-pilot-backup.service"
   changed_when: true
 
 - name: Check encrypted off-site backup repository integrity
@@ -36,27 +93,68 @@
     - offsite_backup_action == 'check'
     - not ansible_check_mode
   become: true
-  become_user: "{{ offsite_backup_user }}"
   ansible.builtin.command:
     argv:
-      - "{{ offsite_backup_script_path }}"
-      - --config
-      - "{{ offsite_backup_config_dir }}/policy.json"
-      - check
+      - systemctl
+      - start
+      - --wait
+      - "{{ offsite_backup_unit_prefix }}-check.service"
   changed_when: false
 
-- name: Verify encrypted off-site backup restore
+- name: Verify encrypted off-site backup restore in hardened transient unit
   when:
     - offsite_backup_action == 'restore-verify'
     - not ansible_check_mode
   become: true
-  become_user: "{{ offsite_backup_user }}"
   no_log: true
   diff: false
   ansible.builtin.command:
     argv: >-
       {{
         [
+          'systemd-run',
+          '--wait',
+          '--collect',
+          '--pipe',
+          '--quiet',
+          '--property=User=' ~ offsite_backup_user,
+          '--property=Group=' ~ offsite_backup_group,
+          '--property=UMask=0077',
+          '--property=NoNewPrivileges=yes',
+          '--property=CapabilityBoundingSet=',
+          '--property=AmbientCapabilities=',
+          '--property=PrivateTmp=yes',
+          '--property=PrivateMounts=yes',
+          '--property=ProtectSystem=strict',
+          '--property=ProtectHome=yes',
+          '--property=ProtectKernelTunables=yes',
+          '--property=ProtectKernelModules=yes',
+          '--property=ProtectControlGroups=yes',
+          '--property=RestrictSUIDSGID=yes',
+          '--property=LockPersonality=yes',
+          '--property=DevicePolicy=closed',
+          '--property=ReadOnlyPaths=' ~ (
+            offsite_backup_config_dir ~ ' ' ~ offsite_backup_restore_expected_manifest
+          ),
+          '--property=ReadWritePaths=' ~ (
+            [
+              offsite_backup_state_dir,
+              offsite_backup_cache_dir,
+              offsite_backup_metrics_dir,
+              offsite_backup_restore_target_dir
+            ] | join(' ')
+          ),
+          '--property=InaccessiblePaths=-' ~ offsite_backup_source_mountpoint
+          ~ ' -/etc/app-state-backup -/etc/restic -/var/backups'
+          ~ ' -/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote',
+          '--property=RuntimeDirectory=offsite-backup',
+          '--property=RuntimeDirectoryMode=0700',
+          '--property=CacheDirectory=offsite-backup',
+          '--property=CacheDirectoryMode=0700',
+          '--property=Environment=RESTIC_CACHE_DIR=' ~ offsite_backup_cache_dir,
+          '--property=TimeoutStartSec='
+          ~ ((offsite_backup_restore_timeout_seconds | int) + 300) ~ 's',
+          '--',
           offsite_backup_script_path,
           '--config',
           offsite_backup_config_dir ~ '/policy.json',
@@ -64,12 +162,10 @@
           '--snapshot-id',
           offsite_backup_restore_snapshot_id,
           '--target',
-          offsite_backup_restore_target_dir
-        ] + (
-          ['--expected-manifest', offsite_backup_restore_expected_manifest]
-          if offsite_backup_restore_expected_manifest | length > 0
-          else []
-        )
+          offsite_backup_restore_target_dir,
+          '--expected-manifest',
+          offsite_backup_restore_expected_manifest
+        ]
       }}
   changed_when: true
 

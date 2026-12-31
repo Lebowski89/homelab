@@ -66,8 +66,25 @@
           offsite_backup_restic_version_result.stdout
           | regex_search('[0-9]+[.][0-9]+[.][0-9]+')
         )
-        is version('0.17.1', '>=')
-    fail_msg: Off-site backups require Restic 0.17.1 or newer for differentiated repository and password failure exit codes.
+        is version('0.18.0', '>=')
+    fail_msg: Off-site backups require Restic 0.18.0 or newer for differentiated exit codes and restore xattr exclusion support.
+
+- name: Query Restic restore help
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - "{{ offsite_backup_restic_path }}"
+      - restore
+      - --help
+  register: offsite_backup_restic_restore_help_result
+  changed_when: false
+
+- name: Require Restic restore xattr exclusion support
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - "'--exclude-xattr' in offsite_backup_restic_restore_help_result.stdout"
+    fail_msg: Off-site backups require Restic restore --exclude-xattr support.
 
 - name: Query installed rclone version
   when: not ansible_check_mode
@@ -78,6 +95,37 @@
   register: offsite_backup_rclone_version_result
   changed_when: false
 
+- name: Check active off-site backup systemd units
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - "{{ offsite_backup_unit }}"
+  loop:
+    - "{{ offsite_backup_unit_prefix }}-backup.service"
+    - "{{ offsite_backup_unit_prefix }}-pilot-backup.service"
+    - "{{ offsite_backup_unit_prefix }}-check.service"
+  loop_control:
+    loop_var: offsite_backup_unit
+    label: offsite-backup-unit-state
+  register: offsite_backup_unit_states
+  changed_when: false
+  failed_when: false
+
+- name: Refuse off-site backup setup while operations are active
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - >-
+        offsite_backup_unit_state.stdout | default('') | trim
+        not in ['active', 'activating']
+    fail_msg: An off-site backup systemd operation is active; refusing configuration update.
+  loop: "{{ offsite_backup_unit_states.results }}"
+  loop_control:
+    loop_var: offsite_backup_unit_state
+    label: offsite-backup-unit-state
+
 - name: Create immutable off-site backup configuration directory
   ansible.builtin.file:
     path: "{{ offsite_backup_config_dir }}"
@@ -85,22 +133,52 @@
     owner: root
     group: "{{ offsite_backup_group }}"
     mode: "0750"
+    follow: false
 
-- name: Create private off-site backup state directories
+- name: Create private off-site backup state root directory
   ansible.builtin.file:
-    path: "{{ offsite_backup_directory }}"
+    path: "{{ offsite_backup_state_dir }}"
     state: directory
     owner: "{{ offsite_backup_user }}"
     group: "{{ offsite_backup_group }}"
     mode: "0700"
-  loop:
-    - "{{ offsite_backup_state_dir }}"
-    - "{{ offsite_backup_state_dir }}/state"
-    - "{{ offsite_backup_state_dir }}/state/receipts"
-    - "{{ offsite_backup_rclone_dir }}"
-    - "{{ offsite_backup_cache_dir }}"
-  loop_control:
-    loop_var: offsite_backup_directory
+    follow: false
+
+- name: Create private off-site backup state directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_state_dir }}/state"
+    state: directory
+    owner: "{{ offsite_backup_user }}"
+    group: "{{ offsite_backup_group }}"
+    mode: "0700"
+    follow: false
+
+- name: Create private off-site backup receipts directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_state_dir }}/state/receipts"
+    state: directory
+    owner: "{{ offsite_backup_user }}"
+    group: "{{ offsite_backup_group }}"
+    mode: "0700"
+    follow: false
+
+- name: Create private off-site backup rclone directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_rclone_dir }}"
+    state: directory
+    owner: "{{ offsite_backup_user }}"
+    group: "{{ offsite_backup_group }}"
+    mode: "0700"
+    follow: false
+
+- name: Create private off-site backup cache directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_cache_dir }}"
+    state: directory
+    owner: "{{ offsite_backup_user }}"
+    group: "{{ offsite_backup_group }}"
+    mode: "0700"
+    follow: false
 
 - name: Create off-site backup metrics directory
   ansible.builtin.file:
@@ -109,6 +187,34 @@
     owner: "{{ offsite_backup_user }}"
     group: "{{ offsite_backup_group }}"
     mode: "0755"
+    follow: false
+
+- name: Resolve off-site backup user account identity
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - getent
+      - passwd
+      - "{{ offsite_backup_user }}"
+  register: offsite_backup_user_identity_result
+  changed_when: false
+
+- name: Resolve off-site backup group identity
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - getent
+      - group
+      - "{{ offsite_backup_group }}"
+  register: offsite_backup_group_identity_result
+  changed_when: false
+
+- name: Record off-site backup account numeric identities
+  when: not ansible_check_mode
+  ansible.builtin.set_fact:
+    offsite_backup_user_uid: "{{ offsite_backup_user_identity_result.stdout.split(':')[2] | int }}"
+    offsite_backup_user_gid: "{{ offsite_backup_user_identity_result.stdout.split(':')[3] | int }}"
+    offsite_backup_group_gid: "{{ offsite_backup_group_identity_result.stdout.split(':')[2] | int }}"
 
 - name: Inspect existing rclone configuration
   ansible.builtin.stat:
@@ -136,6 +242,7 @@
     offsite_backup_resolved_rclone_client_secret: ""
     offsite_backup_resolved_rclone_token: ""
     offsite_backup_resolved_selection: ""
+    offsite_backup_resolved_pilot_selection: ""
 
 - name: Resolve off-site backup repository password through controller Infisical parameters
   when: not ansible_check_mode
@@ -245,6 +352,28 @@
       }}
   delegate_to: "{{ services_controller_host }}"
 
+- name: Resolve off-site backup pilot selection allowlist through controller
+  when:
+    - not ansible_check_mode
+    - offsite_backup_pilot_selection_source == 'infisical'
+  no_log: true
+  diff: false
+  ansible.builtin.set_fact:
+    offsite_backup_resolved_pilot_selection: >-
+      {{
+        lookup(
+          'infisical.vault.read_secrets',
+          **(
+            hostvars[services_controller_host].infisical_lookup_default_params
+            | combine({
+              'path': offsite_backup_pilot_selection_secret.path,
+              'secret_name': offsite_backup_pilot_selection_secret.name
+            })
+          )
+        ).value
+      }}
+  delegate_to: "{{ services_controller_host }}"
+
 - name: Build deterministic check-mode repository password
   when: ansible_check_mode
   no_log: true
@@ -273,6 +402,15 @@
   diff: false
   ansible.builtin.set_fact:
     offsite_backup_resolved_selection: '{"version":1,"entries":["CHECK_MODE_SELECTION_ENTRY"]}'
+
+- name: Build deterministic check-mode pilot selection allowlist
+  when:
+    - ansible_check_mode
+    - offsite_backup_pilot_selection_source == 'infisical'
+  no_log: true
+  diff: false
+  ansible.builtin.set_fact:
+    offsite_backup_resolved_pilot_selection: '{"version":1,"entries":["CHECK_MODE_PILOT_SELECTION_ENTRY"]}'
 
 - name: Validate resolved repository password
   no_log: true
@@ -314,29 +452,97 @@
       - offsite_backup_resolved_selection | length > 0
     fail_msg: Off-site backup selection allowlist resolution returned an empty value.
 
-- name: Install immutable repository endpoint file
+- name: Validate resolved pilot selection allowlist
+  when: offsite_backup_pilot_selection_source == 'infisical'
+  no_log: true
+  diff: false
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_resolved_pilot_selection is string
+      - offsite_backup_resolved_pilot_selection | length > 0
+    fail_msg: Off-site backup pilot selection allowlist resolution returned an empty value.
+
+- name: Inspect existing selection allowlist file
+  no_log: true
+  diff: false
+  ansible.builtin.stat:
+    path: "{{ offsite_backup_selection_file }}"
+    follow: false
+  register: offsite_backup_selection_stat
+
+- name: Validate existing selection allowlist file is a regular file
+  no_log: true
+  diff: false
+  ansible.builtin.assert:
+    that:
+      - >-
+        not offsite_backup_selection_stat.stat.exists
+        or (
+          offsite_backup_selection_stat.stat.isreg | default(false)
+          and not offsite_backup_selection_stat.stat.islnk | default(false)
+        )
+    fail_msg: Off-site backup selection allowlist must be a regular non-symlink file.
+
+- name: Inspect existing pilot selection allowlist file
+  no_log: true
+  diff: false
+  ansible.builtin.stat:
+    path: "{{ offsite_backup_pilot_selection_file }}"
+    follow: false
+  register: offsite_backup_pilot_selection_stat
+
+- name: Validate existing pilot selection allowlist file is a regular file
+  no_log: true
+  diff: false
+  ansible.builtin.assert:
+    that:
+      - >-
+        not offsite_backup_pilot_selection_stat.stat.exists
+        or (
+          offsite_backup_pilot_selection_stat.stat.isreg | default(false)
+          and not offsite_backup_pilot_selection_stat.stat.islnk | default(false)
+        )
+    fail_msg: Off-site backup pilot selection allowlist must be a regular non-symlink file.
+
+- name: Inspect existing off-site backup configuration applier helper
+  no_log: true
+  diff: false
+  ansible.builtin.stat:
+    path: "{{ offsite_backup_script_path }}.apply-config"
+    follow: false
+  register: offsite_backup_apply_helper_stat
+
+- name: Validate existing off-site backup configuration applier helper is a regular file
+  no_log: true
+  diff: false
+  ansible.builtin.assert:
+    that:
+      - >-
+        not offsite_backup_apply_helper_stat.stat.exists
+        or (
+          offsite_backup_apply_helper_stat.stat.isreg | default(false)
+          and not offsite_backup_apply_helper_stat.stat.islnk | default(false)
+        )
+    fail_msg: Existing off-site backup configuration applier helper must be a regular non-symlink file.
+
+- name: Install off-site backup configuration applier helper
+  when: not ansible_check_mode
   no_log: true
   diff: false
   ansible.builtin.copy:
-    content: "{{ offsite_backup_repository }}\n"
-    dest: "{{ offsite_backup_config_dir }}/repository"
+    src: offsite-backup-apply-config.py
+    dest: "{{ offsite_backup_script_path }}.apply-config"
     owner: root
-    group: "{{ offsite_backup_group }}"
-    mode: "0640"
+    group: root
+    mode: "0700"
+    follow: false
 
-- name: Install immutable repository password file
+- name: Build off-site backup configuration apply plan
+  when: not ansible_check_mode
   no_log: true
   diff: false
-  ansible.builtin.copy:
-    content: "{{ offsite_backup_resolved_password }}"
-    dest: "{{ offsite_backup_config_dir }}/repository.password"
-    owner: root
-    group: "{{ offsite_backup_group }}"
-    mode: "0640"
-
-- name: Install immutable off-site backup policy file
-  ansible.builtin.copy:
-    content: >-
+  vars:
+    offsite_backup_policy_json: >-
       {{
         {
           'schema_version': 1,
@@ -345,6 +551,7 @@
           'rclone_config_file': offsite_backup_rclone_config_file,
           'rclone_remote_name': offsite_backup_rclone_remote_name,
           'selection_file': offsite_backup_selection_file,
+          'pilot_selection_file': offsite_backup_pilot_selection_file,
           'state_dir': offsite_backup_state_dir,
           'cache_dir': offsite_backup_cache_dir,
           'runtime_dir': offsite_backup_runtime_dir,
@@ -375,83 +582,127 @@
           'rclone_low_level_retries': offsite_backup_rclone_low_level_retries | int
         } | to_nice_json
       }}
-    dest: "{{ offsite_backup_config_dir }}/policy.json"
-    owner: root
-    group: "{{ offsite_backup_group }}"
-    mode: "0640"
-
-- name: Inspect existing selection allowlist file
-  ansible.builtin.stat:
-    path: "{{ offsite_backup_selection_file }}"
-    follow: false
-  register: offsite_backup_selection_stat
-
-- name: Validate existing selection allowlist file is a regular file
-  ansible.builtin.assert:
-    that:
-      - >-
-        not offsite_backup_selection_stat.stat.exists
-        or (
-          offsite_backup_selection_stat.stat.isreg | default(false)
-          and not offsite_backup_selection_stat.stat.islnk | default(false)
+    offsite_backup_rclone_config_content: >-
+      {{
+        lookup('template', 'offsite-backup-rclone.conf.j2')
+        if (
+          not offsite_backup_rclone_config_stat.stat.exists
+          or offsite_backup_rclone_reseed_config
         )
-    fail_msg: Off-site backup selection allowlist must be a regular non-symlink file.
+        else ''
+      }}
+  ansible.builtin.set_fact:
+    offsite_backup_apply_plan: >-
+      {{
+        {
+          'state_dir': offsite_backup_state_dir,
+          'files': [
+            {
+              'path': offsite_backup_config_dir ~ '/repository',
+              'content': offsite_backup_repository ~ '\n',
+              'uid': 0,
+              'gid': offsite_backup_group_gid | int,
+              'mode': '0640',
+              'privileged': true
+            },
+            {
+              'path': offsite_backup_config_dir ~ '/repository.password',
+              'content': offsite_backup_resolved_password,
+              'uid': 0,
+              'gid': offsite_backup_group_gid | int,
+              'mode': '0640',
+              'privileged': true
+            },
+            {
+              'path': offsite_backup_config_dir ~ '/policy.json',
+              'content': offsite_backup_policy_json ~ '\n',
+              'uid': 0,
+              'gid': offsite_backup_group_gid | int,
+              'mode': '0640',
+              'privileged': true
+            }
+          ]
+          + (
+            [
+              {
+                'path': offsite_backup_selection_file,
+                'content': (
+                  lookup('file', offsite_backup_selection_local_file, rstrip=False)
+                  if offsite_backup_selection_source == 'local_file'
+                  else offsite_backup_resolved_selection
+                ),
+                'uid': 0,
+                'gid': offsite_backup_group_gid | int,
+                'mode': '0640',
+                'privileged': true
+              }
+            ]
+            if offsite_backup_selection_source in ['local_file', 'infisical']
+            else []
+          )
+          + (
+            [
+              {
+                'path': offsite_backup_pilot_selection_file,
+                'content': (
+                  lookup('file', offsite_backup_pilot_selection_local_file, rstrip=False)
+                  if offsite_backup_pilot_selection_source == 'local_file'
+                  else offsite_backup_resolved_pilot_selection
+                ),
+                'uid': 0,
+                'gid': offsite_backup_group_gid | int,
+                'mode': '0640',
+                'privileged': true
+              }
+            ]
+            if offsite_backup_pilot_selection_source in ['local_file', 'infisical']
+            else []
+          )
+          + [
+            {
+              'path': offsite_backup_rclone_config_file,
+              'content': offsite_backup_rclone_config_content,
+              'uid': offsite_backup_user_uid | int,
+              'gid': offsite_backup_group_gid | int,
+              'mode': '0600',
+              'privileged': false,
+              'only_if_absent_or_reseed': true,
+              'reseed': offsite_backup_rclone_reseed_config | bool
+            },
+            {
+              'path': offsite_backup_script_path,
+              'content': lookup('file', role_path ~ '/files/offsite-backup.py', rstrip=False),
+              'uid': 0,
+              'gid': 0,
+              'mode': '0755',
+              'privileged': true
+            }
+          ]
+        }
+      }}
 
-- name: Copy operator-supplied local selection allowlist
-  when:
-    - offsite_backup_selection_source == 'local_file'
-    - not ansible_check_mode
+- name: Apply off-site backup configuration atomically under host operation lock
+  when: not ansible_check_mode
   no_log: true
   diff: false
-  ansible.builtin.copy:
-    src: "{{ offsite_backup_selection_local_file }}"
-    dest: "{{ offsite_backup_selection_file }}"
-    owner: root
-    group: "{{ offsite_backup_group }}"
-    mode: "0640"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "{{ offsite_backup_script_path }}.apply-config"
+    stdin: "{{ offsite_backup_apply_plan | to_json }}"
+    stdin_add_newline: false
+  register: offsite_backup_apply_result
+  changed_when: >-
+    '"changed":true' in (
+      offsite_backup_apply_result.stdout | default('') | replace(' ', '')
+    )
 
-- name: Install Infisical selection allowlist
-  when: offsite_backup_selection_source == 'infisical'
-  no_log: true
-  diff: false
-  ansible.builtin.copy:
-    content: "{{ offsite_backup_resolved_selection }}"
-    dest: "{{ offsite_backup_selection_file }}"
-    owner: root
-    group: "{{ offsite_backup_group }}"
-    mode: "0640"
-
-- name: Install rclone configuration for off-site backup
-  when:
-    - not offsite_backup_rclone_config_stat.stat.exists or offsite_backup_rclone_reseed_config
-  no_log: true
-  diff: false
-  ansible.builtin.template:
-    src: offsite-backup-rclone.conf.j2
-    dest: "{{ offsite_backup_rclone_config_file }}"
-    owner: "{{ offsite_backup_user }}"
-    group: "{{ offsite_backup_group }}"
-    mode: "0600"
-
-- name: Preserve refreshed rclone configuration and enforce ownership and mode
-  when:
-    - offsite_backup_rclone_config_stat.stat.exists
-    - not offsite_backup_rclone_reseed_config
-  ansible.builtin.file:
-    path: "{{ offsite_backup_rclone_config_file }}"
-    state: file
-    owner: "{{ offsite_backup_user }}"
-    group: "{{ offsite_backup_group }}"
-    mode: "0600"
-    follow: false
-
-- name: Install off-site backup controller
-  ansible.builtin.copy:
-    src: offsite-backup.py
-    dest: "{{ offsite_backup_script_path }}"
-    owner: root
-    group: root
-    mode: "0755"
+- name: Report deferred off-site backup configuration apply in check mode
+  when: ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      Check mode: off-site backup configuration files, credentials, and controller
+      were not modified.
 
 - name: Inspect existing off-site backup metrics file
   ansible.builtin.stat:
@@ -531,6 +782,7 @@
     group: "{{ offsite_backup_group }}"
     mode: "0644"
     force: false
+    follow: false
 
 - name: Install off-site backup service units
   ansible.builtin.template:
@@ -539,8 +791,10 @@
     owner: root
     group: root
     mode: "0644"
+    follow: false
   loop:
     - backup
+    - pilot-backup
     - check
   loop_control:
     loop_var: offsite_backup_operation
@@ -553,6 +807,7 @@
     owner: root
     group: root
     mode: "0644"
+    follow: false
   loop:
     - backup
     - check

@@ -45,6 +45,13 @@ offsite_backup_selection_secret:
   path: ""
   name: ""
 
+offsite_backup_pilot_selection_source: "host_file"
+offsite_backup_pilot_selection_file: "{{ offsite_backup_config_dir }}/pilot-selection.json"
+offsite_backup_pilot_selection_local_file: ""
+offsite_backup_pilot_selection_secret:
+  path: ""
+  name: ""
+
 offsite_backup_password_secret:
   path: "/Restic/OffsiteBackup"
   name: "REPOSITORY_PASSWORD"

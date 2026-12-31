@@ -10,7 +10,9 @@ User={{ offsite_backup_user }}
 Group={{ offsite_backup_group }}
 UMask=0077
 RuntimeDirectory=offsite-backup
+RuntimeDirectoryMode=0700
 CacheDirectory=offsite-backup
+CacheDirectoryMode=0700
 Environment=RESTIC_CACHE_DIR={{ offsite_backup_cache_dir }}
 NoNewPrivileges=yes
 CapabilityBoundingSet=
@@ -25,13 +27,17 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 DevicePolicy=closed
+{% if offsite_backup_operation != 'check' %}
 DeviceAllow=/dev/zfs r
+{% endif %}
 ReadOnlyPaths={{ offsite_backup_config_dir }}
+{% if offsite_backup_operation != 'check' %}
 ReadOnlyPaths=-{{ offsite_backup_source_mountpoint }}
+{% endif %}
 ReadWritePaths={{ offsite_backup_state_dir }} {{ offsite_backup_cache_dir }} {{ offsite_backup_metrics_dir }}
 InaccessiblePaths=-/etc/app-state-backup -/etc/restic -/var/backups -/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=6
-TimeoutStartSec={{ (offsite_backup_backup_timeout_seconds if offsite_backup_operation == 'backup' else offsite_backup_check_timeout_seconds) + 300 }}s
-ExecStart={{ offsite_backup_script_path }} --config {{ offsite_backup_config_dir }}/policy.json {{ 'backup --mode ' ~ offsite_backup_backup_mode if offsite_backup_operation == 'backup' else 'check' }}
+TimeoutStartSec={{ (offsite_backup_backup_timeout_seconds if offsite_backup_operation in ['backup', 'pilot-backup'] else offsite_backup_check_timeout_seconds) + 300 }}s
+ExecStart={{ offsite_backup_script_path }} --config {{ offsite_backup_config_dir }}/policy.json {% if offsite_backup_operation == 'backup' %}backup --mode complete{% elif offsite_backup_operation == 'pilot-backup' %}backup --mode pilot{% else %}check{% endif %}

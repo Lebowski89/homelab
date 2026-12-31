@@ -6,17 +6,20 @@ import copy
 import dataclasses
 import fcntl
 import fnmatch
-import grp
 import hashlib
 import importlib.util
+import io
 import json
 import logging
 import os
-import pwd
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import time
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +30,7 @@ from jinja2 import Environment, StrictUndefined
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "ansible/roles/offsite_backup"
 SCRIPT = ROLE / "files/offsite-backup.py"
+APPLY_HELPER = ROLE / "files/offsite-backup-apply-config.py"
 DEFAULTS = ROLE / "defaults/main.yml"
 SETUP_TASKS = ROLE / "tasks/setup.yml"
 VALIDATE_TASKS = ROLE / "tasks/validate.yml"
@@ -63,6 +67,13 @@ def load_controller():
     return module
 
 
+def load_apply_helper():
+    spec = importlib.util.spec_from_file_location("offsite_backup_apply_config", APPLY_HELPER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def write_text(path: Path, content: str, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
@@ -79,6 +90,9 @@ def build_environment(
     selection_entries=("approved_dir", "standalone.txt"),
     selection_content=None,
     selection_mode=0o640,
+    pilot_selection_entries=None,
+    pilot_selection_content=None,
+    pilot_selection_mode=0o640,
     password_content="SYNTHETIC_REPOSITORY_PASSWORD_a1b2c3",
     rclone_config_content=None,
     expected_repository_id=HEX_A,
@@ -112,6 +126,9 @@ def build_environment(
     password_file = config_dir / "repository.password"
     rclone_config_file = state_dir / "rclone" / "rclone.conf"
     selection_file = config_dir / "selection.json"
+    pilot_selection_file = config_dir / "pilot-selection.json"
+    if pilot_selection_entries is None:
+        pilot_selection_entries = selection_entries
     write_text(repository_file, REPOSITORY_ENDPOINT + "\n", 0o640)
     write_text(password_file, password_content, 0o640)
     if rclone_config_content is None:
@@ -129,6 +146,9 @@ def build_environment(
     if selection_content is None:
         selection_content = json.dumps({"version": 1, "entries": list(selection_entries)})
     write_text(selection_file, selection_content, selection_mode)
+    if pilot_selection_content is None:
+        pilot_selection_content = json.dumps({"version": 1, "entries": list(pilot_selection_entries)})
+    write_text(pilot_selection_file, pilot_selection_content, pilot_selection_mode)
     mountinfo = tmp_path / "mountinfo"
     mountinfo.write_text(f"4242 1 0:50 / {mount} rw,relatime shared:1 - zfs {source_dataset} rw,noatime\n")
     policy = {
@@ -138,6 +158,7 @@ def build_environment(
         "rclone_config_file": str(rclone_config_file),
         "rclone_remote_name": REMOTE_NAME,
         "selection_file": str(selection_file),
+        "pilot_selection_file": str(pilot_selection_file),
         "state_dir": str(state_dir),
         "cache_dir": str(cache_dir),
         "runtime_dir": str(runtime_dir),
@@ -182,6 +203,9 @@ def build_environment(
         password_file=password_file,
         rclone_config_file=rclone_config_file,
         selection_file=selection_file,
+        pilot_selection_file=pilot_selection_file,
+        selection_entries=tuple(selection_entries),
+        pilot_selection_entries=tuple(pilot_selection_entries),
         mountinfo=mountinfo,
         policy=policy,
         policy_file=policy_file,
@@ -216,6 +240,46 @@ def install_identity_execute(controller, monkeypatch, env, **kwargs):
     return calls
 
 
+def selection_sha256(entries):
+    canonical = json.dumps(sorted(entries), separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def default_snapshot_paths(env, entries=None):
+    selected = env.selection_entries if entries is None else entries
+    return [str(env.mount / entry) for entry in sorted(selected)]
+
+
+def snapshot_tags(env, *, mode="complete", state=None, run="x", selection=None, extra=(), omit=()):
+    entries = env.selection_entries if selection is None else selection
+    tags = ["offsite-backup", f"mode:{mode}"]
+    if state is not None:
+        tags.append(f"state:{state}")
+    if run is not None:
+        tags.append(f"run:{run}")
+    if selection is not None:
+        if isinstance(selection, str):
+            tags.append(selection if selection.startswith("selection:") else f"selection:{selection}")
+        else:
+            tags.append(f"selection:{selection_sha256(entries)[:16]}")
+    else:
+        tags.append(f"selection:{selection_sha256(entries)[:16]}")
+    tags.extend(extra)
+    for tag in omit:
+        if tag in tags:
+            tags.remove(tag)
+    return tags
+
+
+def snapshot_record(env, *, mode="complete", state="complete", run="x", selection=None, extra=(), omit=(), paths=None, tags=None):
+    if tags is None:
+        tags = snapshot_tags(env, mode=mode, state=state, run=run, selection=selection, extra=extra, omit=omit)
+    if paths is None:
+        entries = env.selection_entries if selection is None else selection
+        paths = default_snapshot_paths(env, entries)
+    return {"tags": tags, "paths": list(paths)}
+
+
 def default_backup_output(snapshot_id=HEX_B, total=1000, added=250):
     return (
         json.dumps({"message_type": "status", "percent_done": 0.5})
@@ -243,9 +307,13 @@ class FakeRestic:
         probe_sequence=None,
         backup_error=None,
         backup_output=None,
+        backup_callback=None,
         candidate_tags=None,
+        candidate_paths=None,
         tag_error=None,
         promoted_records=None,
+        promoted_tags=None,
+        promoted_paths=None,
         check_error=None,
         restore_error=None,
         restore_callback=None,
@@ -258,21 +326,43 @@ class FakeRestic:
         self.probe_sequence = list(probe_sequence or [])
         self.backup_error = backup_error
         self.backup_output = backup_output
+        self.backup_callback = backup_callback
         self.candidate_tags = candidate_tags
+        self.candidate_paths = candidate_paths
         self.tag_error = tag_error
         self.promoted_records = promoted_records
+        self.promoted_tags = promoted_tags
+        self.promoted_paths = promoted_paths
         self.check_error = check_error
         self.restore_error = restore_error
         self.restore_callback = restore_callback
         self.snapshot_records = snapshot_records or {}
         self.calls = []
         self.run_id = None
+        self.backup_mode = None
+        self.backup_tag = None
+        self.backup_selection_tag = None
+        self.backup_paths = None
         self.backup_args = None
         self.paths_content = None
         self.tag_args = None
         self.check_args = None
         self.restore_args = None
         self.promoted_query_args = None
+        self.default_paths = tuple(default_snapshot_paths(env))
+
+    def _default_tags(self, *, state=None, candidate=False, mode=None):
+        actual_mode = mode or self.backup_mode or "complete"
+        selection_tag = self.backup_selection_tag or f"selection:{selection_sha256(self.env.selection_entries)[:16]}"
+        tags = ["offsite-backup", f"mode:{actual_mode}"]
+        if candidate:
+            tags.append("candidate")
+        if state is not None:
+            tags.append(f"state:{state}")
+        if self.run_id:
+            tags.append(f"run:{self.run_id}")
+        tags.append(selection_tag)
+        return tags
 
     def __call__(self, policy, *args, timeout):
         self.calls.append((args, timeout))
@@ -290,11 +380,23 @@ class FakeRestic:
             if self.backup_error is not None:
                 raise self.backup_error
             tag = args[args.index("--tag") + 1]
-            run_parts = [part for part in tag.split(",") if part.startswith("run:")]
+            self.backup_tag = tag
+            tag_parts = tag.split(",")
+            mode_parts = [part for part in tag_parts if part.startswith("mode:")]
+            if mode_parts:
+                self.backup_mode = mode_parts[0].split(":", 1)[1]
+            run_parts = [part for part in tag_parts if part.startswith("run:")]
             if run_parts:
                 self.run_id = run_parts[0].split(":", 1)[1]
+            selection_parts = [part for part in tag_parts if part.startswith("selection:")]
+            if selection_parts:
+                self.backup_selection_tag = selection_parts[0]
             paths_value = Path(args[args.index("--files-from-verbatim") + 1])
             self.paths_content = paths_value.read_text() if paths_value.exists() else None
+            if self.paths_content is not None:
+                self.backup_paths = tuple(line for line in self.paths_content.splitlines() if line)
+            if self.backup_callback is not None:
+                self.backup_callback(self)
             if self.backup_output is not None:
                 return self.backup_output
             return default_backup_output(self.candidate_id)
@@ -309,23 +411,43 @@ class FakeRestic:
                 if self.promoted_records is not None:
                     return json.dumps(self.promoted_records).encode()
                 tag = args[args.index("--tag") + 1]
-                mode = tag.split(",")[0].split(":", 1)[1]
-                tags = ["offsite-backup", f"state:{mode}"]
-                if self.run_id:
-                    tags.append(f"run:{self.run_id}")
-                return json.dumps([{"id": self.promoted_id, "tags": tags}]).encode()
-            selector = args[2]
-            if selector == self.candidate_id and self.candidate_tags is not None:
-                tags = self.candidate_tags
-            elif selector in self.snapshot_records:
-                tags = self.snapshot_records[selector]
+                mode = next(part.split(":", 1)[1] for part in tag.split(",") if part.startswith("state:"))
+                if callable(self.promoted_tags):
+                    tags = self.promoted_tags(self)
+                elif self.promoted_tags is not None:
+                    tags = self.promoted_tags
+                else:
+                    tags = self._default_tags(state=mode, mode=mode)
+                paths = self.promoted_paths if self.promoted_paths is not None else (self.backup_paths or tuple(self.default_paths))
+                return json.dumps([{"id": self.promoted_id, "tags": tags, "paths": list(paths)}]).encode()
+            selector = args[-1]
+            if selector in self.snapshot_records:
+                record = self.snapshot_records[selector]
+                if isinstance(record, dict):
+                    tags = record["tags"]
+                    paths = record.get("paths", list(self.default_paths))
+                else:
+                    tags = record
+                    paths = list(self.default_paths)
             elif selector == self.candidate_id:
-                tags = ["offsite-backup", "candidate"]
-                if self.run_id:
-                    tags.append(f"run:{self.run_id}")
+                if callable(self.candidate_tags):
+                    tags = self.candidate_tags(self)
+                elif self.candidate_tags is not None:
+                    tags = self.candidate_tags
+                else:
+                    tags = self._default_tags(candidate=True)
+                paths = self.candidate_paths if self.candidate_paths is not None else (self.backup_paths or self.default_paths)
+            elif selector == self.promoted_id:
+                if callable(self.promoted_tags):
+                    tags = self.promoted_tags(self)
+                elif self.promoted_tags is not None:
+                    tags = self.promoted_tags
+                else:
+                    tags = self._default_tags(state="complete", mode="complete")
+                paths = self.promoted_paths if self.promoted_paths is not None else (self.backup_paths or self.default_paths)
             else:
                 return b"[]"
-            return json.dumps([{"id": selector, "tags": tags}]).encode()
+            return json.dumps([{"id": selector, "tags": tags, "paths": list(paths)}]).encode()
         if args[0] == "check":
             self.check_args = args
             if self.check_error is not None:
@@ -421,6 +543,12 @@ def render_template(path, **context):
     return environment.from_string(path.read_text()).render(**context)
 
 
+def render_jinja_literal(template, **context):
+    environment = Environment(undefined=StrictUndefined)
+    rendered = environment.from_string(template).render(**context)
+    return ast.literal_eval(rendered)
+
+
 @pytest.fixture
 def controller():
     return load_controller()
@@ -453,9 +581,15 @@ def test_verify_source_identity_accepts_selected_directory_and_file(tmp_path, co
     assert snapshot.dataset == DATASET
     assert snapshot.mountpoint == str(env.mount)
     assert snapshot.mount_id == 4242
+    assert snapshot.mount_root == "/"
+    assert snapshot.mountpoint_ino == os.lstat(env.mount).st_ino
     assert snapshot.st_dev == os.lstat(env.mount).st_dev
     assert snapshot.selection_sha256 == hashlib.sha256(canonical).hexdigest()
     assert snapshot.resolved_paths == tuple(str(env.mount / entry) for entry in expected_entries)
+    assert snapshot.entry_identities
+    for canonical_path, device, inode, file_type in snapshot.entry_identities:
+        info = os.lstat(canonical_path)
+        assert (device, inode, file_type) == (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
 
 
 def test_verify_source_identity_rejects_missing_or_unmounted_mountpoint(tmp_path, controller, monkeypatch):
@@ -512,6 +646,15 @@ def test_verify_source_identity_rejects_wrong_dataset_or_fstype(tmp_path, contro
     env = build_environment(tmp_path)
     install_identity_execute(controller, monkeypatch, env)
     env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - {fstype} {source} rw,noatime\n")
+    with pytest.raises(controller.BackupError) as error:
+        controller.verify_source_identity(env.policy)
+    assert error.value.code == "source_identity_mismatch"
+
+
+def test_verify_source_identity_rejects_bind_mounted_subtree_mount_root(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    env.mountinfo.write_text(f"4242 1 0:50 /subdir {env.mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
     assert error.value.code == "source_identity_mismatch"
@@ -693,8 +836,9 @@ def test_backup_selection_missing_symlink_and_loose_permissions_rejected(tmp_pat
 
 @pytest.mark.parametrize("operation", ["init", "check", "restore", "restore-verify"])
 def test_operations_without_selection_requirement_succeed_when_selection_missing(tmp_path, controller, monkeypatch, operation):
-    env = build_environment(tmp_path)
+    env = build_environment(tmp_path, expected_repository_id="" if operation == "init" else HEX_A)
     env.selection_file.unlink()
+    env.pilot_selection_file.unlink()
     if operation == "init":
         calls = []
 
@@ -714,15 +858,25 @@ def test_operations_without_selection_requirement_succeed_when_selection_missing
         assert result["result"] == "INITIALIZED"
     else:
         target = tmp_path / "target"
-        target.mkdir()
+        target.mkdir(mode=0o700)
         if operation == "restore-verify":
+
+            def restore_callback(destination):
+                (destination / "standalone.txt").write_text(STANDALONE_CONTENT)
+
             fake = FakeRestic(
                 env,
-                snapshot_records={HEX_C: ["offsite-backup", "state:complete", "run:x"]},
-                restore_callback=lambda destination: None,
+                snapshot_records={HEX_C: snapshot_record(env, mode="complete", state="complete")},
+                restore_callback=restore_callback,
             )
             monkeypatch.setattr(controller, "run_restic", fake)
-            receipt = controller.restore_verify(env.policy, HEX_C, target)
+            manifest_file = tmp_path / "manifest.json"
+            write_json(
+                manifest_file,
+                {"standalone.txt": hashlib.sha256(STANDALONE_CONTENT.encode()).hexdigest()},
+                0o600,
+            )
+            receipt = controller.restore_verify(env.policy, HEX_C, target, manifest_file)
             assert receipt["snapshot_state"] == "complete"
         elif operation == "restore":
             fake = FakeRestic(env)
@@ -735,6 +889,7 @@ def test_operations_without_selection_requirement_succeed_when_selection_missing
             controller.check(env.policy)
             assert len(fake.operation_calls("check")) == 1
     assert not env.selection_file.exists()
+    assert not env.pilot_selection_file.exists()
 
 
 @pytest.mark.parametrize(
@@ -846,7 +1001,7 @@ def test_init_does_not_reinitialize_and_checks_expected_id(tmp_path, controller,
     ],
 )
 def test_init_exit10_requires_positive_empty_target_confirmation(tmp_path, controller, monkeypatch, lsf_result, expected_code):
-    env = build_environment(tmp_path)
+    env = build_environment(tmp_path, expected_repository_id="")
     fake = FakeRestic(env, probe_sequence=[controller.CommandFailure("restic", 10)])
     lsf_calls = []
 
@@ -877,7 +1032,7 @@ def test_init_exit10_requires_positive_empty_target_confirmation(tmp_path, contr
 
 
 def test_init_exit10_succeeds_only_after_empty_lsf_and_confirms_identity(tmp_path, controller, monkeypatch, capsys):
-    env = build_environment(tmp_path)
+    env = build_environment(tmp_path, expected_repository_id="")
     env.policy["backup_timeout_seconds"] = 6000
     env.policy["probe_timeout_seconds"] = 30
     write_json(env.policy_file, env.policy)
@@ -943,9 +1098,12 @@ def test_operations_fail_closed_on_repository_probe_errors_without_auto_init(
     else:
         fake = FakeRestic(env, repo_id=HEX_B)
     monkeypatch.setattr(controller, "run_restic", fake)
+    manifest_file = None
     if operation == "restore-verify":
         target = tmp_path / "restore_target"
-        target.mkdir()
+        target.mkdir(mode=0o700)
+        manifest_file = tmp_path / "manifest.json"
+        write_json(manifest_file, {"standalone.txt": "0" * 64}, 0o600)
 
     with pytest.raises(controller.BackupError) as error:
         if operation == "backup":
@@ -953,7 +1111,7 @@ def test_operations_fail_closed_on_repository_probe_errors_without_auto_init(
         elif operation == "check":
             controller.check(env.policy)
         else:
-            controller.restore_verify(env.policy, HEX_C, target)
+            controller.restore_verify(env.policy, HEX_C, target, manifest_file)
     assert error.value.code == expected_code
     assert len(fake.probe_calls()) == probe_calls
     assert sleeps == ([7, 7] if probe_calls == 3 else [])
@@ -1248,7 +1406,7 @@ def test_check_updates_and_preserves_integrity_timestamp(tmp_path, controller, m
 def test_restore_requires_expected_repository_and_fails_closed(tmp_path, controller, monkeypatch, scenario, expected_code):
     env = build_environment(tmp_path)
     target = tmp_path / "restore_target"
-    target.mkdir()
+    target.mkdir(mode=0o700)
     if scenario == "uninitialized":
         fake = FakeRestic(env, probe_sequence=[controller.CommandFailure("restic", 10)])
     elif scenario == "password":
@@ -1267,7 +1425,7 @@ def test_restore_requires_expected_repository_and_fails_closed(tmp_path, control
 def test_restore_and_restore_verify_use_mountpoint_subfolder_and_omit_selinux_xattrs(tmp_path, controller, monkeypatch):
     env = build_environment(tmp_path)
     restore_target = tmp_path / "restore_target"
-    restore_target.mkdir()
+    restore_target.mkdir(mode=0o700)
     restore_fake = FakeRestic(env)
     monkeypatch.setattr(controller, "run_restic", restore_fake)
     controller.restore(env.policy, HEX_C, restore_target)
@@ -1276,16 +1434,25 @@ def test_restore_and_restore_verify_use_mountpoint_subfolder_and_omit_selinux_xa
     assert restore_fake.restore_args[restore_fake.restore_args.index("--exclude-xattr") + 1] == "security.selinux"
 
     verify_target = tmp_path / "verify_target"
-    verify_target.mkdir()
+    verify_target.mkdir(mode=0o700)
+
+    def restore_callback(destination):
+        (destination / "standalone.txt").write_text(STANDALONE_CONTENT)
+
     verify_fake = FakeRestic(
         env,
-        snapshot_records={HEX_C: ["offsite-backup", "state:complete", "run:x"]},
-        restore_callback=lambda destination: None,
+        snapshot_records={HEX_C: snapshot_record(env, mode="complete", state="complete")},
+        restore_callback=restore_callback,
     )
     monkeypatch.setattr(controller, "run_restic", verify_fake)
-    controller.restore_verify(env.policy, HEX_C, verify_target)
+    manifest_file = tmp_path / "manifest.json"
+    write_json(manifest_file, {"standalone.txt": hashlib.sha256(STANDALONE_CONTENT.encode()).hexdigest()}, 0o600)
+    receipt = controller.restore_verify(env.policy, HEX_C, verify_target, manifest_file)
     assert verify_fake.restore_args[1] == expected_snapshot
     assert verify_fake.restore_args[verify_fake.restore_args.index("--exclude-xattr") + 1] == "security.selinux"
+    assert "--no-cache" in verify_fake.restore_args
+    assert receipt["verification_scope"] == "local_host_restore_verify"
+    assert receipt["fresh_cache_used"] is True
 
 
 def test_restore_verify_rejects_candidate_and_target_overlap(tmp_path, controller, monkeypatch):
@@ -1293,15 +1460,16 @@ def test_restore_verify_rejects_candidate_and_target_overlap(tmp_path, controlle
     prior = prior_recovery_state(controller)
     seed_recovery_state(controller, env, prior)
     target = tmp_path / "verify_target"
-    target.mkdir()
+    target.mkdir(mode=0o700)
+    manifest_file = tmp_path / "manifest.json"
+    write_json(manifest_file, {"standalone.txt": "0" * 64}, 0o600)
     fake = FakeRestic(
         env,
-        candidate_tags=["offsite-backup", "candidate", "run:abc"],
-        snapshot_records={HEX_C: ["offsite-backup", "candidate", "run:abc"]},
+        snapshot_records={HEX_C: {"tags": ["offsite-backup", "candidate", "run:abc"], "paths": default_snapshot_paths(env)}},
     )
     monkeypatch.setattr(controller, "run_restic", fake)
     with pytest.raises(controller.BackupError) as error:
-        controller.restore_verify(env.policy, HEX_C, target)
+        controller.restore_verify(env.policy, HEX_C, target, manifest_file)
     assert error.value.code == "snapshot_not_promoted"
     assert fake.operation_calls("restore") == []
     state = read_recovery_state(controller, env)
@@ -1309,7 +1477,7 @@ def test_restore_verify_rejects_candidate_and_target_overlap(tmp_path, controlle
     assert state["operation_failed"]["restore_verify"] == 1
 
     nonempty = tmp_path / "nonempty"
-    nonempty.mkdir()
+    nonempty.mkdir(mode=0o700)
     (nonempty / "existing.txt").write_text("occupied")
     for bad_target, expected_code in [
         (nonempty, "restore_target_not_empty"),
@@ -1318,7 +1486,7 @@ def test_restore_verify_rejects_candidate_and_target_overlap(tmp_path, controlle
         (tmp_path, "invalid_restore_target"),
     ]:
         with pytest.raises(controller.BackupError) as target_error:
-            controller.restore_verify(env.policy, HEX_C, bad_target)
+            controller.restore_verify(env.policy, HEX_C, bad_target, manifest_file)
         assert target_error.value.code == expected_code
 
 
@@ -1327,7 +1495,7 @@ def test_restore_verify_manifest_mismatch_does_not_leak_filenames(tmp_path, cont
     prior = prior_recovery_state(controller)
     seed_recovery_state(controller, env, prior)
     target = tmp_path / "verify_target"
-    target.mkdir()
+    target.mkdir(mode=0o700)
 
     def restore_callback(destination):
         (destination / "approved_dir").mkdir(parents=True)
@@ -1336,7 +1504,7 @@ def test_restore_verify_manifest_mismatch_does_not_leak_filenames(tmp_path, cont
 
     fake = FakeRestic(
         env,
-        snapshot_records={HEX_C: ["offsite-backup", "state:complete", "run:x"]},
+        snapshot_records={HEX_C: snapshot_record(env, mode="complete", state="complete")},
         restore_callback=restore_callback,
     )
     monkeypatch.setattr(controller, "run_restic", fake)
@@ -1376,7 +1544,7 @@ def test_expected_manifest_rejects_inline_json_and_unsafe_permissions(tmp_path, 
     assert controller.load_expected_manifest(str(manifest_file)) == manifest
 
     target = tmp_path / "target"
-    target.mkdir()
+    target.mkdir(mode=0o700)
     fake = FakeRestic(env)
     monkeypatch.setattr(controller, "run_restic", fake)
     with caplog.at_level(logging.ERROR):
@@ -1419,27 +1587,30 @@ def test_restore_verify_keeps_complete_and_pilot_timestamps_separate(tmp_path, c
 
         return FakeRestic(
             env,
-            snapshot_records={HEX_C: ["offsite-backup", f"state:{state_tag}", "run:x"]},
+            snapshot_records={HEX_C: snapshot_record(env, mode=state_tag, state=state_tag)},
             restore_callback=restore_callback,
         )
 
     complete_target = tmp_path / "complete_target"
-    complete_target.mkdir()
+    complete_target.mkdir(mode=0o700)
     complete_fake = make_fake("complete")
     monkeypatch.setattr(controller, "run_restic", complete_fake)
     complete_receipt = controller.restore_verify(env.policy, HEX_C, complete_target, manifest_file)
     assert complete_receipt["snapshot_state"] == "complete"
     assert complete_receipt["verified_file_count"] == 2
+    assert complete_receipt["verification_scope"] == "local_host_restore_verify"
+    assert complete_receipt["fresh_cache_used"] is True
     expected_snapshot = f"{HEX_C}:{env.policy['source']['mountpoint']}"
     assert complete_fake.restore_args[1] == expected_snapshot
     assert complete_fake.restore_args[complete_fake.restore_args.index("--exclude-xattr") + 1] == "security.selinux"
+    assert "--no-cache" in complete_fake.restore_args
     state = read_recovery_state(controller, env)
     assert state["last_restore_verify_success_timestamp"] > 1200
     assert state["last_pilot_restore_verify_success_timestamp"] == 1100
     complete_timestamp = state["last_restore_verify_success_timestamp"]
 
     pilot_target = tmp_path / "pilot_target"
-    pilot_target.mkdir()
+    pilot_target.mkdir(mode=0o700)
     pilot_fake = make_fake("pilot")
     monkeypatch.setattr(controller, "run_restic", pilot_fake)
     pilot_receipt = controller.restore_verify(env.policy, HEX_C, pilot_target, manifest_file)
@@ -1647,6 +1818,10 @@ def test_role_defaults_are_disabled_and_contain_no_real_identities():
     assert defaults["offsite_backup_source_dataset"] == ""
     assert defaults["offsite_backup_source_mountpoint"] == ""
     assert defaults["offsite_backup_selection_secret"] == {"path": "", "name": ""}
+    assert defaults["offsite_backup_pilot_selection_source"] == "host_file"
+    assert defaults["offsite_backup_pilot_selection_file"] == "{{ offsite_backup_config_dir }}/pilot-selection.json"
+    assert defaults["offsite_backup_pilot_selection_local_file"] == ""
+    assert defaults["offsite_backup_pilot_selection_secret"] == {"path": "", "name": ""}
     for key in (
         "offsite_backup_password_secret",
         "offsite_backup_rclone_client_id_secret",
@@ -1666,6 +1841,7 @@ def test_role_defaults_are_disabled_and_contain_no_real_identities():
     ("operation", "expected_timeout", "expected_exec"),
     [
         ("backup", "21900s", "backup --mode complete"),
+        ("pilot-backup", "21900s", "backup --mode pilot"),
         ("check", "7500s", "check"),
     ],
 )
@@ -1676,20 +1852,21 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
     context["offsite_backup_source_mountpoint"] = "/srv/synthetic-source"
     context["ansible_managed"] = "Ansible managed"
     service = render_template(SERVICE_TEMPLATE, **context)
-    timer = render_template(TIMER_TEMPLATE, **context)
     lines = service.splitlines()
     assert "[Install]" not in service
     assert "Requires=" not in service
     assert "Wants=network-online.target" in lines
     assert "After=network-online.target" in lines
     assert not any("skynet-storage-optional-boot.service" in line for line in lines)
-    for expected in (
+    expected_lines = [
         "Type=oneshot",
         "User=offsite-backup",
         "Group=offsite-backup",
         "UMask=0077",
         "RuntimeDirectory=offsite-backup",
+        "RuntimeDirectoryMode=0700",
         "CacheDirectory=offsite-backup",
+        "CacheDirectoryMode=0700",
         "Environment=RESTIC_CACHE_DIR=/var/cache/offsite-backup",
         "NoNewPrivileges=yes",
         "CapabilityBoundingSet=",
@@ -1704,34 +1881,50 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
         "RestrictSUIDSGID=yes",
         "LockPersonality=yes",
         "DevicePolicy=closed",
-        "DeviceAllow=/dev/zfs r",
         "ReadOnlyPaths=/etc/offsite-backup",
-        "ReadOnlyPaths=-/srv/synthetic-source",
         "ReadWritePaths=/var/lib/offsite-backup /var/cache/offsite-backup /var/lib/node_exporter/textfile_collector_offsite_backup",
         "Nice=10",
         "IOSchedulingClass=best-effort",
         "IOSchedulingPriority=6",
         f"TimeoutStartSec={expected_timeout}",
         f"ExecStart=/usr/local/sbin/offsite-backup --config /etc/offsite-backup/policy.json {expected_exec}",
-    ):
+    ]
+    if operation == "check":
+        assert "DeviceAllow=/dev/zfs r" not in lines
+        assert "ReadOnlyPaths=-/srv/synthetic-source" not in lines
+    else:
+        expected_lines.append("DeviceAllow=/dev/zfs r")
+        expected_lines.append("ReadOnlyPaths=-/srv/synthetic-source")
+    for expected in expected_lines:
         assert expected in lines, expected
-    read_only_source = [line for line in lines if line.startswith("ReadOnlyPaths=-")]
-    assert len(read_only_source) == 1 and read_only_source[0] == "ReadOnlyPaths=-/srv/synthetic-source"
-    assert ".service" not in read_only_source[0]
     assert "ReadWritePaths=" in service
     assert "ReadWritePaths=/var/lib/node_exporter/textfile_collector " not in service
     assert "textfile_collector_offsite_backup" in service
-    assert "OnCalendar=" + defaults["offsite_backup_schedules"][operation] in timer.splitlines()
-    for expected_timer in (
-        "Persistent=true",
-        "RandomizedDelaySec=15m",
-        "AccuracySec=1m",
-        f"Unit=offsite-backup-{operation}.service",
-        "[Install]",
-        "WantedBy=timers.target",
-    ):
-        assert expected_timer in timer.splitlines()
-    assert "[Install]" not in service
+    if operation != "pilot-backup":
+        timer = render_template(TIMER_TEMPLATE, **context)
+        assert "OnCalendar=" + defaults["offsite_backup_schedules"][operation] in timer.splitlines()
+        for expected_timer in (
+            "Persistent=true",
+            "RandomizedDelaySec=15m",
+            "AccuracySec=1m",
+            f"Unit=offsite-backup-{operation}.service",
+            "[Install]",
+            "WantedBy=timers.target",
+        ):
+            assert expected_timer in timer.splitlines()
+
+
+def test_role_installs_three_services_but_only_backup_and_check_timers_or_pilot_timer():
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    service_task = task_named(setup_tasks, "Install off-site backup service units")
+    timer_task = task_named(setup_tasks, "Install off-site backup timer units")
+    assert service_task["loop"] == ["backup", "pilot-backup", "check"]
+    assert timer_task["loop"] == ["backup", "check"]
+    scheduling_task = task_named(setup_tasks, "Apply the explicit off-site backup scheduling choice")
+    assert scheduling_task["loop"] == ["backup", "check"]
+    assert "pilot-backup" not in json.dumps(scheduling_task)
+    defaults = yaml.safe_load(DEFAULTS.read_text())
+    assert defaults["offsite_backup_schedule_enabled"] is False
 
 
 def test_dedicated_metrics_directory_matches_node_exporter_wildcard():
@@ -1755,14 +1948,14 @@ def test_dedicated_metrics_directory_matches_node_exporter_wildcard():
     assert metrics_dir not in (textfile_dir, textfile_dir + "_postgres")
 
 
-def test_ansible_secret_tasks_check_mode_and_token_preservation_contracts():
+def test_ansible_setup_secret_policy_and_atomic_apply_contracts():
     setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
     action_tasks = yaml.safe_load(ACTION_TASKS.read_text())
     main_tasks = yaml.safe_load(MAIN_TASKS.read_text())
     setup_source = SETUP_TASKS.read_text()
     assert "infisical.vault.read_secrets" in setup_source
     resolve_tasks = [task for task in setup_tasks if "infisical.vault.read_secrets" in json.dumps(task)]
-    assert len(resolve_tasks) == 5
+    assert len(resolve_tasks) == 6
     for task in resolve_tasks:
         assert task["no_log"] is True
         assert task["diff"] is False
@@ -1776,22 +1969,28 @@ def test_ansible_secret_tasks_check_mode_and_token_preservation_contracts():
         "Build deterministic check-mode repository password",
         "Build deterministic check-mode rclone credentials",
         "Build deterministic check-mode selection allowlist",
+        "Build deterministic check-mode pilot selection allowlist",
         "Validate resolved repository password",
         "Validate resolved rclone credentials",
         "Validate resolved selection allowlist",
-        "Install immutable repository endpoint file",
-        "Install immutable repository password file",
-        "Copy operator-supplied local selection allowlist",
-        "Install Infisical selection allowlist",
-        "Install rclone configuration for off-site backup",
+        "Validate resolved pilot selection allowlist",
+        "Inspect existing selection allowlist file",
+        "Validate existing selection allowlist file is a regular file",
+        "Inspect existing pilot selection allowlist file",
+        "Validate existing pilot selection allowlist file is a regular file",
+        "Install off-site backup configuration applier helper",
+        "Build off-site backup configuration apply plan",
+        "Apply off-site backup configuration atomically under host operation lock",
     ]
     for name in secret_task_names:
         task = task_named(setup_tasks, name)
         assert task["no_log"] is True, name
         assert task["diff"] is False, name
-    assert task_named(action_tasks, "Verify encrypted off-site backup restore")["no_log"] is True
-    assert task_named(action_tasks, "Verify encrypted off-site backup restore")["diff"] is False
-    standin_text = json.dumps([task_named(setup_tasks, name) for name in secret_task_names if name.startswith("Build deterministic")])
+    restore_verify_task = task_named(action_tasks, "Verify encrypted off-site backup restore in hardened transient unit")
+    assert restore_verify_task["no_log"] is True
+    assert restore_verify_task["diff"] is False
+    standin_names = [name for name in secret_task_names if name.startswith("Build deterministic")]
+    standin_text = json.dumps([task_named(setup_tasks, name) for name in standin_names])
     for sentinel in (
         "CHECK_MODE_OFFSITE_BACKUP_PASSWORD",
         "CHECK_MODE_GDRIVE_CLIENT_ID",
@@ -1799,25 +1998,31 @@ def test_ansible_secret_tasks_check_mode_and_token_preservation_contracts():
         "CHECK_MODE_ACCESS_TOKEN",
         "CHECK_MODE_REFRESH_TOKEN",
         "CHECK_MODE_SELECTION_ENTRY",
+        "CHECK_MODE_PILOT_SELECTION_ENTRY",
     ):
         assert sentinel in standin_text
 
-    template_task = task_named(setup_tasks, "Install rclone configuration for off-site backup")
-    template_when = template_task["when"]
-    assert isinstance(template_when, list)
-    assert "not offsite_backup_rclone_config_stat.stat.exists or offsite_backup_rclone_reseed_config" in template_when
-    assert "ansible.builtin.template" in template_task
-    assert template_task["ansible.builtin.template"]["mode"] == "0600"
-    metadata_task = task_named(setup_tasks, "Preserve refreshed rclone configuration and enforce ownership and mode")
-    metadata_when = metadata_task["when"]
-    assert isinstance(metadata_when, list)
-    assert "offsite_backup_rclone_config_stat.stat.exists" in metadata_when
-    assert "not offsite_backup_rclone_reseed_config" in metadata_when
-    assert metadata_task["ansible.builtin.file"]["state"] == "file"
-    assert metadata_task["ansible.builtin.file"]["follow"] is False
-    assert metadata_task["ansible.builtin.file"]["mode"] == "0600"
-    assert "content" not in metadata_task["ansible.builtin.file"]
-    assert "src" not in metadata_task["ansible.builtin.file"]
+    helper_copy = task_named(setup_tasks, "Install off-site backup configuration applier helper")
+    assert helper_copy["when"] == "not ansible_check_mode"
+    assert helper_copy["ansible.builtin.copy"]["src"] == "offsite-backup-apply-config.py"
+    assert helper_copy["ansible.builtin.copy"]["follow"] is False
+    plan_task = task_named(setup_tasks, "Build off-site backup configuration apply plan")
+    assert plan_task["when"] == "not ansible_check_mode"
+    apply_task = task_named(setup_tasks, "Apply off-site backup configuration atomically under host operation lock")
+    assert apply_task["when"] == "not ansible_check_mode"
+    apply_command = apply_task["ansible.builtin.command"]
+    assert apply_command["argv"][0] == "/usr/bin/python3"
+    assert apply_command["argv"][1] == "{{ offsite_backup_script_path }}.apply-config"
+    assert "stdin" in apply_command and apply_command["stdin"] == "{{ offsite_backup_apply_plan | to_json }}"
+    assert apply_task["changed_when"]
+    deferred_apply = task_named(setup_tasks, "Report deferred off-site backup configuration apply in check mode")
+    assert deferred_apply["when"] == "ansible_check_mode"
+    assert "Check mode" in deferred_apply["ansible.builtin.debug"]["msg"]
+    setup_names = [task.get("name") for task in setup_tasks]
+    assert "Install immutable repository endpoint file" not in setup_names
+    assert "Install immutable repository password file" not in setup_names
+    assert "Install immutable off-site backup policy file" not in setup_names
+    assert "Install rclone configuration for off-site backup" not in setup_names
 
     validate_task = task_named(main_tasks, "Validate off-site backup inputs before host changes")
     assert {
@@ -1826,21 +2031,6 @@ def test_ansible_secret_tasks_check_mode_and_token_preservation_contracts():
         "offsite_backup_setup",
         "offsite_backup_action",
     } <= set(validate_task["tags"])
-    live_action_names = [
-        "Initialize encrypted off-site backup repository",
-        "Run encrypted off-site backup",
-        "Check encrypted off-site backup repository integrity",
-        "Verify encrypted off-site backup restore",
-    ]
-    for name in live_action_names:
-        task = task_named(action_tasks, name)
-        when_value = task["when"]
-        assert isinstance(when_value, list) and "not ansible_check_mode" in when_value, name
-    init_task = task_named(action_tasks, "Initialize encrypted off-site backup repository")
-    assert init_task["register"] == "offsite_backup_init_result"
-    changed_when = init_task["changed_when"]
-    assert "OFFSITE_BACKUP_RESULT=INITIALIZED " in changed_when
-    assert "offsite_backup_init_result.stdout" in changed_when
     deferred_task = task_named(action_tasks, "Report deferred off-site backup action in check mode")
     assert deferred_task["when"] == "ansible_check_mode"
     deferred_message = deferred_task["ansible.builtin.debug"]["msg"]
@@ -1858,6 +2048,1070 @@ def test_ansible_secret_tasks_check_mode_and_token_preservation_contracts():
             apply = include.get("apply", {})
             assert isinstance(apply.get("tags"), list) and apply["tags"], task["name"]
             assert isinstance(task.get("tags"), list) and task["tags"], task["name"]
+
+
+def test_setup_directory_tasks_are_separate_parent_first_and_symlink_safe():
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    directory_names = [
+        "Create immutable off-site backup configuration directory",
+        "Create private off-site backup state root directory",
+        "Create private off-site backup state directory",
+        "Create private off-site backup receipts directory",
+        "Create private off-site backup rclone directory",
+        "Create private off-site backup cache directory",
+        "Create off-site backup metrics directory",
+    ]
+    names = [task.get("name") for task in setup_tasks]
+    positions = [names.index(name) for name in directory_names]
+    assert positions == sorted(positions)
+    expected_paths = [
+        "{{ offsite_backup_config_dir }}",
+        "{{ offsite_backup_state_dir }}",
+        "{{ offsite_backup_state_dir }}/state",
+        "{{ offsite_backup_state_dir }}/state/receipts",
+        "{{ offsite_backup_rclone_dir }}",
+        "{{ offsite_backup_cache_dir }}",
+        "{{ offsite_backup_metrics_dir }}",
+    ]
+    for name, expected_path in zip(directory_names, expected_paths, strict=True):
+        task = task_named(setup_tasks, name)
+        file_args = task["ansible.builtin.file"]
+        assert file_args["path"] == expected_path
+        assert file_args["state"] == "directory"
+        assert file_args["follow"] is False
+        assert "loop" not in task
+    assert "Create private off-site backup state directories" not in names
+
+    active_check = task_named(setup_tasks, "Check active off-site backup systemd units")
+    assert active_check["when"] == "not ansible_check_mode"
+    assert active_check["ansible.builtin.command"]["argv"][:2] == ["systemctl", "is-active"]
+    assert active_check["loop"] == [
+        "{{ offsite_backup_unit_prefix }}-backup.service",
+        "{{ offsite_backup_unit_prefix }}-pilot-backup.service",
+        "{{ offsite_backup_unit_prefix }}-check.service",
+    ]
+    assert active_check["failed_when"] is False
+    assert names.index("Check active off-site backup systemd units") < positions[0]
+    refusal = task_named(setup_tasks, "Refuse off-site backup setup while operations are active")
+    assert refusal["when"] == "not ansible_check_mode"
+    assert "active" in json.dumps(refusal) and "activating" in json.dumps(refusal)
+
+
+def test_restic_version_and_xattr_capability_contract():
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    setup_source = SETUP_TASKS.read_text()
+    assert "is version('0.18.0', '>=')" in setup_source
+    assert "is version('0.17.1', '>=')" not in setup_source
+    version_task = task_named(setup_tasks, "Require supported Restic version")
+    assert "is version('0.18.0', '>=')" in json.dumps(version_task)
+    help_task = task_named(setup_tasks, "Query Restic restore help")
+    assert help_task["when"] == "not ansible_check_mode"
+    assert help_task["ansible.builtin.command"]["argv"] == [
+        "{{ offsite_backup_restic_path }}",
+        "restore",
+        "--help",
+    ]
+    assert help_task["changed_when"] is False
+    xattr_task = task_named(setup_tasks, "Require Restic restore xattr exclusion support")
+    assert "'--exclude-xattr' in offsite_backup_restic_restore_help_result.stdout" in json.dumps(xattr_task)
+    for name in ("Install off-site backup packages with apt", "Install off-site backup packages with dnf"):
+        task = task_named(setup_tasks, name)
+        module = "ansible.builtin.apt" if "apt" in name else "ansible.builtin.dnf"
+        assert task[module]["state"] == "present"
+        assert task[module]["state"] != "latest"
+
+
+def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
+    action_source = ACTION_TASKS.read_text()
+    action_tasks = yaml.safe_load(action_source)
+    assert "become_user" not in action_source
+    sandbox_properties = [
+        "User=",
+        "Group=",
+        "UMask=0077",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        "AmbientCapabilities=",
+        "PrivateTmp=yes",
+        "PrivateMounts=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "ProtectKernelTunables=yes",
+        "ProtectKernelModules=yes",
+        "ProtectControlGroups=yes",
+        "RestrictSUIDSGID=yes",
+        "LockPersonality=yes",
+        "DevicePolicy=closed",
+        "ReadOnlyPaths=",
+        "ReadWritePaths=",
+        "InaccessiblePaths=-",
+        "RuntimeDirectory=offsite-backup",
+        "RuntimeDirectoryMode=0700",
+        "CacheDirectory=offsite-backup",
+        "CacheDirectoryMode=0700",
+        "Environment=RESTIC_CACHE_DIR=/var/cache/offsite-backup",
+    ]
+    action_context = {
+        "offsite_backup_user": "offsite-backup",
+        "offsite_backup_group": "offsite-backup",
+        "offsite_backup_config_dir": "/etc/offsite-backup",
+        "offsite_backup_state_dir": "/var/lib/offsite-backup",
+        "offsite_backup_cache_dir": "/var/cache/offsite-backup",
+        "offsite_backup_metrics_dir": "/var/lib/node_exporter/textfile_collector_offsite_backup",
+        "offsite_backup_source_mountpoint": "/srv/synthetic-source",
+        "offsite_backup_script_path": "/usr/local/sbin/offsite-backup",
+        "offsite_backup_restore_snapshot_id": HEX_C,
+        "offsite_backup_restore_target_dir": "/srv/verify-target",
+        "offsite_backup_restore_expected_manifest": "/srv/manifest.json",
+        "offsite_backup_probe_timeout_seconds": 60,
+        "offsite_backup_restore_timeout_seconds": 7200,
+    }
+    init_task = task_named(action_tasks, "Initialize encrypted off-site backup repository in hardened transient unit")
+    init_argv = render_jinja_literal(init_task["ansible.builtin.command"]["argv"], **action_context)
+    init_argv_text = " ".join(init_argv)
+    assert init_argv[0] == "systemd-run"
+    for flag in ("--wait", "--collect", "--pipe", "--quiet"):
+        assert flag in init_argv
+    for prop in sandbox_properties:
+        assert prop in init_argv_text, prop
+    assert any(arg.startswith("--property=InaccessiblePaths=-/srv/synthetic-source") for arg in init_argv)
+    assert "--property=TimeoutStartSec=420s" in init_argv
+    assert init_task["register"] == "offsite_backup_init_result"
+    assert "OFFSITE_BACKUP_RESULT=INITIALIZED " in init_task["changed_when"]
+    assert "offsite_backup_init_result.stdout" in init_task["changed_when"]
+    assert init_argv[-1] == "--confirm-empty-target"
+
+    for name, mode, unit in [
+        ("Run encrypted complete off-site backup", "complete", "backup"),
+        ("Run encrypted pilot off-site backup", "pilot", "pilot-backup"),
+    ]:
+        task = task_named(action_tasks, name)
+        assert task["when"] == [
+            "offsite_backup_action == 'backup'",
+            f"offsite_backup_backup_mode == '{mode}'",
+            "not ansible_check_mode",
+        ]
+        assert task["ansible.builtin.command"]["argv"] == [
+            "systemctl",
+            "start",
+            "--wait",
+            "{{ offsite_backup_unit_prefix }}-" + unit + ".service",
+        ]
+        assert "become_user" not in task
+    check_task = task_named(action_tasks, "Check encrypted off-site backup repository integrity")
+    assert check_task["ansible.builtin.command"]["argv"] == [
+        "systemctl",
+        "start",
+        "--wait",
+        "{{ offsite_backup_unit_prefix }}-check.service",
+    ]
+    assert check_task["changed_when"] is False
+
+    verify_task = task_named(action_tasks, "Verify encrypted off-site backup restore in hardened transient unit")
+    assert verify_task["when"] == [
+        "offsite_backup_action == 'restore-verify'",
+        "not ansible_check_mode",
+    ]
+    verify_argv = render_jinja_literal(verify_task["ansible.builtin.command"]["argv"], **action_context)
+    verify_text = " ".join(verify_argv)
+    assert verify_argv[0] == "systemd-run"
+    for flag in ("--wait", "--collect", "--pipe", "--quiet"):
+        assert flag in verify_argv
+    for prop in sandbox_properties:
+        assert prop in verify_text, prop
+    assert "--property=ReadOnlyPaths=/etc/offsite-backup /srv/manifest.json" in verify_argv
+    assert (
+        "--property=ReadWritePaths=/var/lib/offsite-backup /var/cache/offsite-backup "
+        "/var/lib/node_exporter/textfile_collector_offsite_backup /srv/verify-target"
+    ) in verify_argv
+    assert any(arg.startswith("--property=InaccessiblePaths=-/srv/synthetic-source") for arg in verify_argv)
+    assert "--property=TimeoutStartSec=7500s" in verify_argv
+    assert verify_argv[-7:] == [
+        "restore-verify",
+        "--snapshot-id",
+        HEX_C,
+        "--target",
+        "/srv/verify-target",
+        "--expected-manifest",
+        "/srv/manifest.json",
+    ]
+    assert verify_argv[verify_argv.index("--expected-manifest") + 1] == "/srv/manifest.json"
+    for task in action_tasks:
+        if task.get("name") != "Report deferred off-site backup action in check mode":
+            assert "not ansible_check_mode" in task["when"]
+
+
+# ---------------------------------------------------------------------------
+# Negative regression coverage for P2 remediation items
+# ---------------------------------------------------------------------------
+
+
+def test_execute_timeout_terminates_before_kill_and_waits_for_grace(monkeypatch, controller):
+    events = []
+
+    class FakeProcess:
+        def __init__(self, *, kill_after_grace):
+            self.kill_after_grace = kill_after_grace
+            self.returncode = 0
+            self.communicate_calls = 0
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            events.append(("terminate",))
+
+        def kill(self):
+            events.append(("kill",))
+
+        def communicate(self, timeout=None):
+            self.communicate_calls += 1
+            events.append(("communicate", timeout))
+            if timeout is not None and self.communicate_calls == 1:
+                raise controller.subprocess.TimeoutExpired(cmd="restic", timeout=timeout)
+            if self.kill_after_grace and timeout is not None and self.communicate_calls == 2:
+                raise controller.subprocess.TimeoutExpired(cmd="restic", timeout=timeout)
+            return (b"", b"")
+
+    for kill_after_grace in (False, True):
+        events.clear()
+        process = FakeProcess(kill_after_grace=kill_after_grace)
+        popen_calls = []
+
+        def fake_popen(argv, _process=process, _calls=popen_calls, **kwargs):
+            _calls.append((list(argv), kwargs))
+            return _process
+
+        monkeypatch.setattr(controller.subprocess, "Popen", fake_popen)
+        with pytest.raises(controller.CommandTimeout) as error:
+            controller.execute(["/usr/bin/restic", "backup"], timeout=12)
+        assert error.value.tool_name == "restic"
+        _, popen_kwargs = popen_calls[-1]
+        assert popen_kwargs["stdin"] == controller.subprocess.DEVNULL
+        assert popen_kwargs["stdout"] == controller.subprocess.PIPE
+        assert popen_kwargs["stderr"] == controller.subprocess.PIPE
+        assert popen_kwargs["shell"] is False
+        assert events[0] == ("communicate", 12)
+        assert events[1] == ("terminate",)
+        assert events[2] == ("communicate", controller.GRACEFUL_STOP_TIMEOUT_SECONDS)
+        if not kill_after_grace:
+            assert ("kill",) not in events
+            assert process.communicate_calls == 2
+        else:
+            assert ("kill",) in events
+            assert events[-1] == ("communicate", None)
+            assert events.index(("terminate",)) < events.index(("kill",))
+        assert process.communicate_calls == (3 if kill_after_grace else 2)
+
+
+def test_execute_base_exception_gracefully_stops_child(monkeypatch, controller):
+    events = []
+
+    class FakeProcess:
+        def __init__(self):
+            self.calls = 0
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            events.append(("terminate",))
+
+        def kill(self):
+            events.append(("kill",))
+
+        def communicate(self, timeout=None):
+            self.calls += 1
+            events.append(("communicate", timeout))
+            if self.calls == 1:
+                raise KeyboardInterrupt()
+            return (b"", b"")
+
+    process = FakeProcess()
+    monkeypatch.setattr(controller.subprocess, "Popen", lambda *a, **k: process)
+    with pytest.raises(KeyboardInterrupt):
+        controller.execute(["/usr/bin/restic", "backup"], timeout=12)
+    assert ("terminate",) in events
+    assert ("kill",) not in events
+    assert ("communicate", controller.GRACEFUL_STOP_TIMEOUT_SECONDS) in events
+
+
+def test_pilot_and_complete_use_distinct_selection_files_and_scopes(tmp_path, controller, monkeypatch):
+    env = build_environment(
+        tmp_path,
+        selection_entries=("approved_dir",),
+        pilot_selection_entries=("standalone.txt",),
+    )
+    install_identity_execute(controller, monkeypatch, env)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+
+    complete_id = controller.backup(env.policy, "complete")
+    assert complete_id == HEX_C
+    assert fake.backup_mode == "complete"
+    complete_paths = [str(env.mount / "approved_dir")]
+    assert fake.paths_content.strip().splitlines() == complete_paths
+    complete_digest = selection_sha256(["approved_dir"])
+    assert f"selection:{complete_digest[:16]}" in fake.backup_tag
+    complete_receipt = json.loads((controller._receipts_dir(env.policy) / f"{fake.run_id}.json").read_text())
+    assert complete_receipt["selection_scope"] == "complete"
+    assert complete_receipt["selection_sha256"] == complete_digest
+
+    fake2 = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake2)
+    pilot_id = controller.backup(env.policy, "pilot")
+    assert pilot_id == HEX_C
+    assert fake2.backup_mode == "pilot"
+    assert fake2.paths_content.strip().splitlines() == [str(env.mount / "standalone.txt")]
+    pilot_digest = selection_sha256(["standalone.txt"])
+    assert f"selection:{pilot_digest[:16]}" in fake2.backup_tag
+    pilot_receipt = json.loads((controller._receipts_dir(env.policy) / f"{fake2.run_id}.json").read_text())
+    assert pilot_receipt["selection_scope"] == "pilot"
+    assert pilot_receipt["selection_sha256"] == pilot_digest
+
+    write_text(
+        env.selection_file,
+        json.dumps({"version": 1, "scope": "pilot", "entries": ["approved_dir"]}),
+        0o640,
+    )
+    with pytest.raises(controller.BackupError) as scope_error:
+        controller.backup(env.policy, "complete")
+    assert scope_error.value.code == "invalid_selection"
+    write_text(
+        env.pilot_selection_file,
+        json.dumps({"version": 1, "scope": "complete", "entries": ["standalone.txt"]}),
+        0o640,
+    )
+    with pytest.raises(controller.BackupError) as pilot_scope_error:
+        controller.backup(env.policy, "pilot")
+    assert pilot_scope_error.value.code == "invalid_selection"
+
+
+def test_validate_policy_rejects_shared_complete_and_pilot_selection_file(tmp_path, controller):
+    env = build_environment(tmp_path)
+    env.policy["pilot_selection_file"] = env.policy["selection_file"]
+    with pytest.raises(controller.BackupError) as error:
+        controller.validate_policy(env.policy)
+    assert error.value.code == "invalid_policy"
+
+
+def test_restore_verify_requires_non_empty_manifest(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    manifest_values = [None, ""]
+    target = tmp_path / "empty_target"
+    target.mkdir(mode=0o700)
+    empty_manifest = tmp_path / "empty_manifest.json"
+    write_json(empty_manifest, {}, 0o600)
+    manifest_values.append(empty_manifest)
+    for index, manifest in enumerate(manifest_values):
+        target = tmp_path / f"empty_{index}"
+        target.mkdir(mode=0o700)
+        with pytest.raises(controller.BackupError) as error:
+            controller.restore_verify(env.policy, HEX_C, target, manifest)
+        assert error.value.code == "manifest_required"
+        state = read_recovery_state(controller, env)
+        assert state["last_restore_verify_success_timestamp"] == prior["last_restore_verify_success_timestamp"]
+        assert state["operation_failed"]["restore_verify"] == 1
+        assert state["last_run_success"]["restore_verify"] == 0
+        assert state["in_progress"]["restore_verify"] == 0
+        assert fake.operation_calls("restore") == []
+    with pytest.raises(SystemExit) as exit_error:
+        controller.main(["--config", str(env.policy_file), "restore-verify", "--snapshot-id", HEX_C, "--target", str(target)])
+    assert exit_error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing_path",
+        "extra_path",
+        "missing_selection_tag",
+        "missing_mode_tag",
+        "wrong_mode_tag",
+    ],
+)
+def test_candidate_snapshot_paths_and_tags_mismatch_fails_closed(tmp_path, controller, monkeypatch, scenario):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    default_paths = default_snapshot_paths(env)
+    kwargs = {}
+    if scenario == "missing_path":
+        kwargs["candidate_paths"] = tuple(default_paths[:-1])
+    elif scenario == "extra_path":
+        kwargs["candidate_paths"] = tuple(default_paths + [str(env.mount / "unexpected.txt")])
+    elif scenario == "missing_selection_tag":
+        kwargs["candidate_tags"] = lambda fake: [tag for tag in fake._default_tags(candidate=True) if not tag.startswith("selection:")]
+    elif scenario == "missing_mode_tag":
+        kwargs["candidate_tags"] = lambda fake: [tag for tag in fake._default_tags(candidate=True) if not tag.startswith("mode:")]
+    else:
+        kwargs["candidate_tags"] = lambda fake: [
+            "mode:pilot" if tag == "mode:complete" else tag for tag in fake._default_tags(candidate=True)
+        ]
+    fake = FakeRestic(env, **kwargs)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(env.policy, "complete")
+    assert error.value.code == "candidate_snapshot_invalid"
+    assert fake.operation_calls("tag") == []
+    state = read_recovery_state(controller, env)
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
+    assert state["last_complete_success_timestamp"] == prior["last_complete_success_timestamp"]
+    assert state["operation_failed"]["backup"] == 1
+    assert state["last_run_success"]["backup"] == 0
+    assert not list(controller._receipts_dir(env.policy).glob("*.json"))
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing_path",
+        "extra_path",
+        "missing_selection_tag",
+        "missing_mode_tag",
+        "wrong_mode_tag",
+        "candidate_tag",
+    ],
+)
+def test_promoted_snapshot_paths_and_tags_mismatch_fails_closed(tmp_path, controller, monkeypatch, scenario):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    default_paths = default_snapshot_paths(env)
+    kwargs = {}
+    if scenario == "missing_path":
+        kwargs["promoted_paths"] = tuple(default_paths[:-1])
+    elif scenario == "extra_path":
+        kwargs["promoted_paths"] = tuple(default_paths + [str(env.mount / "unexpected.txt")])
+    elif scenario == "missing_selection_tag":
+        kwargs["promoted_tags"] = lambda fake: [
+            tag for tag in fake._default_tags(state="complete", mode="complete") if not tag.startswith("selection:")
+        ]
+    elif scenario == "missing_mode_tag":
+        kwargs["promoted_tags"] = lambda fake: [
+            tag for tag in fake._default_tags(state="complete", mode="complete") if not tag.startswith("mode:")
+        ]
+    elif scenario == "wrong_mode_tag":
+        kwargs["promoted_tags"] = lambda fake: [
+            "mode:pilot" if tag == "mode:complete" else tag for tag in fake._default_tags(state="complete", mode="complete")
+        ]
+    else:
+        kwargs["promoted_tags"] = lambda fake: [
+            *fake._default_tags(state="complete", mode="complete"),
+            "candidate",
+        ]
+    fake = FakeRestic(env, **kwargs)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(env.policy, "complete")
+    assert error.value.code == "promoted_snapshot_invalid"
+    state = read_recovery_state(controller, env)
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
+    assert state["last_complete_success_timestamp"] == prior["last_complete_success_timestamp"]
+    assert state["operation_failed"]["backup"] == 1
+    assert state["last_run_success"]["backup"] == 0
+    assert not list(controller._receipts_dir(env.policy).glob("*.json"))
+
+
+@pytest.mark.parametrize("operation", ["backup", "check", "restore_verify"])
+def test_initial_metrics_failure_still_finalizes_state(tmp_path, controller, monkeypatch, operation):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    prior_state_text = controller._recovery_state_path(env.policy).read_text()
+
+    def failing_publish(policy, state):
+        raise controller.BackupError("write_failed", "simulated metrics publication failure")
+
+    monkeypatch.setattr(controller, "publish_metrics", failing_publish)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    target = tmp_path / "target"
+    target.mkdir(mode=0o700)
+    manifest = tmp_path / "manifest.json"
+    write_json(manifest, {"standalone.txt": "0" * 64}, 0o600)
+    with pytest.raises(controller.BackupError) as error:
+        if operation == "backup":
+            controller.backup(env.policy, "complete")
+        elif operation == "check":
+            controller.check(env.policy)
+        else:
+            controller.restore_verify(env.policy, HEX_C, target, manifest)
+    assert error.value.code == "write_failed"
+    state_name = operation
+    state = read_recovery_state(controller, env)
+    assert state["in_progress"][state_name] == 0
+    assert state["operation_failed"][state_name] == 1
+    assert state["last_run_success"][state_name] == 0
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
+    assert state["last_complete_success_timestamp"] == prior["last_complete_success_timestamp"]
+    assert controller._recovery_state_path(env.policy).read_text() != prior_state_text
+    assert fake.calls == []
+
+
+def test_sigterm_termination_requested_cleans_ephemeral_paths_state_and_lock(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    fake = FakeRestic(env, backup_error=controller.TerminationRequested())
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.TerminationRequested):
+        controller.backup(env.policy, "complete")
+    state = read_recovery_state(controller, env)
+    assert state["in_progress"]["backup"] == 0
+    assert state["operation_failed"]["backup"] == 1
+    assert state["last_run_success"]["backup"] == 0
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
+    assert state["last_complete_success_timestamp"] == prior["last_complete_success_timestamp"]
+    assert list(env.runtime_dir.iterdir()) == []
+    lock_path = controller._operation_lock_path(env.policy)
+    descriptor = os.open(lock_path, os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
+def test_termination_handler_raises_and_main_restores_previous_handler(tmp_path, controller, monkeypatch):
+    with pytest.raises(controller.TerminationRequested):
+        controller._handle_termination_signal(15, None)
+    env = build_environment(tmp_path)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    sentinel = object()
+    registrations = []
+
+    def fake_signal(signum, handler):
+        registrations.append((signum, handler))
+        return sentinel
+
+    monkeypatch.setattr(controller.signal, "signal", fake_signal)
+    monkeypatch.setattr(controller.signal, "getsignal", lambda signum: sentinel)
+    assert controller.main(["--config", str(env.policy_file), "check"]) == 0
+    assert registrations[0][0] == controller.signal.SIGTERM
+    assert callable(registrations[0][1])
+    assert registrations[1] == (controller.signal.SIGTERM, sentinel)
+    with pytest.raises(controller.TerminationRequested):
+        registrations[0][1](controller.signal.SIGTERM, None)
+
+
+@pytest.mark.parametrize("swap", ["inode", "file_type"])
+def test_post_backup_selected_entry_inode_or_type_swap_fails_closed(tmp_path, controller, monkeypatch, swap):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    fake = FakeRestic(env)
+
+    def mutating_restic(policy, *args, timeout):
+        result = fake(policy, *args, timeout=timeout)
+        if args and args[0] == "backup":
+            target = env.mount / "standalone.txt"
+            if swap == "inode":
+                replacement = env.mount / ".standalone.replacement"
+                replacement.write_text(STANDALONE_CONTENT)
+                os.replace(replacement, target)
+            else:
+                target.unlink()
+                target.mkdir()
+        return result
+
+    monkeypatch.setattr(controller, "run_restic", mutating_restic)
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(env.policy, "complete")
+    assert error.value.code == "source_changed"
+    assert fake.operation_calls("tag") == []
+    state = read_recovery_state(controller, env)
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
+    assert state["last_complete_success_timestamp"] == prior["last_complete_success_timestamp"]
+    assert state["operation_failed"]["backup"] == 1
+    assert not list(controller._receipts_dir(env.policy).glob("*.json"))
+
+
+def test_large_selection_validates_quickly_and_overlap_still_rejected(tmp_path, controller):
+    env = build_environment(tmp_path, mount_file_contents=False, selection_entries=("bulk_dir",))
+    bulk = env.mount / "bulk_dir"
+    bulk.mkdir()
+    entries = []
+    for index in range(500):
+        name = f"file_{index:03d}.txt"
+        write_text(bulk / name, "synthetic", 0o600)
+        entries.append(f"bulk_dir/{name}")
+    write_text(env.selection_file, json.dumps({"version": 1, "entries": entries}), 0o640)
+    start = time.monotonic()
+    digest, resolved = controller.load_and_validate_selection(
+        env.selection_file,
+        env.mount,
+        os.lstat(env.mount).st_dev,
+        expected_scope="complete",
+    )
+    elapsed = time.monotonic() - start
+    assert elapsed < 5.0
+    assert len(resolved) == 500
+    assert digest == selection_sha256(entries)
+    write_text(
+        env.selection_file,
+        json.dumps({"version": 1, "entries": [*entries, "bulk_dir"]}),
+        0o640,
+    )
+    with pytest.raises(controller.BackupError) as error:
+        controller.load_and_validate_selection(env.selection_file, env.mount, os.lstat(env.mount).st_dev)
+    assert error.value.code == "invalid_selection"
+
+
+@pytest.mark.parametrize("scenario", ["candidate", "missing_tags", "wrong_mode", "not_found"])
+def test_restore_rejects_unpromoted_or_invalid_snapshot(tmp_path, controller, monkeypatch, scenario):
+    env = build_environment(tmp_path)
+    target = tmp_path / "restore_target"
+    target.mkdir(mode=0o700)
+    paths = default_snapshot_paths(env)
+    if scenario == "candidate":
+        record = {
+            "tags": ["offsite-backup", "mode:complete", "candidate", "run:x", f"selection:{selection_sha256(env.selection_entries)[:16]}"],
+            "paths": paths,
+        }
+        snapshot_id = HEX_C
+        expected_code = "snapshot_not_promoted"
+    elif scenario == "missing_tags":
+        record = {"tags": ["offsite-backup", "state:complete"], "paths": paths}
+        snapshot_id = HEX_C
+        expected_code = "snapshot_not_promoted"
+    elif scenario == "wrong_mode":
+        record = {"tags": snapshot_tags(env, mode="pilot", state="complete"), "paths": paths}
+        snapshot_id = HEX_C
+        expected_code = "snapshot_not_promoted"
+    else:
+        record = None
+        snapshot_id = HEX_A
+        expected_code = "snapshot_not_found"
+    snapshot_records = {HEX_C: record} if record is not None else {}
+    fake = FakeRestic(env, snapshot_records=snapshot_records)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.BackupError) as error:
+        controller.restore(env.policy, snapshot_id, target)
+    assert error.value.code == expected_code
+    assert fake.operation_calls("restore") == []
+
+
+def test_restore_fails_closed_on_lock_contention(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    env.policy["lock_wait_seconds"] = 0
+    target = tmp_path / "restore_target"
+    target.mkdir(mode=0o700)
+    controller._ensure_state_layout(env.policy)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    lock_path = controller._operation_lock_path(env.policy)
+    holder = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(controller.BackupError) as error:
+            controller.restore(env.policy, HEX_C, target)
+        assert error.value.code == "lock_timeout"
+        assert fake.operation_calls("restore") == []
+    finally:
+        os.close(holder)
+
+
+@pytest.mark.parametrize("operation", ["restore", "restore_verify"])
+def test_restore_and_restore_verify_reject_unsafe_targets(tmp_path, controller, monkeypatch, operation):
+    env = build_environment(tmp_path)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    manifest = tmp_path / "manifest.json"
+    write_json(manifest, {"standalone.txt": "0" * 64}, 0o600)
+
+    def invoke(target):
+        if operation == "restore":
+            controller.restore(env.policy, HEX_C, target)
+        else:
+            controller.restore_verify(env.policy, HEX_C, target, manifest)
+
+    for index, mode in enumerate((0o755, 0o750, 0o777)):
+        bad = tmp_path / f"bad_perm_{index}"
+        bad.mkdir(mode=0o700)
+        bad.chmod(mode)
+        with pytest.raises(controller.BackupError) as error:
+            invoke(bad)
+        assert error.value.code == "invalid_restore_target"
+        bad.chmod(0o700)
+
+    for _index, protected in enumerate(
+        [
+            env.config_dir,
+            env.state_dir,
+            env.cache_dir,
+            env.runtime_dir,
+            env.rclone_config_file.parent,
+            env.metrics_dir,
+        ]
+    ):
+        with pytest.raises(controller.BackupError) as error:
+            invoke(protected)
+        assert error.value.code == "invalid_restore_target"
+
+    owned = tmp_path / "owner_target"
+    owned.mkdir(mode=0o700)
+    real_lstat = os.lstat
+
+    def altered_lstat(path, *args, **kwargs):
+        result = real_lstat(path, *args, **kwargs)
+        if Path(path) == owned:
+            values = list(result)
+            values[4] = os.geteuid() + 1
+            return os.stat_result(values)
+        return result
+
+    monkeypatch.setattr(controller.os, "lstat", altered_lstat)
+    with pytest.raises(controller.BackupError) as error:
+        invoke(owned)
+    assert error.value.code == "invalid_restore_target"
+    assert fake.operation_calls("restore") == []
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["pinned_missing", "identity_exists", "recovery_records", "recovery_corrupt"],
+)
+def test_init_exit10_refuses_pinned_identity_or_existing_recovery_state(tmp_path, controller, monkeypatch, scenario):
+    env = build_environment(tmp_path, expected_repository_id="" if scenario != "pinned_missing" else HEX_A)
+    if scenario == "identity_exists":
+        identity = controller._repository_identity_path(env.policy)
+        identity.parent.mkdir(parents=True, exist_ok=True)
+        write_text(identity, json.dumps({"repository_id": HEX_A}), 0o600)
+        original_identity = identity.read_text()
+    elif scenario == "recovery_records":
+        seed_recovery_state(controller, env, prior_recovery_state(controller))
+        original_state = controller._recovery_state_path(env.policy).read_text()
+    elif scenario == "recovery_corrupt":
+        state_path = controller._recovery_state_path(env.policy)
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        write_text(state_path, "{corrupt", 0o600)
+        original_state = state_path.read_text()
+    fake = FakeRestic(env, probe_sequence=[controller.CommandFailure("restic", 10)])
+    lsf_calls = []
+    monkeypatch.setattr(controller, "run_restic", fake)
+    monkeypatch.setattr(controller, "execute", lambda argv, *, timeout, env=None: lsf_calls.append(argv) or b"")
+    expected = {
+        "pinned_missing": "pinned_repository_missing",
+        "identity_exists": "existing_repository_identity_present",
+        "recovery_records": "existing_recovery_state_present",
+        "recovery_corrupt": "existing_recovery_state_present",
+    }[scenario]
+    with pytest.raises(controller.BackupError) as error:
+        controller.init_repository(env.policy, True)
+    assert error.value.code == expected
+    assert fake.operation_calls("init") == []
+    assert lsf_calls == []
+    if scenario == "identity_exists":
+        assert controller._repository_identity_path(env.policy).read_text() == original_identity
+    elif scenario in {"recovery_records", "recovery_corrupt"}:
+        assert controller._recovery_state_path(env.policy).read_text() == original_state
+
+
+def _helper_workspace(tmp_path, *, rclone_mode=0o600, config_mode=0o750):
+    root = tmp_path / "helper"
+    root.mkdir(mode=0o755, exist_ok=True)
+    root.chmod(0o755)
+    state = root / "state"
+    config = root / "config"
+    bin_dir = root / "bin"
+    for directory, mode in (
+        (state, 0o700),
+        (state / "state", 0o700),
+        (state / "state" / "receipts", 0o700),
+        (state / "rclone", 0o700),
+        (config, config_mode),
+        (bin_dir, 0o755),
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(mode)
+    return SimpleNamespace(root=root, state=state, config=config, bin_dir=bin_dir)
+
+
+def _helper_plan(workspace, *, uid=None, gid=None, reseed=False, rclone_content="NEW_TOKEN_SENTINEL\n"):
+    uid = os.getuid() if uid is None else uid
+    gid = os.getgid() if gid is None else gid
+    return {
+        "state_dir": str(workspace.state),
+        "files": [
+            {
+                "path": str(workspace.config / "repository"),
+                "content": "rclone:gdrive-offsite:offsite/repo\n",
+                "uid": uid,
+                "gid": gid,
+                "mode": "0640",
+                "privileged": True,
+            },
+            {
+                "path": str(workspace.config / "repository.password"),
+                "content": "PASSWORD_SENTINEL_do_not_print\n",
+                "uid": uid,
+                "gid": gid,
+                "mode": "0640",
+                "privileged": True,
+            },
+            {
+                "path": str(workspace.config / "policy.json"),
+                "content": "{}\n",
+                "uid": uid,
+                "gid": gid,
+                "mode": "0640",
+                "privileged": True,
+            },
+            {
+                "path": str(workspace.state / "rclone" / "rclone.conf"),
+                "content": rclone_content,
+                "uid": uid,
+                "gid": gid,
+                "mode": "0600",
+                "privileged": False,
+                "only_if_absent_or_reseed": True,
+                "reseed": reseed,
+            },
+            {
+                "path": str(workspace.bin_dir / "offsite-backup"),
+                "content": "#!/usr/bin/python3\n",
+                "uid": uid,
+                "gid": gid,
+                "mode": "0755",
+                "privileged": True,
+            },
+        ],
+    }
+
+
+def _run_helper_in_process(helper, plan):
+    original_stdin = sys.stdin
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    sys.stdin = io.StringIO(json.dumps(plan))
+    try:
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            return helper.main(), stdout.getvalue(), stderr.getvalue()
+    finally:
+        sys.stdin = original_stdin
+
+
+def test_apply_config_helper_atomic_apply_preserve_reseed_and_sanitized_summary(tmp_path):
+    helper = load_apply_helper()
+    workspace = _helper_workspace(tmp_path)
+    code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
+    assert code == 0, stderr
+    summary = json.loads(stdout)
+    assert summary == {"changed": True, "updated_count": 5}
+    assert "PASSWORD_SENTINEL" not in stdout
+    assert str(workspace.config) not in stdout
+    assert str(workspace.root) not in stdout
+    assert (workspace.config / "repository").read_text() == "rclone:gdrive-offsite:offsite/repo\n"
+    assert stat.S_IMODE((workspace.config / "repository").stat().st_mode) == 0o640
+    assert stat.S_IMODE((workspace.state / "rclone" / "rclone.conf").stat().st_mode) == 0o600
+    assert (workspace.bin_dir / "offsite-backup").read_text().startswith("#!")
+
+    rclone_config = workspace.state / "rclone" / "rclone.conf"
+    rclone_config.write_text("REFRESHED_TOKEN_SENTINEL\n")
+    rclone_config.chmod(0o600)
+    code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
+    assert code == 0, stderr
+    assert json.loads(stdout) == {"changed": False, "updated_count": 0}
+    assert rclone_config.read_text() == "REFRESHED_TOKEN_SENTINEL\n"
+    rclone_config.chmod(0o644)
+    code, stdout, _ = _run_helper_in_process(helper, _helper_plan(workspace))
+    assert code == 0 and json.loads(stdout) == {"changed": True, "updated_count": 1}
+    assert stat.S_IMODE(rclone_config.stat().st_mode) == 0o600
+    assert rclone_config.read_text() == "REFRESHED_TOKEN_SENTINEL\n"
+    code, stdout, _ = _run_helper_in_process(helper, _helper_plan(workspace, reseed=True))
+    assert code == 0 and json.loads(stdout)["changed"] is True
+    assert rclone_config.read_text() == "NEW_TOKEN_SENTINEL\n"
+
+
+@pytest.mark.parametrize(
+    "symlink_case",
+    [
+        "config_dir",
+        "state_dir_subdir",
+        "receipts_dir",
+        "rclone_dir",
+        "repository_target",
+        "rclone_target",
+        "script_target",
+        "ancestor",
+    ],
+)
+def test_apply_config_helper_rejects_symlinks_without_mutation(tmp_path, symlink_case):
+    helper = load_apply_helper()
+    workspace = _helper_workspace(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    outside_file = outside / "sensitive.txt"
+    write_text(outside_file, "OUTSIDE_UNCHANGED\n", 0o600)
+    protected_target = workspace.config / "repository"
+    if symlink_case == "config_dir":
+        real_config = tmp_path / "real_config"
+        real_config.mkdir(mode=0o750)
+        workspace.config.rmdir()
+        workspace.config.symlink_to(real_config, target_is_directory=True)
+        protected_target = real_config / "repository"
+    elif symlink_case == "state_dir_subdir":
+        shutil.rmtree(workspace.state / "state")
+        (workspace.state / "state").symlink_to(outside, target_is_directory=True)
+    elif symlink_case == "receipts_dir":
+        shutil.rmtree(workspace.state / "state" / "receipts")
+        (workspace.state / "state" / "receipts").symlink_to(outside, target_is_directory=True)
+    elif symlink_case == "rclone_dir":
+        shutil.rmtree(workspace.state / "rclone")
+        (workspace.state / "rclone").symlink_to(outside, target_is_directory=True)
+    elif symlink_case == "repository_target":
+        protected_target.symlink_to(outside_file)
+    elif symlink_case == "rclone_target":
+        rclone_config = workspace.state / "rclone" / "rclone.conf"
+        rclone_config.symlink_to(outside_file)
+    elif symlink_case == "script_target":
+        script = workspace.bin_dir / "offsite-backup"
+        script.symlink_to(outside_file)
+    else:
+        real_parent = tmp_path / "real_parent"
+        real_parent.mkdir(mode=0o750)
+        workspace.config.rmdir()
+        link_parent = tmp_path / "link_parent"
+        link_parent.symlink_to(real_parent, target_is_directory=True)
+        workspace.config = link_parent / "config"
+        protected_target = real_parent / "config" / "repository"
+        outside.mkdir(exist_ok=True)
+    code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
+    assert code == 1
+    assert stdout == ""
+    assert "symlink" in stderr.lower() or "missing" in stderr.lower()
+    assert outside_file.read_text() == "OUTSIDE_UNCHANGED\n"
+    if symlink_case not in ("repository_target", "rclone_target", "script_target"):
+        assert not protected_target.exists()
+    assert not (workspace.config / "repository.password").exists()
+    if symlink_case != "rclone_target":
+        assert not (workspace.state / "rclone" / "rclone.conf").exists()
+    if symlink_case != "script_target":
+        assert not (workspace.bin_dir / "offsite-backup").exists()
+
+
+def test_apply_config_helper_rejects_unsafe_privileged_ancestor_without_mutation(tmp_path, monkeypatch):
+    helper = load_apply_helper()
+    workspace = _helper_workspace(tmp_path)
+    workspace.config.chmod(0o777)
+    target = workspace.config / "repository"
+    write_text(target, "ORIGINAL_CONTENT\n", 0o640)
+    code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
+    assert code == 1
+    assert stdout == ""
+    assert "permissions" in stderr.lower()
+    assert target.read_text() == "ORIGINAL_CONTENT\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert not (workspace.config / "policy.json").exists()
+    assert not (workspace.state / "operation.lock").exists()
+
+    workspace.config.chmod(0o750)
+    foreign_uid = 99999
+    if foreign_uid in {0, os.geteuid(), os.lstat("/").st_uid}:
+        foreign_uid = 424242
+    assert foreign_uid not in {0, os.geteuid(), os.lstat("/").st_uid}
+    real_lstat = os.lstat
+
+    def altered_lstat(path, *args, **kwargs):
+        result = real_lstat(path, *args, **kwargs)
+        if Path(path) == workspace.config:
+            values = list(result)
+            values[4] = foreign_uid
+            return os.stat_result(values)
+        return result
+
+    monkeypatch.setattr(helper.os, "lstat", altered_lstat)
+    code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
+    assert code == 1
+    assert stdout == ""
+    assert "ownership" in stderr.lower()
+    assert target.read_text() == "ORIGINAL_CONTENT\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert not (workspace.config / "policy.json").exists()
+    assert not (workspace.state / "operation.lock").exists()
+
+
+def test_apply_config_helper_validates_plan_and_entry_shape(tmp_path):
+    helper = load_apply_helper()
+    workspace = _helper_workspace(tmp_path)
+    for bad_plan in (
+        None,
+        {"state_dir": str(workspace.state), "files": []},
+        {"state_dir": str(workspace.state), "files": [_helper_plan(workspace)["files"][0], _helper_plan(workspace)["files"][0]]},
+        {"state_dir": str(workspace.state / ".." / "state"), "files": _helper_plan(workspace)["files"]},
+    ):
+        code, stdout, _stderr = _run_helper_in_process(helper, bad_plan)
+        assert code == 1
+        assert stdout == ""
+
+
+def test_sensitive_values_are_absent_from_recovery_state_identity_receipts_metrics_and_logs(
+    tmp_path, controller, monkeypatch, caplog, capsys
+):
+    password = "PASSWORD_STATE_SENTINEL_44aa"
+    client_secret = "CLIENT_SECRET_STATE_SENTINEL_55bb"
+    token = '{"access_token":"TOKEN_STATE_SENTINEL_66cc","refresh_token":"REFRESH_STATE_SENTINEL_77dd"}'
+    private_dir = "private_dir_state_88ee"
+    private_file = "private_file_state_99ff.txt"
+    env = build_environment(
+        tmp_path,
+        selection_entries=(private_dir, private_file),
+        password_content=password,
+        rclone_config_content=(f"[{REMOTE_NAME}]\ntype = drive\nclient_id = synthetic\nclient_secret = {client_secret}\ntoken = {token}\n"),
+    )
+    write_text(env.mount / private_file, "private")
+    (env.mount / private_dir).mkdir()
+    install_identity_execute(controller, monkeypatch, env)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with caplog.at_level(logging.DEBUG):
+        snapshot_id = controller.backup(env.policy, "complete")
+    captured = capsys.readouterr()
+    state_text = controller._recovery_state_path(env.policy).read_text()
+    receipt_files = sorted(controller._receipts_dir(env.policy).glob("*.json"))
+    assert receipt_files
+    receipt_text = receipt_files[-1].read_text()
+    metrics_text = env.metrics_file.read_text()
+    log_text = "\n".join(record.getMessage() for record in caplog.records) + caplog.text
+    sensitive = [
+        password,
+        client_secret,
+        "TOKEN_STATE_SENTINEL_66cc",
+        "REFRESH_STATE_SENTINEL_77dd",
+        private_dir,
+        private_file,
+        str(env.mount / private_dir),
+        str(env.mount / private_file),
+        str(env.config_dir),
+        str(env.state_dir),
+    ]
+    for text in (state_text, receipt_text, metrics_text, log_text, captured.out, captured.err):
+        for value in sensitive:
+            assert value not in text, value
+    assert snapshot_id not in metrics_text
+    assert snapshot_id not in log_text
+
+    identity_path = controller._repository_identity_path(env.policy)
+    controller.atomic_write_json(
+        identity_path,
+        {"schema_version": 1, "repository_id": HEX_A, "initialized_at": 1},
+        0o600,
+    )
+    identity_text = identity_path.read_text()
+    for value in sensitive:
+        assert value not in identity_text
+    assert set(json.loads(identity_text)) == {"schema_version", "repository_id", "initialized_at"}
 
 
 # ---------------------------------------------------------------------------
@@ -2198,7 +3452,7 @@ def test_real_restic_end_to_end_encrypted_offsite_workflow(tmp_path):
         state_before_restore = (env.state_dir / "state" / "recovery_state.json").read_text()
         metrics_before_restore = env.metrics_file.read_text()
         restore_target = tmp_path / "restore_target"
-        restore_target.mkdir()
+        restore_target.mkdir(mode=0o700)
         restored = run_cli(
             env.policy_file,
             "restore",
@@ -2224,7 +3478,7 @@ def test_real_restic_end_to_end_encrypted_offsite_workflow(tmp_path):
         assert all("unselected_private" not in str(path) and "secret.txt" not in str(path) for path in restored_files)
 
         verify_target = tmp_path / "verify_target"
-        verify_target.mkdir()
+        verify_target.mkdir(mode=0o700)
         manifest = {
             "approved_dir/doc.txt": hashlib.sha256(approved_doc.read_bytes()).hexdigest(),
             "approved_dir/nested/photo.bin": hashlib.sha256(approved_photo.read_bytes()).hexdigest(),
@@ -2366,13 +3620,28 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
     for absent in ("absent_config", "absent_state", "absent_cache", "absent_run", "absent_bin"):
         assert not (tmp_path / absent).exists()
 
+    absent_config = tmp_path / "absent_config"
+    absent_state = tmp_path / "absent_state"
     invalid_variants = [
         {"offsite_backup_source_pool": "phase1rocky", "offsite_backup_source_dataset": "phase1rocky/data"},
         {"offsite_backup_source_pool_guid": ""},
         {"offsite_backup_repository": "sftp:invalid:/repo"},
+        {"offsite_backup_repository": "rclone:gdrive-offsite:offsite/./repo"},
         {"offsite_backup_user": "root"},
-        {"offsite_backup_selection_file": str(tmp_path / "absent_state" / "selection.json")},
+        {"offsite_backup_selection_file": str(absent_state / "selection.json")},
         {"offsite_backup_state_dir": str(env.mount / "state")},
+        {"offsite_backup_restic_path": "/usr/bin/../bin/restic"},
+        {"offsite_backup_rclone_path": "/usr/bin/./rclone"},
+        {"offsite_backup_zpool_path": "/usr/sbin/../sbin/zpool"},
+        {"offsite_backup_rclone_config_file": str(absent_state) + "/rclone/./rclone.conf"},
+        {"offsite_backup_metrics_file": str(absent_state / "metrics" / ".." / "offsite.prom")},
+        {"offsite_backup_script_path": str(env.mount / "standalone.txt")},
+        {"offsite_backup_script_path": str(absent_state / "offsite-backup")},
+        {"offsite_backup_script_path": str(absent_config / "offsite-backup")},
+        {"offsite_backup_pilot_selection_file": str(absent_config / "selection.json")},
+        {"offsite_backup_cache_dir": str(absent_config / "cache")},
+        {"offsite_backup_rclone_dir": str(absent_state / "state")},
+        {"offsite_backup_rclone_config_file": str(absent_state / "rclone" / ".." / "rclone.conf")},
     ]
     for index, overrides in enumerate(invalid_variants):
         invalid = dict(valid_vars, **overrides)
@@ -2393,91 +3662,280 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
 
 @pytest.mark.integration
 def test_ansible_routine_rerun_preserves_refreshed_rclone_token(tmp_path):
-    if not ANSIBLE_PLAYBOOK.is_file():
-        pytest.skip("ansible-playbook is not available in the verification environment")
-    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
-    selected_names = {
-        "Inspect existing rclone configuration",
-        "Install rclone configuration for off-site backup",
-        "Preserve refreshed rclone configuration and enforce ownership and mode",
-    }
-    selected = [task for task in setup_tasks if task.get("name") in selected_names]
-    assert len(selected) == len(selected_names)
-    play_dir = tmp_path / "preservation_play"
-    play_dir.mkdir()
-    (play_dir / "preservation_tasks.yml").write_text(yaml.safe_dump(selected, sort_keys=False))
-    shutil.copyfile(RCLONE_TEMPLATE, play_dir / RCLONE_TEMPLATE.name)
-    playbook = [
-        {
-            "name": "Preserve refreshed rclone token",
-            "hosts": "localhost",
-            "gather_facts": False,
-            "connection": "local",
-            "tasks": [{"ansible.builtin.import_tasks": "preservation_tasks.yml"}],
-        }
-    ]
-    playbook_path = play_dir / "playbook.yml"
-    playbook_path.write_text(yaml.safe_dump(playbook, sort_keys=False))
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    rclone_config = config_dir / "rclone.conf"
-    refreshed_content = '[gdrive-offsite]\ntype = drive\ntoken = {"access_token":"REFRESHED_OAUTH_TOKEN_SENTINEL"}\n'
-    write_text(rclone_config, refreshed_content, 0o600)
-    current_user = pwd.getpwuid(os.getuid()).pw_name
-    current_group = grp.getgrgid(os.getgid()).gr_name
-    variables = {
-        "offsite_backup_user": current_user,
-        "offsite_backup_group": current_group,
-        "offsite_backup_rclone_config_file": str(rclone_config),
-        "offsite_backup_rclone_remote_name": REMOTE_NAME,
-        "offsite_backup_rclone_drive_scope": "drive.file",
-        "offsite_backup_rclone_root_folder_id": "synthetic-root-folder",
-        "offsite_backup_resolved_rclone_client_id": "NEW_CLIENT_ID_SENTINEL",
-        "offsite_backup_resolved_rclone_client_secret": "NEW_CLIENT_SECRET_SENTINEL",
-        "offsite_backup_resolved_rclone_token": '{"access_token":"NEW_OAUTH_TOKEN_SENTINEL"}',
-        "offsite_backup_rclone_reseed_config": False,
-    }
-    variables_file = tmp_path / "vars.json"
-    write_json(variables_file, variables)
-    ansible_env = _isolated_ansible_environment(tmp_path)
-
-    def run_preservation():
-        return subprocess.run(
-            [
-                str(ANSIBLE_PLAYBOOK),
-                "-i",
-                "localhost,",
-                "-c",
-                "local",
-                "-e",
-                f"@{variables_file}",
-                "-e",
-                "ansible_become=false",
-                str(playbook_path),
-            ],
-            env=ansible_env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
+    root = Path(tempfile.mkdtemp(prefix="ob-preserve-", dir="/tmp"))
+    try:
+        state = root / "state"
+        config_dir = root / "config"
+        bin_dir = root / "bin"
+        for directory, mode in (
+            (state, 0o700),
+            (state / "state", 0o700),
+            (state / "state" / "receipts", 0o700),
+            (state / "rclone", 0o700),
+            (config_dir, 0o750),
+            (bin_dir, 0o755),
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+            directory.chmod(mode)
+        rclone_config = state / "rclone" / "rclone.conf"
+        refreshed_content = '[gdrive-offsite]\ntype = drive\ntoken = {"access_token":"REFRESHED_OAUTH_TOKEN_SENTINEL"}\n'
+        write_text(rclone_config, refreshed_content, 0o600)
+        uid, gid = os.getuid(), os.getgid()
+        new_content = (
+            f"[{REMOTE_NAME}]\ntype = drive\n"
+            "client_id = NEW_CLIENT_ID_SENTINEL\n"
+            "client_secret = NEW_CLIENT_SECRET_SENTINEL\n"
+            'token = {"access_token":"NEW_OAUTH_TOKEN_SENTINEL"}\n'
         )
 
-    rerun = run_preservation()
-    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
-    assert rclone_config.read_text() == refreshed_content
-    assert stat.S_IMODE(rclone_config.stat().st_mode) == 0o600
-    assert "Install rclone configuration for off-site backup" in rerun.stdout
-    assert "REFRESHED_OAUTH_TOKEN_SENTINEL" in rclone_config.read_text()
-    assert "NEW_CLIENT_ID_SENTINEL" not in rclone_config.read_text()
+        def run_helper(reseed):
+            plan = {
+                "state_dir": str(state),
+                "files": [
+                    {
+                        "path": str(config_dir / "repository"),
+                        "content": REPOSITORY_ENDPOINT + "\n",
+                        "uid": uid,
+                        "gid": gid,
+                        "mode": "0640",
+                        "privileged": True,
+                    },
+                    {
+                        "path": str(rclone_config),
+                        "content": new_content,
+                        "uid": uid,
+                        "gid": gid,
+                        "mode": "0600",
+                        "privileged": False,
+                        "only_if_absent_or_reseed": True,
+                        "reseed": reseed,
+                    },
+                    {
+                        "path": str(bin_dir / "offsite-backup"),
+                        "content": "#!/usr/bin/python3\n",
+                        "uid": uid,
+                        "gid": gid,
+                        "mode": "0755",
+                        "privileged": True,
+                    },
+                ],
+            }
+            env = os.environ.copy()
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            result = subprocess.run(
+                [sys.executable, str(APPLY_HELPER)],
+                input=json.dumps(plan),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=env,
+                check=False,
+            )
+            return result
 
-    variables["offsite_backup_rclone_reseed_config"] = True
-    write_json(variables_file, variables)
-    reseeded = run_preservation()
-    assert reseeded.returncode == 0, reseeded.stdout + reseeded.stderr
-    content = rclone_config.read_text()
-    assert "NEW_CLIENT_ID_SENTINEL" in content
-    assert "NEW_CLIENT_SECRET_SENTINEL" in content
-    assert "NEW_OAUTH_TOKEN_SENTINEL" in content
-    assert "REFRESHED_OAUTH_TOKEN_SENTINEL" not in content
-    assert "synthetic-root-folder" in content
-    assert stat.S_IMODE(rclone_config.stat().st_mode) == 0o600
+        rerun = run_helper(False)
+        assert rerun.returncode == 0, rerun.stderr
+        assert json.loads(rerun.stdout)["changed"] is True
+        assert rclone_config.read_text() == refreshed_content
+        assert stat.S_IMODE(rclone_config.stat().st_mode) == 0o600
+        assert "REFRESHED_OAUTH_TOKEN_SENTINEL" in rclone_config.read_text()
+        assert "NEW_CLIENT_ID_SENTINEL" not in rclone_config.read_text()
+        for sentinel in ("NEW_CLIENT_ID_SENTINEL", "NEW_CLIENT_SECRET_SENTINEL", "NEW_OAUTH_TOKEN_SENTINEL", str(config_dir)):
+            assert sentinel not in rerun.stdout
+
+        again = run_helper(False)
+        assert again.returncode == 0
+        assert json.loads(again.stdout) == {"changed": False, "updated_count": 0}
+
+        reseeded = run_helper(True)
+        assert reseeded.returncode == 0, reseeded.stderr
+        content = rclone_config.read_text()
+        assert "NEW_CLIENT_ID_SENTINEL" in content
+        assert "NEW_CLIENT_SECRET_SENTINEL" in content
+        assert "NEW_OAUTH_TOKEN_SENTINEL" in content
+        assert "REFRESHED_OAUTH_TOKEN_SENTINEL" not in content
+        assert stat.S_IMODE(rclone_config.stat().st_mode) == 0o600
+        assert str(rclone_config) not in reseeded.stdout
+    finally:
+        shutil.rmtree(root)
+
+
+@pytest.mark.integration
+def test_execute_real_child_graceful_sigterm_and_kill_after_grace(tmp_path, controller, monkeypatch):
+    graceful_script = tmp_path / "graceful_child.py"
+    graceful_marker = tmp_path / "graceful.marker"
+    graceful_script.write_text(
+        "import pathlib, signal, sys, time\n"
+        "def handler(_signum, _frame):\n"
+        "    pathlib.Path(sys.argv[1]).write_text('terminated')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, handler)\n"
+        "time.sleep(30)\n"
+    )
+    ignore_script = tmp_path / "ignore_child.py"
+    ignore_marker = tmp_path / "ignore.marker"
+    ignore_script.write_text(
+        "import pathlib, signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: None)\n"
+        f"pathlib.Path({str(ignore_marker)!r}).write_text('started')\n"
+        "time.sleep(30)\n"
+    )
+    monkeypatch.setattr(controller, "GRACEFUL_STOP_TIMEOUT_SECONDS", 1)
+    start = time.monotonic()
+    with pytest.raises(controller.CommandTimeout):
+        controller.execute([sys.executable, str(graceful_script), str(graceful_marker)], timeout=0.4)
+    assert graceful_marker.exists()
+    assert time.monotonic() - start < 5
+    with pytest.raises(controller.CommandTimeout):
+        controller.execute([sys.executable, str(ignore_script), str(ignore_marker)], timeout=0.4)
+    assert ignore_marker.exists()
+    assert time.monotonic() - start < 8
+
+
+@pytest.mark.integration
+def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    bin_dir = tmp_path / "live_bin"
+    bin_dir.mkdir(mode=0o755)
+    marker = tmp_path / "backup.started"
+    zpool_script = bin_dir / "zpool"
+    write_text(
+        zpool_script,
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "assert sys.argv[1:] == ['list', '-H', '-o', 'name,guid,health', 'syntheticpool']\n"
+        "print('syntheticpool\\t1000000000000001\\tONLINE')\n",
+        0o755,
+    )
+    restic_script = bin_dir / "restic"
+    write_text(
+        restic_script,
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "if 'cat' in args and 'config' in args:\n"
+        "    print(json.dumps({'id': 'a' * 64}))\n"
+        "    raise SystemExit(0)\n"
+        "if 'backup' in args:\n"
+        f"    pathlib.Path({str(marker)!r}).write_text('started')\n"
+        "    time.sleep(30)\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(0)\n",
+        0o755,
+    )
+    env.policy["zpool_path"] = str(zpool_script)
+    env.policy["restic_path"] = str(restic_script)
+    write_json(env.policy_file, env.policy)
+    launcher = (
+        "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        f"spec = importlib.util.spec_from_file_location('offsite_backup_cli', {str(SCRIPT)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        f"module.MOUNTINFO_PATH = Path({str(env.mountinfo)!r})\n"
+        f"sys.exit(module.main(['--config', {str(env.policy_file)!r}, 'backup', '--mode', 'complete']))\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", launcher],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not marker.exists() and time.monotonic() < deadline:
+            if process.poll() is not None:
+                stdout, stderr = process.communicate()
+                pytest.fail(f"controller exited before backup started: {stdout}\n{stderr}")
+            time.sleep(0.05)
+        assert marker.exists()
+        assert list(env.runtime_dir.glob("paths-*"))
+        os.kill(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=15)
+        assert process.returncode != 0, stdout + stderr
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    state = read_recovery_state(controller, env)
+    assert state["in_progress"]["backup"] == 0
+    assert state["operation_failed"]["backup"] == 1
+    assert state["last_run_success"]["backup"] == 0
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
+    assert state["last_complete_success_timestamp"] == prior["last_complete_success_timestamp"]
+    assert list(env.runtime_dir.glob("paths-*")) == []
+    lock_path = controller._operation_lock_path(env.policy)
+    descriptor = os.open(lock_path, os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
+@pytest.mark.integration
+def test_apply_config_helper_lock_contention_blocks_all_writes(tmp_path):
+    workspace = _helper_workspace(tmp_path)
+    plan = _helper_plan(workspace)
+    lock_path = workspace.state / "operation.lock"
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        result = subprocess.run(
+            [sys.executable, str(APPLY_HELPER)],
+            input=json.dumps(plan),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            check=False,
+        )
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert "active off-site backup operation holds host lock; refusing configuration update" in result.stderr
+        assert not (workspace.config / "repository").exists()
+        assert not (workspace.config / "repository.password").exists()
+        assert not (workspace.config / "policy.json").exists()
+        assert not (workspace.state / "rclone" / "rclone.conf").exists()
+        assert not (workspace.bin_dir / "offsite-backup").exists()
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+    unlocked = subprocess.run(
+        [sys.executable, str(APPLY_HELPER)],
+        input=json.dumps(plan),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        check=False,
+    )
+    assert unlocked.returncode == 0, unlocked.stderr
+    assert json.loads(unlocked.stdout) == {"changed": True, "updated_count": 5}
+
+
+@pytest.mark.integration
+def test_apply_config_helper_real_symlink_refusal_and_reseed_flow(tmp_path):
+    workspace = _helper_workspace(tmp_path)
+    outside = tmp_path / "outside_target"
+    write_text(outside, "OUTSIDE\n", 0o600)
+    workspace.config.rmdir()
+    real_config = tmp_path / "real_config"
+    real_config.mkdir(mode=0o750)
+    workspace.config.symlink_to(real_config, target_is_directory=True)
+    result = subprocess.run(
+        [sys.executable, str(APPLY_HELPER)],
+        input=json.dumps(_helper_plan(workspace)),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "symlink" in result.stderr.lower()
+    assert not (real_config / "repository").exists()
+    assert outside.read_text() == "OUTSIDE\n"
