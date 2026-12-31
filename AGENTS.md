@@ -77,7 +77,7 @@ git restore .
 
 ### Live-System Safety
 
-Ordinary read-only repository inspection and read-only GitHub operations (such as reading pull requests, diffs, comments, reviews, labels, or checking CI status) within an authorised development task do not constitute live infrastructure access. Repository writes and GitHub mutations (commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, resolve review threads), SSH access, production APIs, remote Ansible check mode, disposable infrastructure rehearsal, and production mutations or commissioning require explicit authorisation for the current task.
+Ordinary read-only repository inspection and read-only GitHub operations (such as reading pull requests, diffs, comments, reviews, labels, or checking CI status) within an authorised development task do not constitute live infrastructure access. Repository writes and GitHub mutations (commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, resolve review threads), SSH access, production APIs, remote Ansible check mode, disposable infrastructure rehearsal, and production mutations or commissioning require explicit authorisation for the current task. The sole standing exception is the narrow authorisation for the lead implementation agent to reply to and resolve authentic CodeRabbit-authored inline review threads on pull requests within its currently authorised task, as defined in `Standing Authorisation: CodeRabbit Inline Review Threads` below and in `docs/coderabbit-review-automation.md`; all other repository writes, GitHub mutations (including merges, human-authored review threads, and unrelated pull requests), production access, and deployment remain subject to explicit authorisation.
 
 Unless explicitly authorised for the current task, implementation agents must not:
 
@@ -87,7 +87,7 @@ Unless explicitly authorised for the current task, implementation agents must no
 * Run `tofu plan`, `tofu apply`, `tofu destroy`, imports, state operations, or provider upgrades.
 * Create, retrieve, rotate, display, validate, or test real secrets.
 * Delete, reset, clean, overwrite, or otherwise discard user-owned working-tree changes.
-* Commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, or resolve review threads unless explicitly requested.
+* Commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, or resolve review threads unless explicitly requested, except for the narrow standing authorisation in `Standing Authorisation: CodeRabbit Inline Review Threads` below and `docs/coderabbit-review-automation.md`, which applies only to the lead implementation agent replying to and resolving authentic CodeRabbit-authored inline review threads on pull requests within its currently authorised task.
 
 Authorisation is tiered, and none of tiers 2–4 is implicitly authorised by a request for repository implementation:
 
@@ -110,6 +110,22 @@ Repository-only validation is allowed.
 Ansible syntax checks must use a localhost-only or otherwise non-live inventory.
 
 OpenTofu formatting and offline validation are allowed when the directory is already initialised and the commands will not contact providers or alter state.
+
+### Standing Authorisation: CodeRabbit Inline Review Threads
+
+The lead implementation agent has standing authorisation to reply to and resolve authentic CodeRabbit-authored inline review threads on pull requests within its currently authorised task, using existing authorised GitHub access only. This standing authorisation does not introduce new credentials, permissions, or automation. It does not authorise merges, commits, pushes, opening or modifying pull requests, human-authored review threads, unrelated GitHub mutations, production access, or deployment; all of those continue to require explicit current-task authorisation. The full workflow is documented in `docs/coderabbit-review-automation.md`.
+
+* Assess every CodeRabbit finding independently against the current implementation, repository conventions, and tests; automated review findings are not automatically authoritative.
+* Consolidate actionable findings into a bounded correction pass rather than iterative per-comment churn or endless review loops.
+* After fixes have been committed and pushed with appropriate authorisation, independently verify them against the actual remote pull request head.
+* Before mutating any thread, verify pull request identity (it belongs to the current authorised task), authentic CodeRabbit thread authorship, the current remote pull request head, and unresolved state.
+* Avoid duplicate replies and reconcile ambiguous API outcomes (timeouts, network failures, 5xx responses, partial state) against actual remote state before retrying.
+* Reply directly to each addressed thread with a concise explanation, the relevant commit SHA, and genuine validation evidence, then resolve the thread.
+* Findings that are demonstrably incorrect or already addressed may also be explained directly on the thread with concrete verification evidence and resolved following independent verification.
+* Do not resolve findings solely because they are outdated, minor, inconvenient, or preventing merge. Leave uncertain, deferred, disputed, unverified, security-critical, or outstanding correctness findings open for operator assessment.
+* Do not resolve human-authored review threads without explicit operator authorisation.
+* Preserve the existing CodeRabbit review-request automation, per-pull-request and global cooldowns, retry budgets, and no-polling policy; do not automatically request another CodeRabbit review after resolving threads.
+* Report thread-resolution actions (threads replied to and resolved, and any threads left open for operator assessment) in the Implementation Completion Report.
 
 ### Storage Ownership and Skynet Boundaries
 
@@ -163,7 +179,7 @@ Review agents should be thorough, but they must not:
 * Infer live-system behaviour from static tests alone.
 * Assume that OpenTofu provisioning implies exclusive ownership of ongoing guest configuration.
 
-Review findings are assessed on concrete impact and repository evidence; automated review findings are not automatically authoritative. Prefer consolidated correction passes. Automated review requests must follow the established workflow and rate-limit policy in `docs/coderabbit-review-automation.md`.
+Review findings are assessed on concrete impact and repository evidence; automated review findings are not automatically authoritative. Prefer consolidated correction passes. Automated review requests, rate-limit policy, and the standing review-thread handling workflow (including independent assessment and verification before replying to or resolving CodeRabbit inline threads) must follow `docs/coderabbit-review-automation.md`.
 
 Genuinely unrelated or pre-existing findings may be reported separately as non-blocking observations when they are important, but they must not be presented as required changes for the current pull request.
 
@@ -674,7 +690,8 @@ At the end of an implementation task, the implementation agent must:
 7. State whether any live host, provider, API, database, secret store, or external service was contacted.
 8. List remaining limitations and the next safe validation steps.
 9. Confirm whether anything was committed, pushed, deployed, applied, or posted to a pull request.
-10. Suggest appropriate commit titles when no commit was requested.
+10. Report any review thread-resolution actions (which CodeRabbit threads were replied to and resolved, with relevant commit SHA and validation evidence, and any threads left open for operator assessment with the reason), or confirm none were modified.
+11. Suggest appropriate commit titles when no commit was requested.
 
 Do not describe a partial implementation as finished.
 
