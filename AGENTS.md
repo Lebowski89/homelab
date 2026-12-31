@@ -563,11 +563,13 @@ boundaries change. Preserve the existing unit/integration process boundary.
 ### Temporary Workspace Safety
 
 * Allocate unique task-owned temporary directories before running validation.
+* Pass a fresh, unique, task-owned `--basetemp=<dir>` directory on every local pytest invocation; pytest clears `--basetemp` before each run.
+* Do not reuse another invocation's `--basetemp` directory or share a `--basetemp` path across invocations.
 * Do not recursively delete shared pytest roots, shared temporary directories, or unrelated agent artifacts.
 * Verify cleanup paths and ownership before deletion, and record cleanup destinations in the mutation journal.
 * Never change live configurations or production systems to compensate for an offline test failure.
 
-Run relevant focused tests first, then the fast non-integration unit suite (`python -m pytest tests/unit -m "not integration"`).
+Run relevant focused tests first, then the fast non-integration unit suite (`python -m pytest tests/unit -m "not integration" --basetemp=<fresh-task-basetemp>`).
 
 * Run relevant integration tests according to affected behaviour, and run full regression coverage for significant shared-contract or safety-critical changes.
 * Documentation-only changes do not ordinarily require running application tests; validate Markdown/references and `git diff --check`.
@@ -576,7 +578,7 @@ Run relevant focused tests first, then the fast non-integration unit suite (`pyt
 Typical repository-only validation may include:
 
 ```text
-python -m pytest tests/unit -m "not integration"
+python -m pytest tests/unit -m "not integration" --basetemp=<fresh-task-basetemp>
 ruff check .
 ruff format --check .
 ansible-lint <affected paths>
