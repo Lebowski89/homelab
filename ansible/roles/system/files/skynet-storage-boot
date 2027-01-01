@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 CONFIG_DEFAULT = "/etc/skynet-storage-boot.json"
+MOUNTINFO_PATH = "/proc/self/mountinfo"
 MAX_WAIT_SECONDS = 60
 ALWAYS_FORBIDDEN_POOLS = {"phase1rocky"}
 CORE_FORBIDDEN_POOLS = {"skynet", "phase1rocky"}
@@ -43,6 +44,10 @@ def load_config(path, include_scope=False):
     config = json.loads(Path(path).read_text())
     if not isinstance(config, dict):
         raise ValueError("Storage boot configuration must be a JSON object")
+    allowed_top_level = {"scope", "pools", "mounts", "device_wait_seconds"}
+    unexpected_keys = sorted(set(config) - allowed_top_level)
+    if unexpected_keys:
+        raise ValueError(f"Unexpected top-level configuration keys: {', '.join(unexpected_keys)}")
     scope = config.get("scope", "core")
     if not isinstance(scope, str) or scope not in {"core", "optional"}:
         raise ValueError("scope must be either 'core' or 'optional'")
@@ -99,6 +104,7 @@ def load_config(path, include_scope=False):
 
     declared_names = {pool["name"] for pool in normalized_pools}
     seen_mounts = set()
+    seen_mountpoints = set()
     for index, mount in enumerate(mounts):
         if not isinstance(mount, dict) or set(mount) != {"dataset", "mountpoint", "read_only"}:
             raise ValueError(f"mounts[{index}] must contain exactly dataset, mountpoint and read_only")
@@ -119,6 +125,9 @@ def load_config(path, include_scope=False):
             or any(part in {".", ".."} for part in mountpoint.split("/"))
         ):
             raise ValueError(f"mounts[{index}].mountpoint must be a normalized path below /mnt")
+        if mountpoint in seen_mountpoints:
+            raise ValueError(f"Mountpoint {mountpoint} is declared more than once")
+        seen_mountpoints.add(mountpoint)
         if dataset in seen_mounts:
             raise ValueError("Dataset mounts must be unique")
         seen_mounts.add(dataset)
@@ -458,6 +467,77 @@ def mount_options(mountpoint):
     return fields[0], fields[1], fields[2].split(",")
 
 
+def mounted_at(mountpoint):
+    argv = ["findmnt", "-rn", "-o", "SOURCE,FSTYPE,VFS-OPTIONS", "--mountpoint", mountpoint]
+    result = subprocess.run(argv, capture_output=True, text=True, check=False)
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    if result.returncode == 1 and not lines and not result.stderr.strip():
+        return []
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        suffix = f": {detail[0]}" if detail else ""
+        raise RuntimeError(f"{' '.join(argv)} failed{suffix}")
+    if not lines:
+        raise RuntimeError(f"{' '.join(argv)} returned no mount entries without reporting an error")
+    return lines
+
+
+def unescape_mountinfo(value):
+    return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), value)
+
+
+def mountinfo_entries():
+    try:
+        lines = Path(MOUNTINFO_PATH).read_text().splitlines()
+    except OSError as error:
+        raise RuntimeError(f"Could not read {MOUNTINFO_PATH}: {error}") from error
+    entries = []
+    for line in lines:
+        if not line.strip():
+            continue
+        left, separator, right = line.partition(" - ")
+        left_fields = left.split()
+        right_fields = right.split()
+        if not separator or len(left_fields) < 6 or len(right_fields) < 3:
+            raise RuntimeError(f"Malformed mountinfo entry: {line}")
+        major_text, colon, minor_text = left_fields[2].partition(":")
+        if not colon or not major_text.isdecimal() or not minor_text.isdecimal():
+            raise RuntimeError(f"Malformed mountinfo device at {left_fields[4]}")
+        entries.append(
+            {
+                "mountpoint": unescape_mountinfo(left_fields[4]),
+                "major": int(major_text),
+                "minor": int(minor_text),
+                "fstype": unescape_mountinfo(right_fields[0]),
+                "source": unescape_mountinfo(right_fields[1]),
+            }
+        )
+    return entries
+
+
+def verify_mount_visibility(dataset, mountpoint):
+    entries = [entry for entry in mountinfo_entries() if entry["mountpoint"] == mountpoint]
+    if not entries:
+        raise RuntimeError(f"No active mountinfo entry for {mountpoint}; expected ZFS dataset {dataset}")
+    if len(entries) != 1:
+        raise RuntimeError(f"Multiple active mount entries at {mountpoint}; refusing shadowed mount for {dataset}")
+    entry = entries[0]
+    if entry["fstype"] != "zfs" or entry["source"] != dataset:
+        raise RuntimeError(
+            f"{mountpoint} is mounted from {entry['source']} ({entry['fstype']}); expected ZFS dataset {dataset}"
+        )
+    try:
+        metadata = os.stat(mountpoint)
+    except OSError as error:
+        raise RuntimeError(f"Could not inspect mounted path {mountpoint}: {error}") from error
+    expected_device = os.makedev(entry["major"], entry["minor"])
+    if metadata.st_dev != expected_device:
+        raise RuntimeError(
+            f"{mountpoint} kernel st_dev {metadata.st_dev} does not match {dataset} "
+            f"mountinfo device {entry['major']}:{entry['minor']}; refusing shadowed mount"
+        )
+
+
 def verify_mount(dataset, mountpoint, read_only):
     source, fstype, options = mount_options(mountpoint)
     if source != dataset or fstype != "zfs":
@@ -469,7 +549,8 @@ def verify_mount(dataset, mountpoint, read_only):
 
 
 def ensure_mounts(mounts):
-    for mount in mounts:
+    ordered_mounts = sorted(mounts, key=lambda mount: (len(Path(mount["mountpoint"]).parts), mount["mountpoint"]))
+    for mount in ordered_mounts:
         dataset, mountpoint, read_only = mount["dataset"], mount["mountpoint"], mount["read_only"]
         datasets = run(["zfs", "list", "-H", "-o", "name,mountpoint,readonly,mounted", dataset]).split("\t")
         if len(datasets) != 4 or datasets[0] != dataset:
@@ -484,10 +565,17 @@ def ensure_mounts(mounts):
             continue
         if mounted != "no":
             raise RuntimeError(f"Dataset {dataset} has unexpected mounted state {mounted}")
+        existing = mounted_at(mountpoint)
+        if existing:
+            raise RuntimeError(f"{mountpoint} is already mounted ({existing[0]}); refusing to mount {dataset} over it")
         # Set the mount mode without changing persistent or inherited ZFS properties.
         options = ["-o", "ro"] if read_only else []
         run(["zfs", "mount", *options, dataset])
         verify_mount(dataset, mountpoint, read_only)
+    for mount in ordered_mounts:
+        dataset, mountpoint, read_only = mount["dataset"], mount["mountpoint"], mount["read_only"]
+        verify_mount(dataset, mountpoint, read_only)
+        verify_mount_visibility(dataset, mountpoint)
 
 
 def main():
