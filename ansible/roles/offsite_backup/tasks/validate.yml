@@ -37,6 +37,9 @@
       - offsite_backup_source_snapshot_max_retention_age_seconds is not boolean
       - 300 <= offsite_backup_source_snapshot_max_retention_age_seconds <= 7776000
       - offsite_backup_source_snapshot_max_retention_age_seconds >= offsite_backup_source_snapshot_max_start_age_seconds
+      - offsite_backup_source_capacity_check_interval_seconds is integer
+      - offsite_backup_source_capacity_check_interval_seconds is not boolean
+      - 0 <= offsite_backup_source_capacity_check_interval_seconds <= 86400
       - offsite_backup_source_max_pool_capacity_percent is integer and offsite_backup_source_max_pool_capacity_percent is not boolean
       - 1 <= offsite_backup_source_max_pool_capacity_percent <= 95
       - offsite_backup_source_min_pool_free_bytes is integer and offsite_backup_source_min_pool_free_bytes is not boolean
@@ -129,6 +132,42 @@
         offsite_backup_expected_repository_id == ''
         or offsite_backup_expected_repository_id is match('^[0-9a-f]{64}\Z')
     fail_msg: Off-site backup enumeration, duration, schedule, or runner configuration is invalid.
+
+- name: Validate off-site backup explicit same-snapshot resumption inputs
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_resume_snapshot_guid is string
+      - offsite_backup_resume_repository_id is string
+      - offsite_backup_resume_selection_sha256 is string
+      - >-
+        offsite_backup_resume_snapshot_guid == ''
+        or offsite_backup_resume_snapshot_guid is match('^[0-9]{1,20}\Z')
+      - >-
+        offsite_backup_resume_repository_id == ''
+        or offsite_backup_resume_repository_id is match('^[0-9a-f]{64}\Z')
+      - >-
+        offsite_backup_resume_selection_sha256 == ''
+        or offsite_backup_resume_selection_sha256 is match('^[0-9a-f]{64}\Z')
+      - >-
+        (
+          offsite_backup_resume_snapshot_guid == ''
+          and offsite_backup_resume_repository_id == ''
+          and offsite_backup_resume_selection_sha256 == ''
+        )
+        or (
+          offsite_backup_resume_snapshot_guid | length > 0
+          and offsite_backup_resume_repository_id | length > 0
+          and offsite_backup_resume_selection_sha256 | length > 0
+        )
+      - >-
+        offsite_backup_resume_snapshot_guid == ''
+        or (
+          offsite_backup_manage
+          and offsite_backup_action == 'backup'
+          and offsite_backup_source_view_mode == 'snapshot_view'
+          and offsite_backup_resume_repository_id == offsite_backup_expected_repository_id
+        )
+    fail_msg: Off-site backup same-snapshot resumption requires all three valid bound identifiers in a managed snapshot-view backup action.
 
 - name: Validate off-site backup Infisical secret declarations
   ansible.builtin.assert:

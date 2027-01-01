@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -51,6 +52,7 @@ _SOURCE_REQUIRED_KEYS = (
     "snapshot_name_pattern",
     "snapshot_max_start_age_seconds",
     "snapshot_max_retention_age_seconds",
+    "capacity_check_interval_seconds",
     "max_pool_capacity_percent",
     "min_pool_free_bytes",
 )
@@ -137,6 +139,13 @@ class SourceIdentitySnapshot:
     snapshot_creation: int | None
     snapshot_age_seconds: int | None
     snapshot_retention_exceeded: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class ResumeApproval:
+    snapshot_guid: str
+    repository_id: str
+    selection_sha256: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -311,6 +320,7 @@ class SourceSettings:
     snapshot_name_pattern: str
     snapshot_max_start_age_seconds: int
     snapshot_max_retention_age_seconds: int
+    capacity_check_interval_seconds: int
     max_pool_capacity_percent: int
     min_pool_free_bytes: int
 
@@ -377,6 +387,7 @@ def _validate_source(source: Any) -> SourceSettings:
             "invalid_policy",
             "source snapshot_max_retention_age_seconds must be at least snapshot_max_start_age_seconds",
         )
+    capacity_check_interval = _source_int(source, "capacity_check_interval_seconds", 0, 86400)
     max_pool_capacity = _source_int(source, "max_pool_capacity_percent", 1, 95)
     min_pool_free = _source_int(source, "min_pool_free_bytes", 0, 2**63 - 1)
     return SourceSettings(
@@ -389,8 +400,29 @@ def _validate_source(source: Any) -> SourceSettings:
         snapshot_name_pattern=pattern,
         snapshot_max_start_age_seconds=max_start_age,
         snapshot_max_retention_age_seconds=max_retention_age,
+        capacity_check_interval_seconds=capacity_check_interval,
         max_pool_capacity_percent=max_pool_capacity,
         min_pool_free_bytes=min_pool_free,
+    )
+
+
+def _parse_resume_approval(snapshot_guid: Any, repository_id: Any, selection_sha256: Any) -> ResumeApproval | None:
+    values = (snapshot_guid, repository_id, selection_sha256)
+    if all(value is None or value == "" for value in values):
+        return None
+    if any(value is None or value == "" for value in values):
+        raise BackupError(
+            "invalid_resume_approval",
+            "Same-snapshot resumption requires all snapshot GUID, repository ID, and selection SHA-256 bindings",
+        )
+    if not all(isinstance(value, str) for value in values) or not (
+        _GUID.fullmatch(snapshot_guid) and _HEX64.fullmatch(repository_id) and _HEX64.fullmatch(selection_sha256)
+    ):
+        raise BackupError("invalid_resume_approval", "Same-snapshot resumption bindings are not valid identifiers")
+    return ResumeApproval(
+        snapshot_guid=snapshot_guid,
+        repository_id=repository_id,
+        selection_sha256=selection_sha256,
     )
 
 
@@ -609,6 +641,8 @@ def execute(
     *,
     timeout: int | float,
     env: dict[str, str] | None = None,
+    watchdog: Any = None,
+    watchdog_interval: int | float | None = None,
 ) -> bytes:
     if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(argument, str) and argument for argument in argv):
         raise BackupError("invalid_command", "Command invocation is invalid")
@@ -616,6 +650,50 @@ def execute(
         raise BackupError("invalid_command", "Command timeout must be positive")
     tool = Path(argv[0]).name or "command"
     process: Any = None
+    if watchdog is None or not watchdog_interval or watchdog_interval <= 0:
+        try:
+            try:
+                process = subprocess.Popen(
+                    list(argv),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=env,
+                    shell=False,
+                    start_new_session=True,
+                )
+            except OSError:
+                raise CommandFailure(tool, 127) from None
+            stdout, _stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if process is not None:
+                _graceful_stop_process(process)
+            raise CommandTimeout(tool, timeout) from None
+        except BaseException:
+            if process is not None:
+                _graceful_stop_process(process)
+            raise
+        finally:
+            if process is not None and process.returncode is not None:
+                _close_process_streams(process)
+        if process.returncode != 0:
+            raise CommandFailure(tool, process.returncode)
+        return stdout
+
+    stdout_chunks: list[bytes] = []
+    threads: list[threading.Thread] = []
+
+    def drain(stream: Any, chunks: list[bytes] | None) -> None:
+        try:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                if chunks is not None:
+                    chunks.append(chunk)
+        except (OSError, ValueError):
+            return
+
     try:
         try:
             process = subprocess.Popen(
@@ -629,7 +707,31 @@ def execute(
             )
         except OSError:
             raise CommandFailure(tool, 127) from None
-        stdout, _stderr = process.communicate(timeout=timeout)
+        threads = [
+            threading.Thread(target=drain, args=(process.stdout, stdout_chunks), daemon=True),
+            threading.Thread(target=drain, args=(process.stderr, None), daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + timeout
+        next_watchdog = time.monotonic() + watchdog_interval
+        while True:
+            if process.returncode is not None:
+                break
+            now = time.monotonic()
+            if now >= deadline:
+                raise CommandTimeout(tool, timeout)
+            wait_until = min(deadline, next_watchdog)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=max(0.0, wait_until - now))
+            if process.returncode is not None:
+                break
+            now = time.monotonic()
+            if now >= deadline:
+                raise CommandTimeout(tool, timeout)
+            if now >= next_watchdog:
+                watchdog()
+                next_watchdog = time.monotonic() + watchdog_interval
     except subprocess.TimeoutExpired:
         if process is not None:
             _graceful_stop_process(process)
@@ -639,11 +741,13 @@ def execute(
             _graceful_stop_process(process)
         raise
     finally:
+        for thread in threads:
+            thread.join(timeout=2.0)
         if process is not None and process.returncode is not None:
             _close_process_streams(process)
     if process.returncode != 0:
         raise CommandFailure(tool, process.returncode)
-    return stdout
+    return b"".join(stdout_chunks)
 
 
 def restic_command(policy: dict[str, Any], *args: str) -> list[str]:
@@ -670,8 +774,22 @@ def restic_command(policy: dict[str, Any], *args: str) -> list[str]:
     ]
 
 
-def run_restic(policy: dict[str, Any], *args: str, timeout: int) -> bytes:
-    return execute(restic_command(policy, *args), timeout=timeout, env=clean_environment(policy))
+def run_restic(
+    policy: dict[str, Any],
+    *args: str,
+    timeout: int,
+    watchdog: Any = None,
+    watchdog_interval: int | float | None = None,
+) -> bytes:
+    kwargs: dict[str, Any] = {}
+    if watchdog is not None or watchdog_interval is not None:
+        kwargs = {"watchdog": watchdog, "watchdog_interval": watchdog_interval}
+    return execute(
+        restic_command(policy, *args),
+        timeout=timeout,
+        env=clean_environment(policy),
+        **kwargs,
+    )
 
 
 def parse_repository_config(output: bytes) -> dict[str, Any]:
@@ -1000,9 +1118,7 @@ def _verify_source_pool(
     free_bytes = int(free_raw)
     if not 0 <= capacity <= 100:
         raise BackupError("source_identity_failed", "Source ZFS pool capacity output was invalid")
-    if stage == "pre" and (
-        capacity > source.max_pool_capacity_percent or (source.min_pool_free_bytes > 0 and free_bytes < source.min_pool_free_bytes)
-    ):
+    if capacity > source.max_pool_capacity_percent or (source.min_pool_free_bytes > 0 and free_bytes < source.min_pool_free_bytes):
         raise BackupError("pool_capacity_exceeded", "Source ZFS pool capacity or free-space safety threshold was exceeded")
 
 
@@ -1070,10 +1186,16 @@ def verify_source_identity(
     expected_scope: str | None = None,
     stage: str = "pre",
     pin_fd: int | None = None,
+    resume_approval: ResumeApproval | None = None,
 ) -> SourceIdentitySnapshot:
     if stage not in ("pre", "post"):
         raise BackupError("invalid_policy", "Source verification stage must be pre or post")
     source = _validate_source(policy.get("source"))
+    if resume_approval is not None and source.view_mode != "snapshot_view":
+        raise BackupError(
+            "invalid_resume_approval",
+            "Same-snapshot resumption is only valid in snapshot_view mode",
+        )
     pool, pool_guid, dataset, mountpoint = (
         source.pool,
         source.pool_guid,
@@ -1137,7 +1259,9 @@ def verify_source_identity(
         if snapshot_age_seconds < 0:
             raise BackupError("snapshot_stale_or_future", "Source snapshot creation time is in the future")
         snapshot_retention_exceeded = snapshot_age_seconds > source.snapshot_max_retention_age_seconds
-        if stage == "pre" and (snapshot_age_seconds > source.snapshot_max_start_age_seconds or snapshot_retention_exceeded):
+        if stage == "pre" and (
+            snapshot_retention_exceeded or (snapshot_age_seconds > source.snapshot_max_start_age_seconds and resume_approval is None)
+        ):
             raise BackupError("snapshot_stale", "Source snapshot exceeds the configured start-age or retention limit")
     else:
         if selected_entry.mount_source != dataset:
@@ -1179,6 +1303,15 @@ def verify_source_identity(
         final_stat.st_dev,
         expected_scope=expected_scope,
     )
+    if resume_approval is not None and (
+        resume_approval.repository_id != policy.get("expected_repository_id")
+        or resume_approval.snapshot_guid != snapshot_guid
+        or resume_approval.selection_sha256 != selection_sha256
+    ):
+        raise BackupError(
+            "resume_binding_mismatch",
+            "Same-snapshot resumption bindings do not match the verified repository, snapshot, and selection identity",
+        )
     return SourceIdentitySnapshot(
         pool=pool,
         pool_guid=pool_guid,
@@ -1609,6 +1742,15 @@ def _parse_backup_output(output: bytes) -> tuple[str, int, int]:
     return candidate_id, total_bytes, added_bytes
 
 
+def _escape_restic_include_pattern(relative_path: str) -> str:
+    escaped: list[str] = []
+    for character in relative_path:
+        if character in "\\*?[]":
+            escaped.append("\\")
+        escaped.append(character)
+    return "/" + "".join(escaped)
+
+
 def _write_ephemeral_paths(policy: dict[str, Any], paths: tuple[str, ...]) -> Path:
     contents = ("\n".join(paths) + "\n").encode("utf-8")
     candidates = [Path(policy["runtime_dir"]), _state_dir(policy)]
@@ -1638,6 +1780,37 @@ def _write_ephemeral_paths(policy: dict[str, Any], paths: tuple[str, ...]) -> Pa
             with contextlib.suppress(OSError):
                 temporary_path.unlink()
     raise BackupError("runtime_unavailable", "Could not create private ephemeral paths file")
+
+
+def _write_ephemeral_include_file(policy: dict[str, Any], relative_paths: tuple[str, ...]) -> Path:
+    contents = ("\n".join(_escape_restic_include_pattern(path) for path in relative_paths) + "\n").encode("utf-8")
+    candidates = [Path(policy["runtime_dir"]), _state_dir(policy)]
+    for directory in candidates:
+        try:
+            if directory.is_symlink():
+                continue
+            if not directory.exists():
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not directory.is_dir():
+                continue
+            descriptor, temporary_name = tempfile.mkstemp(prefix="include-", dir=directory)
+        except OSError:
+            continue
+        temporary_path = Path(temporary_name)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "wb") as handle:
+                descriptor = -1
+                handle.write(contents)
+                handle.flush()
+                os.fsync(handle.fileno())
+            return temporary_path
+        except OSError:
+            if descriptor >= 0:
+                os.close(descriptor)
+            with contextlib.suppress(OSError):
+                temporary_path.unlink()
+    raise BackupError("runtime_unavailable", "Could not create private ephemeral restore include file")
 
 
 def _verify_candidate_snapshot(
@@ -1754,14 +1927,46 @@ def _immutable_source_identity(snapshot: SourceIdentitySnapshot) -> tuple[Any, .
     )
 
 
-def backup(policy: dict[str, Any], mode: str, *, _lock_held: bool = False) -> str:
+def backup(
+    policy: dict[str, Any],
+    mode: str,
+    *,
+    resume_snapshot_guid: str | None = None,
+    resume_repository_id: str | None = None,
+    resume_selection_sha256: str | None = None,
+    _lock_held: bool = False,
+) -> str:
     with _operation_scope(policy, lock_held=_lock_held):
-        return _backup_locked(policy, mode)
+        return _backup_locked(
+            policy,
+            mode,
+            resume_snapshot_guid=resume_snapshot_guid,
+            resume_repository_id=resume_repository_id,
+            resume_selection_sha256=resume_selection_sha256,
+        )
 
 
-def _backup_locked(policy: dict[str, Any], mode: str) -> str:
+def _backup_locked(
+    policy: dict[str, Any],
+    mode: str,
+    *,
+    resume_snapshot_guid: str | None = None,
+    resume_repository_id: str | None = None,
+    resume_selection_sha256: str | None = None,
+) -> str:
     if not isinstance(mode, str) or mode not in ("pilot", "complete"):
         raise BackupError("invalid_backup_mode", "Backup mode must be pilot or complete")
+    resume_approval = _parse_resume_approval(
+        resume_snapshot_guid,
+        resume_repository_id,
+        resume_selection_sha256,
+    )
+    source = _validate_source(policy.get("source"))
+    if resume_approval is not None and source.view_mode != "snapshot_view":
+        raise BackupError(
+            "invalid_resume_approval",
+            "Same-snapshot resumption is only valid in snapshot_view mode",
+        )
     selection_policy_key = "pilot_selection_file" if mode == "pilot" else "selection_file"
     selection_file = Path(policy[selection_policy_key])
     _ensure_state_layout(policy)
@@ -1775,8 +1980,15 @@ def _backup_locked(policy: dict[str, Any], mode: str) -> str:
     state["last_attempt"]["backup"] = started_at
     try:
         _persist_state_and_metrics(policy, state)
-        require_expected_repository(policy)
-        repository_id = policy["expected_repository_id"]
+        repository_config = require_expected_repository(policy)
+        repository_id = str(repository_config["id"])
+        if resume_approval is not None and (
+            resume_approval.repository_id != policy["expected_repository_id"] or resume_approval.repository_id != repository_id
+        ):
+            raise BackupError(
+                "resume_binding_mismatch",
+                "Same-snapshot resumption repository binding does not match the verified repository identity",
+            )
         mountpoint = policy["source"]["mountpoint"]
         try:
             pin_fd = os.open(
@@ -1791,6 +2003,7 @@ def _backup_locked(policy: dict[str, Any], mode: str) -> str:
             expected_scope=mode,
             stage="pre",
             pin_fd=pin_fd,
+            resume_approval=resume_approval,
         )
         state["source_snapshot_age_seconds"] = int(pre_identity.snapshot_age_seconds or 0)
         state["source_snapshot_retention_exceeded"] = int(pre_identity.snapshot_retention_exceeded)
@@ -1804,6 +2017,27 @@ def _backup_locked(policy: dict[str, Any], mode: str) -> str:
         ]
         if pre_identity.snapshot_guid is not None:
             backup_tags.append(f"zfs-snap-guid:{pre_identity.snapshot_guid}")
+        watchdog: Any = None
+        watchdog_interval: int | None = None
+        if source.capacity_check_interval_seconds > 0:
+
+            def monitor_mid_backup() -> None:
+                _verify_source_pool(policy, source, stage="monitor", timeout=_metadata_timeout(policy))
+                if pre_identity.snapshot_creation is not None:
+                    age = int(time.time()) - pre_identity.snapshot_creation
+                    state["source_snapshot_age_seconds"] = max(0, age)
+                    if age > source.snapshot_max_retention_age_seconds:
+                        state["source_snapshot_retention_exceeded"] = 1
+                        raise BackupError(
+                            "snapshot_retention_exceeded",
+                            "Source snapshot exceeded retention limit during backup; stopping gracefully without promotion",
+                        )
+
+            watchdog = monitor_mid_backup
+            watchdog_interval = source.capacity_check_interval_seconds
+        backup_kwargs: dict[str, Any] = {}
+        if watchdog is not None:
+            backup_kwargs = {"watchdog": watchdog, "watchdog_interval": watchdog_interval}
         try:
             output = run_restic(
                 policy,
@@ -1817,6 +2051,7 @@ def _backup_locked(policy: dict[str, Any], mode: str) -> str:
                 "--files-from-verbatim",
                 str(paths_file),
                 timeout=int(policy["backup_timeout_seconds"]),
+                **backup_kwargs,
             )
         except CommandFailure as error:
             if error.returncode == 3:
@@ -1884,6 +2119,8 @@ def _backup_locked(policy: dict[str, Any], mode: str) -> str:
             "view_mode": pre_identity.view_mode,
             "snapshot_guid": pre_identity.snapshot_guid,
             "snapshot_creation": pre_identity.snapshot_creation,
+            "resumed_snapshot_continuation": resume_approval is not None,
+            "resumed_snapshot_guid": (resume_approval.snapshot_guid if resume_approval is not None else None),
             "source_identity": {
                 "pool": pre_identity.pool,
                 "pool_guid": pre_identity.pool_guid,
@@ -2265,6 +2502,11 @@ def load_expected_manifest(value: Any) -> dict[str, str] | None:
     for relative_path, digest in data.items():
         if not isinstance(relative_path, str) or not relative_path:
             raise BackupError("invalid_expected_manifest", "Expected manifest contains an invalid relative path")
+        if relative_path != relative_path.strip():
+            raise BackupError(
+                "invalid_expected_manifest",
+                "Expected manifest path must not have leading or trailing whitespace",
+            )
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in relative_path):
             raise BackupError("invalid_expected_manifest", "Expected manifest contains an invalid relative path")
         if (
@@ -2377,6 +2619,7 @@ def _restore_verify_locked(
     started_at = int(time.time())
     run_id = uuid.uuid4().hex
     primary_failure: BaseException | None = None
+    include_file: Path | None = None
     state["in_progress"]["restore_verify"] = 1
     state["last_attempt"]["restore_verify"] = started_at
     try:
@@ -2404,8 +2647,8 @@ def _restore_verify_locked(
             "--no-cache",
         ]
         if representative:
-            for relative_path in sorted(manifest):
-                restore_arguments.extend(["--include", "/" + relative_path])
+            include_file = _write_ephemeral_include_file(policy, tuple(sorted(manifest)))
+            restore_arguments.extend(["--include-file", str(include_file)])
         run_restic(
             policy,
             *restore_arguments,
@@ -2457,6 +2700,9 @@ def _restore_verify_locked(
         state["last_run_success"]["restore_verify"] = 0
         raise
     finally:
+        if include_file is not None:
+            with contextlib.suppress(OSError):
+                include_file.unlink()
         state["in_progress"]["restore_verify"] = 0
         state["last_duration"]["restore_verify"] = max(0, int(time.time()) - started_at)
         _persist_final_state(policy, state, primary_failure)
@@ -2472,6 +2718,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     backup_parser = subparsers.add_parser("backup")
     backup_parser.add_argument("--mode", choices=("pilot", "complete"), required=True)
+    backup_parser.add_argument("--resume-snapshot-guid", default=None)
+    backup_parser.add_argument("--resume-repository-id", default=None)
+    backup_parser.add_argument("--resume-selection-sha256", default=None)
 
     subparsers.add_parser("check")
 
@@ -2511,7 +2760,14 @@ def main(argv: list[str] | None = None) -> int:
                 result = init_repository(policy, args.confirm_empty_target, _lock_held=True)
                 print(f"OFFSITE_BACKUP_RESULT={result['result']} REPOSITORY_ID={result['repository_id']}")
             elif args.operation == "backup":
-                backup(policy, args.mode, _lock_held=True)
+                backup(
+                    policy,
+                    args.mode,
+                    resume_snapshot_guid=args.resume_snapshot_guid,
+                    resume_repository_id=args.resume_repository_id,
+                    resume_selection_sha256=args.resume_selection_sha256,
+                    _lock_held=True,
+                )
             elif args.operation == "check":
                 check(policy, _lock_held=True)
             elif args.operation == "restore":

@@ -51,10 +51,12 @@ that is never selected automatically). `phase1rocky` and any dataset within it
 are unconditionally forbidden in both Ansible validation and the installed
 controller, including when a policy file is hand-edited. Pool identity is
 always checked against the expected GUID and `ONLINE` health with
-`zpool list -H -p -o name,guid,health,cap,free`; pre-backup runs also enforce
-`max_pool_capacity_percent` and optional `min_pool_free_bytes`. A missing
-`zpool`/`zfs` executable, malformed identity/capacity output, or a permission
-failure fails closed rather than skipping verification.
+`zpool list -H -p -o name,guid,health,cap,free`; pre-backup, bounded periodic
+mid-backup samples (when enabled), and post-backup verification all enforce
+`ONLINE` health, `max_pool_capacity_percent`, and optional
+`min_pool_free_bytes`. A missing `zpool`/`zfs` executable, malformed
+identity/capacity output, or a permission failure fails closed rather than
+skipping verification.
 
 In `snapshot_view` mode the mount entry must be read-only in both mount and
 superblock options, must be mounted from `dataset@snapshot` (never the plain
@@ -62,11 +64,13 @@ live dataset), and the snapshot name must match the anchored
 `snapshot_name_pattern`. `zfs get -H -p -o property,value type,guid,creation`
 must confirm a real snapshot with a valid GUID and positive creation epoch.
 Future timestamps fail closed; pre-backup enforces the configured start-age and
-retention limits, while post-backup records the updated snapshot age and
-retention flag without imposing a fixed completion deadline on multi-day
-initial seeding. The optional canonical `live_mountpoint` is never read by
-the controller; it is used only for overlap validation and to hide the online
-writable dataset from the worker sandbox.
+retention limits unless an explicit manual same-snapshot resumption approval
+matches the verified repository, snapshot GUID, and selection digest, while
+post-backup records the updated snapshot age and retention flag without
+imposing a fixed completion deadline on multi-day initial seeding. The optional
+canonical `live_mountpoint` is never read by the controller; it is used only
+for overlap validation and to hide the online writable dataset from the worker
+sandbox.
 
 `skynet` and `skynet/skynetz1` are protected persistent data. The off-site
 role never assumes access to them, never selects them by default, and must not
@@ -213,13 +217,16 @@ Manual execution uses the **same systemd sandbox** rather than an unsandboxed
 - `backup` (`pilot`) runs
   `systemctl start --wait offsite-backup-pilot-backup.service`;
 - `check` runs `systemctl start --wait offsite-backup-check.service`;
-- `init` and `restore-verify` run through
+- `init`, `restore-verify`, and explicitly resumed manual backups run through
   `systemd-run --wait --collect --pipe --quiet` with the equivalent `User`,
   `Group`, `UMask`, capability, mount, kernel, device, `RuntimeDirectoryMode`,
-  `CacheDirectoryMode`, `ReadOnlyPaths`, `ReadWritePaths`, and
-  `InaccessiblePaths` sandbox properties. `restore-verify` additionally exposes
-  only the owner-only manifest as read-only and the isolated `0700` target as
-  writable.
+  `CacheDirectoryMode`, `ReadOnlyPaths`, `ReadWritePaths`, `Nice`/I/O priority,
+  `TimeoutStartSec`, and `InaccessiblePaths` sandbox properties. The resumed
+  backup transient unit uses the same read-only snapshot view, `/dev/zfs`
+  read-only device allow-list, read-only configuration, and lock-file-only
+  write path as the installed backup service. `restore-verify` additionally
+  exposes only the owner-only manifest as read-only and the isolated `0700`
+  target as writable.
 
 Setup validation rejects any `.`/`..` path component in configured paths,
 rejects controller script destinations inside or overlapping the source
@@ -284,7 +291,7 @@ operator-managed and separately authorised. `live_dataset` mode remains an
 explicit operator override for compatibility only and cannot be selected by
 fallback or by omitting the snapshot view fields.
 
-### Snapshot view limits and lifecycle exclusion
+### Snapshot view limits, bounded observation, and lifecycle exclusion
 
 Three independent configurable limits govern snapshot-view backups so that a
 multi-day initial seed is not conflated with snapshot staleness or an arbitrary
@@ -292,22 +299,53 @@ multi-day initial seed is not conflated with snapshot staleness or an arbitrary
 
 - `offsite_backup_source_snapshot_max_start_age_seconds` (default `86400`,
   bounded `60..2592000`) is checked at backup commencement only. A snapshot
-  older than this limit fails closed with `snapshot_stale` before backup starts.
+  older than this limit fails closed with `snapshot_stale` before backup starts
+  unless the operator supplies an explicit manual same-snapshot resumption
+  approval bound to all three verified identifiers:
+  `offsite_backup_resume_snapshot_guid`,
+  `offsite_backup_resume_repository_id`, and
+  `offsite_backup_resume_selection_sha256`. All three variables must be empty
+  or all three non-empty and valid, are accepted only for a managed
+  `offsite_backup_action: backup` in `snapshot_view` mode with a repository ID
+  matching `offsite_backup_expected_repository_id`, and are executed through
+  the hardened transient `systemd-run` unit. Resumption relaxes **only** the
+  start-age check: read-only mount, anchored snapshot pattern, pool
+  health/capacity/free-space, future-clock, and retention-age checks remain
+  strict. The three approval values are deliberately never written to
+  `policy.json` and never appear in the installed service template or
+  scheduled units, so scheduled backups can never inherit a freshness override.
+  Private `0600` backup receipts record `resumed_snapshot_continuation` and
+  `resumed_snapshot_guid`.
+- `offsite_backup_source_capacity_check_interval_seconds` (default `900`,
+  bounded `0..86400`; `0` disables mid-run polling) bounds an in-process
+  watchdog that periodically checks pool health/capacity/free-space thresholds
+  and, in `snapshot_view` mode, current snapshot retention age while Restic is
+  active. A mid-backup breach stops the active Restic child gracefully with
+  `SIGTERM` (then bounded process-group kill if needed), fails closed with
+  `pool_capacity_exceeded`, `source_identity_mismatch`, or
+  `snapshot_retention_exceeded`, updates the snapshot retention metrics, clears
+  `in_progress`, removes ephemeral files, releases the lock, and preserves all
+  prior recovery points. This requires no additional daemon or service and
+  performs no automatic snapshot deletion.
 - `offsite_backup_backup_timeout_seconds` (default `21600`, configurable up to
   `1209600` / 14 days) bounds the operation duration itself. There is no
   arbitrary 24-hour completion deadline; long-running initial seeding can
   complete while the pre-verified snapshot remains pinned and immutable.
 - `offsite_backup_source_snapshot_max_retention_age_seconds` (default `604800`,
   bounded `300..7776000`, must be at least the start-age limit) is the
-  permissible snapshot retention age. Exceeding it sets the
-  `offsite_backup_source_snapshot_retention_exceeded` gauge to `1` and is
-  surfaced for operator action; post-backup completion is not blocked solely
-  because the configured retention threshold was crossed during a long seed.
+  permissible snapshot retention age. Exceeding it at backup start or during a
+  mid-backup watchdog sample fails closed with `snapshot_stale` or
+  `snapshot_retention_exceeded` and sets the
+  `offsite_backup_source_snapshot_retention_exceeded` gauge to `1`. Post-backup
+  verification records the updated age and retention flag after an uninterrupted
+  backup; it does not block completion solely because retention was crossed
+  during an already-running long seed.
 
-Pool safety guards are also checked at backup commencement only:
-`offsite_backup_source_max_pool_capacity_percent` (default `80`, bounded
-`1..95`) and `offsite_backup_source_min_pool_free_bytes` (default `0`, meaning
-no explicit byte floor beyond the capacity percentage).
+Pool safety guards `offsite_backup_source_max_pool_capacity_percent` (default
+`80`, bounded `1..95`) and `offsite_backup_source_min_pool_free_bytes` (default
+`0`, meaning no explicit byte floor beyond the capacity percentage) are
+enforced at pre-backup, mid-backup watchdog, and post-backup checks, and a
+post-backup breach fails closed without candidate promotion.
 
 **Lifecycle exclusion contract:** any future separately authorised snapshot
 creation, mount, rotation, or destruction workflow MUST coordinate on
@@ -420,9 +458,13 @@ Operations are separate:
    exact selection `paths`, promotes it to `state:pilot` or `state:complete`,
    re-queries the promoted ID and verifies its tags and exact `paths`, and
    writes a private receipt containing `selection_scope`, `view_mode`,
-   `snapshot_guid`, and `snapshot_creation`. `pilot` never advances the complete
-   recovery point or complete metrics; only `complete` resets partial backup
-   detection. There is no `pilot-backup` timer; pilot runs are manual only.
+   `snapshot_guid`, `snapshot_creation`, `resumed_snapshot_continuation`, and
+   `resumed_snapshot_guid`. During a long backup, the bounded in-process
+   watchdog may stop Restic gracefully if pool capacity/free space, pool
+   health, or snapshot retention limits are breached; such an abort fails
+   closed without promotion. `pilot` never advances the complete recovery point
+   or complete metrics; only `complete` resets partial backup detection. There
+   is no `pilot-backup` timer; pilot runs are manual only.
 4. **Integrity check**: `offsite_backup_action: check` runs `restic check` with the
    configured bounded `--read-data-subset` (default `1%`). Success advances the
    integrity timestamp; failure preserves the prior success timestamp.
@@ -434,11 +476,20 @@ Operations are separate:
    fails with `restore_parent_not_private`) and disjoint from the snapshot and
    live source mountpoints, lock paths, and all managed
    configuration/state/cache/runtime/rclone/metrics roots, and a **required
-   non-empty** owner-only (`0600`) expected SHA-256 manifest file. Optional
-   `--representative` (`offsite_backup_restore_representative: true`) restores
-   only the manifest-listed files via explicit `--include` arguments while
-   still requiring every manifest file to restore with matching SHA-256 and no
-   unexpected files, and records `representative_subset` in the receipt.
+   non-empty** owner-only (`0600`) expected SHA-256 manifest file. Manifest
+   paths with leading or trailing whitespace or any control character are
+   rejected, matching the selection rule because Restic's `--include-file`
+   trims whitespace per line. Optional `--representative`
+   (`offsite_backup_restore_representative: true`) restores only the
+   manifest-listed files by writing a private ephemeral `0600` `include-*` file
+   with literal glob escaping (`\`, `*`, `?`, `[`, `]` prefixed with `\` and
+   each pattern anchored with a leading `/`, so filenames such as `#hash.txt`
+   or `!bang.txt` never sit in column 0) and passing `--include-file`; manifest
+   filenames never appear on the Restic command line. The ephemeral include
+   file is unlinked in `finally:` on success, error, timeout, and `SIGTERM`
+   while every manifest file must still restore with matching SHA-256 and no
+   unexpected files are tolerated, and `representative_subset` is recorded in
+   the receipt.
    Unpromoted `candidate` or missing/wrong-tag snapshots are rejected. Complete and pilot restore verification timestamps
    remain separate. `restore-verify` passes `--no-cache` to Restic so it always
    fetches and decrypts fresh packs rather than relying on a warm local cache,
@@ -472,11 +523,12 @@ clean repository lock release), waits up to 30 seconds for Restic
 `TimeoutStartSec` margin), then uses process-group `SIGKILL` if needed and
 bounds descendant cleanup to five seconds (`DESCENDANT_STOP_TIMEOUT_SECONDS`),
 closing inherited pipe descriptors so descendant transports cannot hang the
-controller. The SIGTERM path traverses the same failure/finally persistence
-logic: it
-records `operation_failed=1` and `last_run_success=0`, clears `in_progress=0`,
-removes the private ephemeral `paths-*` file, and releases the host lock while
-preserving prior recovery success state.
+controller. The same graceful stop is triggered when the bounded mid-backup
+pool-capacity/retention watchdog aborts an active backup. The timeout,
+watchdog, and `SIGTERM` paths traverse the same failure/finally persistence
+logic: they record `operation_failed=1` and `last_run_success=0`, clear
+`in_progress=0`, remove private ephemeral `paths-*` or `include-*` files, and
+release the host lock while preserving prior recovery success state.
 
 If a repository lock is left stale after an abnormal transport failure, lock
 recovery is **operator-only**. Before running any manual `restic unlock`,
@@ -496,7 +548,8 @@ advancing prior success state.
 Private receipts live under `<state_dir>/state/receipts` with mode `0600`.
 Backup receipts contain the promoted snapshot ID, run ID, repository ID,
 selection SHA-256 digest, timestamps, byte counters, view mode, non-sensitive
-snapshot GUID/creation metadata, and non-secret source identity metadata. They do not contain raw selection paths, filenames,
+snapshot GUID/creation metadata, resumption continuation flags, and non-secret
+source identity metadata. They do not contain raw selection paths, filenames,
 passwords, or OAuth tokens. Restore receipts contain snapshot and verification
 counters.
 
@@ -529,8 +582,10 @@ empty `0700` target owned by the effective user beneath a dedicated private
 `0700` parent, a non-empty owner-only SHA-256 reference manifest file mapping
 mountpoint-relative restored paths to digests, and passes `--no-cache` to fetch
 and decrypt fresh repository packs. `--representative` limits the restore to
-the manifest-listed paths with explicit `--include` arguments while retaining
-full SHA-256 and unexpected-file verification.
+the manifest-listed paths using a private ephemeral `0600` `--include-file`
+with literal glob escaping and leading-`/` anchoring, while retaining full
+SHA-256 and unexpected-file verification; the ephemeral file is always removed
+in `finally:`.
 Count-only restores are rejected (`manifest_required`) and never advance the
 restore verification success timestamp. On a managed production host, invoke
 `restore-verify` through `offsite-backup.yml` with
@@ -561,10 +616,15 @@ mountpoint, and verify byte-for-byte SHA-256 against an operator-held reference
 manifest. Count-only restore verification is never acceptable for C3. For
 large multi-terabyte selections, operators can verify full approved-selection
 coverage (`restic ls` plus `restic check`) and independently restore
-representative files (`--representative` / `restic restore --include
-/<rel_path>`) with separate emergency credentials and `--no-cache` against
-operator-held SHA-256 checksums without requiring a second multi-terabyte disk
-allocation.
+representative files (`--representative`, or manual `restic restore
+--include-file` with literal escaped patterns) with separate emergency
+credentials and `--no-cache` against operator-held SHA-256 checksums without
+requiring a second multi-terabyte disk allocation. Google Drive's 750 GB/day
+upload ceiling is treated as a conservative planning assumption only pending
+operator-controlled validation against the configured account; offline and
+disposable non-Google backend tests prove controller, Restic, and
+`rclone serve restic` error-handling paths, not live Google Drive OAuth or
+Google-specific quota semantics.
 
 For recovery on a clean host without Ansible, install Restic and rclone from
 the distribution, restore the password and OAuth client material to private
@@ -714,12 +774,16 @@ unit properties, and fail-closed evidence for each criterion.
   `RuntimeDirectoryMode=0700`, `CacheDirectoryMode=0700`,
   `ProtectSystem=strict`, read-only configuration/source paths, writable
   state/cache/metrics paths, and inaccessible prior backup locations. Exercise
-  manual `systemctl start --wait` for `backup`/`pilot-backup`/`check` and
-  `systemd-run` sandboxing for `init`/`restore-verify`; confirm no unsandboxed
-  `become_user` path exists. Send `SIGTERM` during an active synthetic backup:
-  pass only when the child receives graceful termination, state records
-  failure with `in_progress=0`, ephemeral `paths-*` is removed, the host lock is
-  released, and no orphan process remains after the 30-second grace window.
+  manual `systemctl start --wait` for `backup`/`pilot-backup`/`check`,
+  `systemd-run` sandboxing for `init`/`restore-verify`, and the explicit
+  same-snapshot resumed-backup transient unit with identical backup sandbox
+  properties; confirm no unsandboxed `become_user` path exists and scheduled
+  units cannot inherit resumption flags. Exercise both `SIGTERM` and a
+  mid-backup synthetic pool-capacity watchdog breach during an active synthetic
+  backup: pass only when the child receives graceful termination, state
+  records failure with `in_progress=0`, ephemeral `paths-*` and `include-*`
+  files are removed, the host lock is released, no automatic snapshot deletion
+  occurs, and no orphan process remains after the 30-second grace window.
 - **SELinux enforcing and `/dev/zfs` `O_RDWR` compatibility**: on a
   SELinux-enforcing disposable host under `DevicePolicy=closed` and
   `DeviceAllow=/dev/zfs r`, run **both** the sandboxed
@@ -779,9 +843,11 @@ next.
   `--no-cache`, restore into an isolated `0700` target, and verify byte-for-byte
   SHA-256 against an operator-held reference manifest (for large multi-terabyte
   selections, full-selection coverage via `restic ls`/`restic check` plus
-  representative file restoration with `--include` against operator-held
-  SHA-256 checksums is acceptable without a second multi-terabyte disk
-  allocation). Count-only verification is not acceptable. C3 is a hard
+  representative file restoration with `--include-file` and literal escaped
+  patterns against operator-held SHA-256 checksums is acceptable without a
+  second multi-terabyte disk allocation; Google Drive's 750 GB/day ceiling
+  remains a conservative planning assumption pending operator account
+  validation). Count-only verification is not acceptable. C3 is a hard
   prerequisite before writable daily-use storage transitions or extended disk
   stress testing.
 - **C4 (writable daily-use storage transition)**: only after the disposable
@@ -823,11 +889,14 @@ Rollback is non-destructive:
   is independently verified.
 
 Offline limitations: repository tests prove controller logic, encryption
-integration against real Restic, allowlist exclusion, metrics shape, and
-Ansible rendering/check-mode behavior on synthetic fixtures. They do not prove
-live Google Drive OAuth refresh, Infisical availability, whether OpenZFS 2.4
-`libzfs` can perform read-only `zpool list` queries under
-`DeviceAllow=/dev/zfs r` without `O_RDWR`, SELinux policy on a managed Rocky
-host, Proxmox/NetBox inventory, real optional ZFS boot timing, or production
-systemd/device access. Treat those as live or disposable commissioning evidence
-requiring explicit authorisation and recorded operator acceptance.
+integration against real Restic, allowlist exclusion, representative
+`--include-file` pattern escaping, watchdog termination, metrics shape, and
+Ansible rendering/check-mode behavior on synthetic fixtures and a disposable
+non-Google/local simulated backend. They do not prove live Google Drive OAuth
+refresh, Google Drive-specific 750 GB/day quota/rclone error semantics,
+Infisical availability, whether OpenZFS 2.4 `libzfs` can perform read-only
+`zpool list` queries under `DeviceAllow=/dev/zfs r` without `O_RDWR`, SELinux
+policy on a managed Rocky host, Proxmox/NetBox inventory, real optional ZFS
+boot timing, or production systemd/device access. Treat those as live or
+disposable commissioning evidence requiring explicit authorisation and recorded
+operator acceptance.

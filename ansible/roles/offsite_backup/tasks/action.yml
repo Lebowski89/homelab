@@ -70,6 +70,7 @@
   when:
     - offsite_backup_action == 'backup'
     - offsite_backup_backup_mode == 'complete'
+    - offsite_backup_resume_snapshot_guid == ''
     - not ansible_check_mode
   become: true
   ansible.builtin.command:
@@ -84,6 +85,7 @@
   when:
     - offsite_backup_action == 'backup'
     - offsite_backup_backup_mode == 'pilot'
+    - offsite_backup_resume_snapshot_guid == ''
     - not ansible_check_mode
   become: true
   ansible.builtin.command:
@@ -92,6 +94,85 @@
       - start
       - --wait
       - "{{ offsite_backup_unit_prefix }}-pilot-backup.service"
+  changed_when: true
+
+- name: Run explicitly resumed encrypted off-site backup in hardened transient unit
+  when:
+    - offsite_backup_action == 'backup'
+    - offsite_backup_resume_snapshot_guid | length > 0
+    - not ansible_check_mode
+  become: true
+  no_log: true
+  diff: false
+  ansible.builtin.command:
+    argv: >-
+      {{
+        [
+          'systemd-run',
+          '--wait',
+          '--collect',
+          '--pipe',
+          '--quiet',
+          '--property=User=' ~ offsite_backup_user,
+          '--property=Group=' ~ offsite_backup_group,
+          '--property=UMask=0077',
+          '--property=NoNewPrivileges=yes',
+          '--property=CapabilityBoundingSet=',
+          '--property=AmbientCapabilities=',
+          '--property=PrivateTmp=yes',
+          '--property=PrivateMounts=yes',
+          '--property=ProtectSystem=strict',
+          '--property=ProtectHome=yes',
+          '--property=ProtectKernelTunables=yes',
+          '--property=ProtectKernelModules=yes',
+          '--property=ProtectControlGroups=yes',
+          '--property=RestrictSUIDSGID=yes',
+          '--property=LockPersonality=yes',
+          '--property=DevicePolicy=closed',
+          '--property=DeviceAllow=/dev/zfs r',
+          '--property=ReadOnlyPaths=' ~ (
+            offsite_backup_config_dir ~ ' -' ~ offsite_backup_source_mountpoint
+          ),
+          '--property=ReadWritePaths=' ~ (
+            [
+              offsite_backup_lock_file,
+              offsite_backup_state_dir,
+              offsite_backup_cache_dir,
+              offsite_backup_metrics_dir
+            ] | join(' ')
+          ),
+          '--property=InaccessiblePaths=-/etc/app-state-backup -/etc/restic -/var/backups '
+          ~ '-/var/lib/app-state-backup -/var/lib/postgres-logical-backup-remote'
+          ~ (
+            ' -' ~ offsite_backup_source_live_mountpoint
+            if offsite_backup_source_live_mountpoint | length > 0
+            else ''
+          ),
+          '--property=RuntimeDirectory=offsite-backup',
+          '--property=RuntimeDirectoryMode=0700',
+          '--property=CacheDirectory=offsite-backup',
+          '--property=CacheDirectoryMode=0700',
+          '--property=Environment=RESTIC_CACHE_DIR=' ~ offsite_backup_cache_dir,
+          '--property=Nice=10',
+          '--property=IOSchedulingClass=best-effort',
+          '--property=IOSchedulingPriority=6',
+          '--property=TimeoutStartSec='
+          ~ ((offsite_backup_backup_timeout_seconds | int) + 300) ~ 's',
+          '--',
+          offsite_backup_script_path,
+          '--config',
+          offsite_backup_config_dir ~ '/policy.json',
+          'backup',
+          '--mode',
+          offsite_backup_backup_mode,
+          '--resume-snapshot-guid',
+          offsite_backup_resume_snapshot_guid,
+          '--resume-repository-id',
+          offsite_backup_resume_repository_id,
+          '--resume-selection-sha256',
+          offsite_backup_resume_selection_sha256
+        ]
+      }}
   changed_when: true
 
 - name: Check encrypted off-site backup repository integrity

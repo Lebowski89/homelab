@@ -593,6 +593,7 @@
             'snapshot_name_pattern': offsite_backup_source_snapshot_name_pattern,
             'snapshot_max_start_age_seconds': offsite_backup_source_snapshot_max_start_age_seconds | int,
             'snapshot_max_retention_age_seconds': offsite_backup_source_snapshot_max_retention_age_seconds | int,
+            'capacity_check_interval_seconds': offsite_backup_source_capacity_check_interval_seconds | int,
             'max_pool_capacity_percent': offsite_backup_source_max_pool_capacity_percent | int,
             'min_pool_free_bytes': offsite_backup_source_min_pool_free_bytes | int
           },
