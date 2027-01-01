@@ -80,6 +80,7 @@ def fake_backend(
     strip_cachefile_override=False,
     device_identities=None,
     dataset_readonly=None,
+    zfs_mounted=None,
     status_outputs=None,
 ):
     imported = dict(imported or {})
@@ -276,7 +277,11 @@ def fake_backend(
                     if dataset in pool["datasets"]:
                         mountpoint, readonly = pool["datasets"][dataset]
                         readonly = (dataset_readonly or {}).get(dataset, readonly)
-                        return f"{dataset}\t{mountpoint}\t{readonly}\t{'yes' if mountpoint in mounts else 'no'}"
+                        if zfs_mounted is not None and dataset in zfs_mounted:
+                            mounted_state = zfs_mounted[dataset]
+                        else:
+                            mounted_state = "yes" if mountpoint in mounts else "no"
+                        return f"{dataset}\t{mountpoint}\t{readonly}\t{mounted_state}"
                 raise RuntimeError("dataset missing")
             if argv[1] == "mount":
                 dataset = argv[-1]
@@ -296,7 +301,26 @@ def fake_backend(
             return mounts[mountpoint]
         raise AssertionError(f"unexpected command: {argv}")
 
+    def fake_mounted_at(mountpoint):
+        if mountpoint not in mounts:
+            return []
+        return [line for line in str(mounts[mountpoint]).splitlines() if line.strip()]
+
+    def fake_verify_mount_visibility(dataset, mountpoint):
+        if mountpoint not in mounts:
+            raise RuntimeError(f"No active mountinfo entry for {mountpoint}; expected ZFS dataset {dataset}")
+        lines = [line for line in str(mounts[mountpoint]).splitlines() if line.strip()]
+        if len(lines) != 1:
+            raise RuntimeError(f"Multiple active mount entries at {mountpoint}; refusing shadowed mount for {dataset}")
+        fields = lines[0].split()
+        if len(fields) < 2 or fields[0] != dataset or fields[1] != "zfs":
+            source = fields[0] if fields else "unknown"
+            fstype = fields[1] if len(fields) > 1 else "unknown"
+            raise RuntimeError(f"{mountpoint} is mounted from {source} ({fstype}); expected ZFS dataset {dataset}")
+
     monkeypatch.setattr(module, "run", fake_run)
+    monkeypatch.setattr(module, "mounted_at", fake_mounted_at)
+    monkeypatch.setattr(module, "verify_mount_visibility", fake_verify_mount_visibility)
     monkeypatch.setattr(module, "device_identity", fake_identity)
     monkeypatch.setattr(module.shutil, "which", lambda name: f"/usr/sbin/{name}")
     monkeypatch.setattr(module.os.path, "exists", lambda value: True)
@@ -746,6 +770,65 @@ def test_storage_boot_fails_closed_on_wrong_mount_options(tmp_path, monkeypatch,
     assert match in capsys.readouterr().err
 
 
+def test_verify_mount_visibility_requires_matching_zfs_device_and_source(tmp_path, monkeypatch):
+    module = load_boot_module()
+    mountinfo = tmp_path / "mountinfo"
+    module.MOUNTINFO_PATH = str(mountinfo)
+    parent_mountpoint = "/mnt/rehearsalpool/data"
+    child_mountpoint = "/mnt/rehearsalpool/data/child"
+    parent_entry = f"100 1 0:40 / {parent_mountpoint} rw,relatime shared:1 - zfs rehearsalpool/data rw"
+    child_entry = f"101 100 0:41 / {child_mountpoint} rw,relatime shared:2 - zfs rehearsalpool/data/child rw"
+    mountinfo.write_text("\n".join([parent_entry, child_entry, ""]))
+    devices = {parent_mountpoint: os.makedev(0, 40), child_mountpoint: os.makedev(0, 41)}
+    monkeypatch.setattr(module.os, "stat", lambda path: type("Stat", (), {"st_dev": devices[path]})())
+    module.verify_mount_visibility("rehearsalpool/data/child", child_mountpoint)
+    devices[child_mountpoint] = os.makedev(0, 40)
+    with pytest.raises(RuntimeError, match="refusing shadowed mount"):
+        module.verify_mount_visibility("rehearsalpool/data/child", child_mountpoint)
+    devices[child_mountpoint] = os.makedev(0, 41)
+    mountinfo.write_text(
+        "\n".join([parent_entry, f"101 100 0:41 / {child_mountpoint} rw,relatime shared:2 - zfs rehearsalpool/other rw", ""])
+    )
+    with pytest.raises(RuntimeError, match="expected ZFS dataset rehearsalpool/data/child"):
+        module.verify_mount_visibility("rehearsalpool/data/child", child_mountpoint)
+    mountinfo.write_text("\n".join([parent_entry, child_entry, child_entry, ""]))
+    with pytest.raises(RuntimeError, match="Multiple active mount entries"):
+        module.verify_mount_visibility("rehearsalpool/data/child", child_mountpoint)
+
+
+def test_verify_mount_visibility_handles_mountinfo_escaped_mountpoint(tmp_path, monkeypatch):
+    module = load_boot_module()
+    mountinfo = tmp_path / "mountinfo"
+    mountpoint = "/mnt/rehearsal pool/data"
+    mountinfo.write_text("100 1 0:40 / /mnt/rehearsal\\040pool/data rw,relatime - zfs rehearsalpool/data rw\n")
+    module.MOUNTINFO_PATH = str(mountinfo)
+    monkeypatch.setattr(
+        module.os,
+        "stat",
+        lambda path: type("Stat", (), {"st_dev": os.makedev(0, 40)})(),
+    )
+    module.verify_mount_visibility("rehearsalpool/data", mountpoint)
+
+
+@pytest.mark.parametrize(
+    "existing_mount",
+    ["rehearsalpool/other zfs rw,noatime", "tmpfs tmpfs rw,nosuid,nodev"],
+)
+def test_storage_boot_refuses_overmount_before_zfs_mount(monkeypatch, existing_mount):
+    module = load_boot_module()
+    mountpoint = "/mnt/firecuda/data"
+    _, mounts, commands = fake_backend(
+        module,
+        monkeypatch,
+        mounts={mountpoint: existing_mount},
+        zfs_mounted={"firecuda/data": "no"},
+    )
+    with pytest.raises(RuntimeError, match="already mounted.*refusing to mount firecuda/data over it"):
+        module.ensure_mounts([{"dataset": "firecuda/data", "mountpoint": mountpoint, "read_only": False}])
+    assert not any(cmd[:2] == ["zfs", "mount"] for cmd in commands)
+    assert mounts[mountpoint] == existing_mount
+
+
 def test_storage_boot_rejects_wrong_guid_and_never_imports_forbidden_pools(tmp_path, monkeypatch):
     module = load_boot_module()
     rc, _, _, commands = run_boot(
@@ -880,6 +963,51 @@ def test_storage_boot_rejects_invalid_scope_before_commands(tmp_path, monkeypatc
     assert rc == 1
     assert imported == {} and mounts == {}
     assert commands == []
+
+
+def test_storage_boot_rejects_unknown_top_level_config_key_before_commands(tmp_path, monkeypatch, capsys):
+    module = load_boot_module()
+    config = boot_config(tmp_path)
+    config["unknown_key"] = True
+    config_file = tmp_path / "storage.json"
+    config_file.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="Unexpected top-level configuration keys: unknown_key"):
+        module.load_config(config_file)
+    rc, imported, mounts, commands = run_boot(module, monkeypatch, tmp_path, config)
+    assert rc == 1
+    assert imported == {} and mounts == {}
+    assert commands == []
+    assert "unknown_key" in capsys.readouterr().err
+
+
+def test_storage_boot_rejects_duplicate_declared_mountpoint(tmp_path, monkeypatch, capsys):
+    module = load_boot_module()
+    config = boot_config(tmp_path)
+    config["mounts"][1]["mountpoint"] = config["mounts"][0]["mountpoint"]
+    config_file = tmp_path / "storage.json"
+    config_file.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="Mountpoint /mnt/firecuda is declared more than once"):
+        module.load_config(config_file)
+    rc, imported, mounts, commands = run_boot(module, monkeypatch, tmp_path, config)
+    assert rc == 1
+    assert imported == {} and mounts == {}
+    assert commands == []
+    assert "declared more than once" in capsys.readouterr().err
+
+
+def test_storage_boot_mounts_child_declared_first_after_parent_and_verifies_visibility(tmp_path, monkeypatch):
+    module = load_boot_module()
+    config = optional_skynet_config()
+    config["mounts"] = [
+        {"dataset": "skynet/skynetz1/child", "mountpoint": "/mnt/skynet/skynetz1/child", "read_only": False},
+        {"dataset": "skynet/skynetz1", "mountpoint": "/mnt/skynet/skynetz1", "read_only": False},
+    ]
+    rc, imported, mounts, commands = run_boot(module, monkeypatch, tmp_path, config)
+    assert rc == 0
+    assert imported == {"skynet": "11112222333344445555"}
+    mount_commands = [cmd for cmd in commands if cmd[:2] == ["zfs", "mount"]]
+    assert [cmd[-1] for cmd in mount_commands] == ["skynet/skynetz1", "skynet/skynetz1/child"]
+    assert set(mounts) == {"/mnt/skynet/skynetz1", "/mnt/skynet/skynetz1/child"}
 
 
 def test_storage_boot_rejects_cross_pool_duplicate_block_device_identities_before_zpool(tmp_path, monkeypatch, capsys):
