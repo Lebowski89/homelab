@@ -234,6 +234,8 @@
 - name: Validate off-site backup managed paths and secrets
   when: offsite_backup_manage
   vars:
+    offsite_backup_lf: "\n"
+    offsite_backup_cr: "\r"
     offsite_backup_path_pattern: '^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z'
     offsite_backup_repository_pattern: >-
       ^rclone:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_./-]{0,255}\Z
@@ -344,8 +346,8 @@
       - offsite_backup_source_snapshot_name_pattern | length <= 256
       - offsite_backup_source_snapshot_name_pattern[0] == '^'
       - offsite_backup_source_snapshot_name_pattern[-1] == '$'
-      - "'\\n' not in offsite_backup_source_snapshot_name_pattern"
-      - "'\\r' not in offsite_backup_source_snapshot_name_pattern"
+      - offsite_backup_lf not in offsite_backup_source_snapshot_name_pattern
+      - offsite_backup_cr not in offsite_backup_source_snapshot_name_pattern
       - ('' | regex_search(offsite_backup_source_snapshot_name_pattern) | default('', true)) is string
       - offsite_backup_lock_dir is string
       - offsite_backup_lock_dir is match(offsite_backup_path_pattern)

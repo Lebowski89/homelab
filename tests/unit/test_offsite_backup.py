@@ -597,7 +597,7 @@ def walk_tasks(tasks):
 
 
 def render_template(path, **context):
-    environment = Environment(undefined=StrictUndefined, keep_trailing_newline=True)
+    environment = Environment(undefined=StrictUndefined, keep_trailing_newline=True, trim_blocks=True)
     return environment.from_string(path.read_text()).render(**context)
 
 
@@ -2585,12 +2585,13 @@ def test_role_defaults_are_disabled_and_contain_no_real_identities():
         ("check", "7500s", "check"),
     ],
 )
-def test_service_and_timer_templates_render_with_strict_undefined(operation, expected_timeout, expected_exec):
+@pytest.mark.parametrize("live_mountpoint", ["/srv/synthetic-live", ""])
+def test_service_and_timer_templates_render_with_strict_undefined(operation, expected_timeout, expected_exec, live_mountpoint):
     defaults = yaml.safe_load(DEFAULTS.read_text())
     context = dict(defaults)
     context["offsite_backup_operation"] = operation
     context["offsite_backup_source_mountpoint"] = "/srv/synthetic-source"
-    context["offsite_backup_source_live_mountpoint"] = "/srv/synthetic-live"
+    context["offsite_backup_source_live_mountpoint"] = live_mountpoint
     context["offsite_backup_lock_file"] = "/var/lib/offsite-backup-lock/operation.lock"
     context["ansible_managed"] = "Ansible managed"
     service = render_template(SERVICE_TEMPLATE, **context)
@@ -2637,8 +2638,23 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
         f"TimeoutStartSec={expected_timeout}",
         f"ExecStart=/usr/local/sbin/offsite-backup --config /etc/offsite-backup/policy.json {expected_exec}",
     ]
+    assert lines.count("Nice=10") == 1
+    assert "Nice=10" in lines
     inaccessible_line = next(line for line in lines if line.startswith("InaccessiblePaths="))
-    assert "-/srv/synthetic-live" in inaccessible_line
+    expected_inaccessible = [
+        "-/etc/app-state-backup",
+        "-/etc/restic",
+        "-/var/backups",
+        "-/var/lib/app-state-backup",
+        "-/var/lib/postgres-logical-backup-remote",
+    ]
+    if operation == "check":
+        expected_inaccessible.append("-/srv/synthetic-source")
+    if live_mountpoint:
+        expected_inaccessible.append("-" + live_mountpoint)
+    assert inaccessible_line.split("=", 1)[1].split() == expected_inaccessible
+    assert "Nice=10" not in inaccessible_line
+    assert not any(token.endswith("Nice=10") for token in inaccessible_line.split("=", 1)[1].split())
     rw_line = next(line for line in lines if line.startswith("ReadWritePaths="))
     assert rw_line.split("=", 1)[1].split() == [
         "/var/lib/offsite-backup-lock/operation.lock",
@@ -2650,11 +2666,9 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
     if operation == "check":
         assert "DeviceAllow=/dev/zfs r" not in lines
         assert "ReadOnlyPaths=-/srv/synthetic-source" not in lines
-        assert "-/srv/synthetic-source" in inaccessible_line
     else:
         expected_lines.append("DeviceAllow=/dev/zfs r")
         expected_lines.append("ReadOnlyPaths=-/srv/synthetic-source")
-        assert "-/srv/synthetic-source" not in inaccessible_line
     for expected in expected_lines:
         assert expected in lines, expected
     assert "ReadWritePaths=" in service
@@ -2937,8 +2951,14 @@ def test_restic_version_and_xattr_capability_contract():
     for name in ("Install off-site backup packages with apt", "Install off-site backup packages with dnf"):
         task = task_named(setup_tasks, name)
         module = "ansible.builtin.apt" if "apt" in name else "ansible.builtin.dnf"
+        assert task[module]["name"] == ["restic", "rclone", "acl"]
         assert task[module]["state"] == "present"
         assert task[module]["state"] != "latest"
+        if module == "ansible.builtin.dnf":
+            assert task[module]["disable_gpg_check"] is False
+            assert task[module]["allowerasing"] is False
+    deferred_packages = task_named(setup_tasks, "Explain deferred off-site backup package installation")
+    assert "acl" in deferred_packages["ansible.builtin.debug"]["msg"]
 
 
 def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
@@ -5111,6 +5131,8 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
         {"offsite_backup_source_view_mode": "writable_snapshot"},
         {"offsite_backup_source_snapshot_name_pattern": "offsite-backup-[0-9]{8}T[0-9]{6}Z"},
         {"offsite_backup_source_snapshot_name_pattern": "^[invalid$"},
+        {"offsite_backup_source_snapshot_name_pattern": "^offsite\nbackup$"},
+        {"offsite_backup_source_snapshot_name_pattern": "^offsite\rbackup$"},
         {"offsite_backup_source_snapshot_max_retention_age_seconds": 300},
         {"offsite_backup_source_live_mountpoint": str(env.mount)},
         {
@@ -5175,6 +5197,184 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
     tagged_result = run_playbook(tagged_invalid, "tagged_invalid", tags="offsite_backup_setup")
     assert tagged_result.returncode != 0, tagged_result.stdout + tagged_result.stderr
     assert "Validate off-site backup" in tagged_result.stdout + tagged_result.stderr
+
+
+@pytest.mark.integration
+def test_real_ansible_apply_plan_policy_and_repository_use_real_lf(tmp_path):
+    if not ANSIBLE_PLAYBOOK.is_file():
+        pytest.skip("ansible-playbook is not available in the verification environment")
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    plan_task = task_named(setup_tasks, "Build off-site backup configuration apply plan")
+    assert plan_task["vars"]["offsite_backup_lf"] == "\n"
+    assert "offsite_backup_lf" in plan_task["ansible.builtin.set_fact"]["offsite_backup_apply_plan"]
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    lock_dir = tmp_path / "lock"
+    variables = yaml.safe_load(DEFAULTS.read_text())
+    variables.update(
+        {
+            "offsite_backup_config_dir": str(config_dir),
+            "offsite_backup_state_dir": str(state_dir),
+            "offsite_backup_cache_dir": str(tmp_path / "cache"),
+            "offsite_backup_runtime_dir": str(tmp_path / "run"),
+            "offsite_backup_lock_dir": str(lock_dir),
+            "offsite_backup_lock_file": str(lock_dir / "operation.lock"),
+            "offsite_backup_rclone_config_file": str(config_dir / "rclone.conf"),
+            "offsite_backup_selection_file": str(config_dir / "selection.json"),
+            "offsite_backup_pilot_selection_file": str(config_dir / "pilot-selection.json"),
+            "offsite_backup_metrics_file": str(tmp_path / "metrics" / "offsite.prom"),
+            "offsite_backup_group_gid": os.getgid(),
+            "offsite_backup_user_uid": os.getuid(),
+            "offsite_backup_repository": REPOSITORY_ENDPOINT,
+            "offsite_backup_expected_repository_id": HEX_A,
+            "offsite_backup_source_pool": POOL_NAME,
+            "offsite_backup_source_pool_guid": POOL_GUID,
+            "offsite_backup_source_dataset": DATASET,
+            "offsite_backup_source_mountpoint": "/srv/synthetic-source",
+            "offsite_backup_source_live_mountpoint": "/srv/synthetic-live",
+            "offsite_backup_resolved_password": "SYNTHETIC_PASSWORD",
+            "offsite_backup_rclone_config_stat": {"stat": {"exists": True}},
+            "offsite_backup_rclone_reseed_config": False,
+            "offsite_backup_selection_source": "host_file",
+            "offsite_backup_pilot_selection_source": "host_file",
+            "role_path": str(ROLE),
+        }
+    )
+    plan_output = tmp_path / "rendered_apply_plan.json"
+    playbook = [
+        {
+            "hosts": "localhost",
+            "gather_facts": False,
+            "tasks": [
+                {
+                    "name": "Evaluate actual apply plan expressions",
+                    "vars": {
+                        "offsite_backup_lf": plan_task["vars"]["offsite_backup_lf"],
+                        "offsite_backup_policy_json": plan_task["vars"]["offsite_backup_policy_json"],
+                        "offsite_backup_rclone_config_content": plan_task["vars"]["offsite_backup_rclone_config_content"],
+                    },
+                    "ansible.builtin.set_fact": {
+                        "offsite_backup_apply_plan": plan_task["ansible.builtin.set_fact"]["offsite_backup_apply_plan"],
+                    },
+                },
+                {
+                    "name": "Write rendered apply plan",
+                    "ansible.builtin.copy": {
+                        "dest": str(plan_output),
+                        "content": "{{ offsite_backup_apply_plan | to_json }}",
+                        "mode": "0600",
+                    },
+                },
+            ],
+        }
+    ]
+    playbook_file = tmp_path / "apply_plan_playbook.yml"
+    playbook_file.write_text(yaml.safe_dump(playbook, sort_keys=False))
+    vars_file = tmp_path / "apply_plan_vars.json"
+    write_json(vars_file, variables)
+    result = subprocess.run(
+        [
+            str(ANSIBLE_PLAYBOOK),
+            "-i",
+            "localhost,",
+            "-c",
+            "local",
+            "-e",
+            f"@{vars_file}",
+            str(playbook_file),
+        ],
+        cwd=ROOT,
+        env=_isolated_ansible_environment(tmp_path / "ae"),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    plan = json.loads(plan_output.read_text())
+    contents = {entry["path"]: entry["content"] for entry in plan["files"]}
+    policy_content = contents[str(config_dir / "policy.json")]
+    repository_content = contents[str(config_dir / "repository")]
+    assert policy_content.endswith("\n")
+    assert not policy_content.endswith("\\n")
+    assert "\\n" not in policy_content
+    assert repository_content == REPOSITORY_ENDPOINT + "\n"
+    assert not repository_content.endswith("\\n")
+    assert "\\n" not in repository_content
+    parsed_policy = json.loads(policy_content)
+    assert parsed_policy["schema_version"] == 1
+    assert parsed_policy["source"]["capacity_check_interval_seconds"] == 900
+    assert parsed_policy["repository_file"] == str(config_dir / "repository")
+
+
+@pytest.mark.integration
+def test_real_ansible_rclone_validation_rejects_real_newlines_and_accepts_single_line(tmp_path):
+    if not ANSIBLE_PLAYBOOK.is_file():
+        pytest.skip("ansible-playbook is not available in the verification environment")
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    validation_task = task_named(setup_tasks, "Validate resolved rclone credentials")
+    assert validation_task["vars"]["offsite_backup_lf"] == "\n"
+    assert validation_task["vars"]["offsite_backup_cr"] == "\r"
+    generated_task = {
+        "name": validation_task["name"],
+        "vars": validation_task["vars"],
+        "ansible.builtin.assert": validation_task["ansible.builtin.assert"],
+    }
+    playbook = [
+        {
+            "hosts": "localhost",
+            "gather_facts": False,
+            "tasks": [generated_task],
+        }
+    ]
+    playbook_file = tmp_path / "rclone_validation_playbook.yml"
+    playbook_file.write_text(yaml.safe_dump(playbook, sort_keys=False))
+    base_vars = {
+        "offsite_backup_resolved_rclone_client_id": "SYNTHETIC_CLIENT_ID",
+        "offsite_backup_resolved_rclone_client_secret": "SYNTHETIC_CLIENT_SECRET",
+        "offsite_backup_resolved_rclone_token": "SYNTHETIC_TOKEN",
+    }
+    cases = [
+        (
+            "lf",
+            dict(base_vars, offsite_backup_resolved_rclone_client_id="abc\ndef"),
+            False,
+        ),
+        (
+            "cr",
+            dict(base_vars, offsite_backup_resolved_rclone_token="abc\rdef"),
+            False,
+        ),
+        ("single_line", base_vars, True),
+    ]
+    ansible_env = _isolated_ansible_environment(tmp_path / "ae")
+    for name, variables, expected_success in cases:
+        vars_file = tmp_path / f"rclone_validation_{name}.json"
+        write_json(vars_file, variables)
+        result = subprocess.run(
+            [
+                str(ANSIBLE_PLAYBOOK),
+                "-i",
+                "localhost,",
+                "-c",
+                "local",
+                "-e",
+                f"@{vars_file}",
+                str(playbook_file),
+            ],
+            cwd=ROOT,
+            env=ansible_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        combined = result.stdout + result.stderr
+        if expected_success:
+            assert result.returncode == 0, combined
+        else:
+            assert result.returncode != 0, combined
+            assert "Off-site backup rclone credential resolution returned an empty or invalid value." in combined
 
 
 @pytest.mark.integration

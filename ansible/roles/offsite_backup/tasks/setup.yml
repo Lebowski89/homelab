@@ -25,6 +25,7 @@
     name:
       - restic
       - rclone
+      - acl
     state: present
 
 - name: Install off-site backup packages with dnf
@@ -35,6 +36,7 @@
     name:
       - restic
       - rclone
+      - acl
     state: present
     use_backend: "{{ 'dnf5' if (ansible_facts.pkg_mgr | default('')) == 'dnf5' else 'dnf4' }}"
     disable_gpg_check: false
@@ -43,7 +45,7 @@
 - name: Explain deferred off-site backup package installation
   when: ansible_check_mode
   ansible.builtin.debug:
-    msg: Would ensure the distribution restic and rclone packages; package installation and version checks are deferred.
+    msg: Would ensure the distribution restic, rclone, and acl packages; package installation and version checks are deferred.
 
 - name: Query installed Restic version
   when: not ansible_check_mode
@@ -446,20 +448,23 @@
     - not offsite_backup_rclone_config_stat.stat.exists or offsite_backup_rclone_reseed_config
   no_log: true
   diff: false
+  vars:
+    offsite_backup_lf: "\n"
+    offsite_backup_cr: "\r"
   ansible.builtin.assert:
     that:
       - offsite_backup_resolved_rclone_client_id is string
       - offsite_backup_resolved_rclone_client_id | length > 0
-      - '"\n" not in offsite_backup_resolved_rclone_client_id'
-      - '"\r" not in offsite_backup_resolved_rclone_client_id'
+      - offsite_backup_lf not in offsite_backup_resolved_rclone_client_id
+      - offsite_backup_cr not in offsite_backup_resolved_rclone_client_id
       - offsite_backup_resolved_rclone_client_secret is string
       - offsite_backup_resolved_rclone_client_secret | length > 0
-      - '"\n" not in offsite_backup_resolved_rclone_client_secret'
-      - '"\r" not in offsite_backup_resolved_rclone_client_secret'
+      - offsite_backup_lf not in offsite_backup_resolved_rclone_client_secret
+      - offsite_backup_cr not in offsite_backup_resolved_rclone_client_secret
       - offsite_backup_resolved_rclone_token is string
       - offsite_backup_resolved_rclone_token | length > 0
-      - '"\n" not in offsite_backup_resolved_rclone_token'
-      - '"\r" not in offsite_backup_resolved_rclone_token'
+      - offsite_backup_lf not in offsite_backup_resolved_rclone_token
+      - offsite_backup_cr not in offsite_backup_resolved_rclone_token
     fail_msg: Off-site backup rclone credential resolution returned an empty or invalid value.
 
 - name: Validate resolved selection allowlist
@@ -562,6 +567,7 @@
   no_log: true
   diff: false
   vars:
+    offsite_backup_lf: "\n"
     offsite_backup_policy_json: >-
       {{
         {
@@ -630,7 +636,7 @@
           'files': [
             {
               'path': offsite_backup_config_dir ~ '/repository',
-              'content': offsite_backup_repository ~ '\n',
+              'content': offsite_backup_repository ~ offsite_backup_lf,
               'uid': 0,
               'gid': offsite_backup_group_gid | int,
               'mode': '0640',
@@ -646,7 +652,7 @@
             },
             {
               'path': offsite_backup_config_dir ~ '/policy.json',
-              'content': offsite_backup_policy_json ~ '\n',
+              'content': offsite_backup_policy_json ~ offsite_backup_lf,
               'uid': 0,
               'gid': offsite_backup_group_gid | int,
               'mode': '0640',
