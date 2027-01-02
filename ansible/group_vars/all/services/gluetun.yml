@@ -11,7 +11,7 @@ gluetun:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: docker.io/qmcgaw/gluetun:v3.41.3
+  image: docker.io/qmcgaw/gluetun:v3.41.4
   ################################
   # ENVIRONMENT/SECRETS
   ################################

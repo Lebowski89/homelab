@@ -12,7 +12,7 @@ qui:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/autobrr/qui:v1.33.1@sha256:c83ce0370ab372c931ccb3f0ddd0eb1bc850026ce9eafc13ce94443f6f2a2cd3
+  image: ghcr.io/autobrr/qui:v1.41.0@sha256:4679bc835de2ac5ceb42262aa663e3a2e90deaa1b194f5c509af1d6ab305dab3
   hostname: qui.internal
 
   ################################
