@@ -7,11 +7,13 @@ import argparse
 import contextlib
 import ctypes
 import errno
+import fcntl
 import importlib.util
 import json
 import os
 import platform
 import re
+import select
 import signal
 import socket
 import stat
@@ -417,18 +419,56 @@ def _query_snapshot(policy: dict[str, Any], request: dict[str, Any], *, deadline
     }
 
 
+def _connection_fileno(connection: socket.socket) -> int | None:
+    fileno = getattr(connection, "fileno", None)
+    if not callable(fileno):
+        return None
+    try:
+        fd = fileno()
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    if isinstance(fd, int) and fd >= 0:
+        return fd
+    return None
+
+
+def _set_nonblocking(fd: int) -> None:
+    try:
+        os.set_blocking(fd, False)
+    except OSError:
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+
+
 def _read_frame(connection: socket.socket, *, deadline: float) -> bytes:
     chunks: list[bytes] = []
     total = 0
+    fd = _connection_fileno(connection)
+    if fd is not None:
+        _set_nonblocking(fd)
     while True:
         remaining = _remaining(deadline)
-        connection.settimeout(remaining)
-        try:
-            chunk = connection.recv(min(4096, security.PROBE_MAX_REQUEST_BYTES + 1 - total))
-        except TimeoutError:
-            raise ProbeError("metadata probe deadline expired") from None
-        except OSError:
-            raise ProbeError("metadata probe request is unreadable") from None
+        if fd is not None:
+            try:
+                ready, _writable, _exceptional = select.select([fd], [], [], remaining)
+            except InterruptedError:
+                continue
+            if not ready:
+                raise ProbeError("metadata probe deadline expired")
+            try:
+                chunk = connection.recv(min(4096, security.PROBE_MAX_REQUEST_BYTES + 1 - total))
+            except BlockingIOError:
+                continue
+            except OSError:
+                raise ProbeError("metadata probe request is unreadable") from None
+        else:
+            connection.settimeout(remaining)
+            try:
+                chunk = connection.recv(min(4096, security.PROBE_MAX_REQUEST_BYTES + 1 - total))
+            except TimeoutError:
+                raise ProbeError("metadata probe deadline expired") from None
+            except OSError:
+                raise ProbeError("metadata probe request is unreadable") from None
         if not chunk:
             break
         total += len(chunk)
@@ -477,6 +517,31 @@ def _write_reply(connection: socket.socket, reply: dict[str, Any], *, deadline: 
     encoded = json.dumps(reply, separators=(",", ":"), sort_keys=True, ensure_ascii=True).encode("utf-8") + b"\n"
     if len(encoded) > security.PROBE_MAX_REPLY_BYTES:
         raise ProbeError("metadata probe reply exceeds size limit")
+    fd = _connection_fileno(connection)
+    if fd is not None:
+        _set_nonblocking(fd)
+        view = memoryview(encoded)
+        sent = 0
+        while sent < len(encoded):
+            remaining = _remaining(deadline)
+            try:
+                _readable, writable, _exceptional = select.select([], [fd], [], remaining)
+            except InterruptedError:
+                continue
+            if not writable:
+                raise ProbeError("metadata probe deadline expired")
+            try:
+                written = connection.send(view[sent:])
+            except BlockingIOError:
+                continue
+            except InterruptedError:
+                continue
+            except OSError:
+                raise ProbeError("metadata probe reply could not be sent") from None
+            if written <= 0:
+                raise ProbeError("metadata probe reply could not be sent")
+            sent += written
+        return
     connection.settimeout(_remaining(deadline))
     try:
         connection.sendall(encoded)

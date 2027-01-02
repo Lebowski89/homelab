@@ -1924,6 +1924,50 @@ def test_controller_lock_requires_existing_root_safe_lock_file_and_validates_ins
         os.close(holder)
 
 
+def test_operation_lock_opens_parent_with_path_directory_flags_and_lock_uses_dir_fd(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    real_open = os.open
+    real_fstat = os.fstat
+    opened = []
+    fstat_descriptors = []
+
+    def tracking_open(path, flags, *args, **kwargs):
+        descriptor = real_open(path, flags, *args, **kwargs)
+        opened.append((path, flags, kwargs.get("dir_fd"), descriptor))
+        return descriptor
+
+    def tracking_fstat(descriptor):
+        result = real_fstat(descriptor)
+        fstat_descriptors.append(descriptor)
+        return result
+
+    monkeypatch.setattr(controller.os, "open", tracking_open)
+    monkeypatch.setattr(controller.os, "fstat", tracking_fstat)
+    with controller.operation_lock(env.policy):
+        pass
+
+    parent_opens = [entry for entry in opened if Path(entry[0]) == env.lock_dir]
+    assert len(parent_opens) == 1
+    _parent_path, parent_flags, parent_dir_fd, parent_fd = parent_opens[0]
+    assert parent_dir_fd is None
+    if hasattr(os, "O_PATH"):
+        assert parent_flags & os.O_PATH
+    assert parent_flags & os.O_DIRECTORY
+    assert parent_flags & os.O_NOFOLLOW
+    assert parent_flags & os.O_CLOEXEC
+    assert not (parent_flags & (os.O_WRONLY | os.O_RDWR))
+
+    lock_opens = [entry for entry in opened if entry[2] == parent_fd]
+    assert len(lock_opens) == 1
+    lock_path, lock_flags, lock_dir_fd, lock_fd = lock_opens[0]
+    assert lock_path == env.lock_file.name
+    assert lock_dir_fd == parent_fd
+    assert lock_flags & os.O_RDWR
+    assert lock_flags & os.O_NOFOLLOW
+    assert parent_fd in fstat_descriptors
+    assert lock_fd in fstat_descriptors
+
+
 def test_main_acquires_lock_before_repository_policy_validation(tmp_path, controller, caplog, monkeypatch):
     env = build_environment(tmp_path)
     env.policy["lock_wait_seconds"] = 0
@@ -3412,6 +3456,61 @@ def test_setup_directory_tasks_are_separate_parent_first_and_symlink_safe():
     assert "active" in json.dumps(refusal) and "activating" in json.dumps(refusal)
 
 
+def test_worker_root_bind_target_tasks_use_configured_role_paths():
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    directories_task = task_named(setup_tasks, "Create minimal worker root bind target directories")
+    placeholders_task = task_named(setup_tasks, "Create minimal worker root file placeholders")
+    context = {
+        "offsite_backup_config_dir": "/custom/etc/offsite-backup",
+        "offsite_backup_state_dir": "/custom/var/lib/offsite-state",
+        "offsite_backup_cache_dir": "/custom/var/cache/offsite-cache",
+        "offsite_backup_lock_dir": "/custom/var/lib/offsite-lock",
+        "offsite_backup_metrics_dir": "/custom/var/lib/metrics/offsite",
+        "offsite_backup_runtime_dir": "/custom/run/offsite",
+        "offsite_backup_probe_socket_dir": "/custom/run/probe",
+        "offsite_backup_source_mountpoint": "/custom/source",
+        "offsite_backup_lock_file": "/custom/var/lib/offsite-lock/operation.lock",
+    }
+    directory_loop = directories_task["loop"]
+    placeholder_loop = placeholders_task["loop"]
+    assert "| unique" in directory_loop
+    assert "| unique" in placeholder_loop
+    for variable in (
+        "offsite_backup_config_dir",
+        "offsite_backup_state_dir",
+        "offsite_backup_cache_dir",
+        "offsite_backup_lock_dir",
+        "offsite_backup_metrics_dir",
+        "offsite_backup_runtime_dir",
+    ):
+        assert variable in directory_loop
+    assert "offsite_backup_lock_file" in placeholder_loop
+    rendered_directories = render_jinja_literal(directory_loop, **context)
+    for configured_path in (
+        context["offsite_backup_config_dir"],
+        context["offsite_backup_state_dir"],
+        context["offsite_backup_cache_dir"],
+        context["offsite_backup_lock_dir"],
+        context["offsite_backup_metrics_dir"],
+        context["offsite_backup_runtime_dir"],
+    ):
+        assert configured_path in rendered_directories
+    for default_path in (
+        "/etc/offsite-backup",
+        "/var/lib/offsite-backup",
+        "/var/cache/offsite-backup",
+        "/var/lib/offsite-backup-lock",
+        "/var/lib/node_exporter/textfile_collector_offsite_backup",
+        "/run/offsite-backup",
+    ):
+        assert default_path not in rendered_directories
+    assert len(rendered_directories) == len(set(rendered_directories))
+    rendered_placeholders = render_jinja_literal(placeholder_loop, **context)
+    assert "/custom/var/lib/offsite-lock/operation.lock" in rendered_placeholders
+    assert "/var/lib/offsite-backup-lock/operation.lock" not in rendered_placeholders
+    assert len(rendered_placeholders) == len(set(rendered_placeholders))
+
+
 def test_restic_version_and_xattr_capability_contract():
     setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
     setup_source = SETUP_TASKS.read_text()
@@ -4393,7 +4492,7 @@ def _helper_policy():
         "probe_listener_uid": 0,
         "selinux_worker_domain": "offsite_backup_worker_t",
         "selinux_probe_domain": "offsite_backup_probe_t",
-        "selinux_listener_domain": "init_t",
+        "selinux_listener_domain": "offsite_backup_probe_t",
         "probe_socket": "/run/offsite-backup-probe/probe.sock",
         "approval_dir": "/etc/offsite-backup/approvals",
         "zpool_path": "/usr/sbin/zpool",
@@ -5022,6 +5121,70 @@ def test_approval_publication_binds_staging_view_identity_and_selection(tmp_path
         fcntl.flock(lock_descriptor, fcntl.LOCK_UN)
         os.close(lock_descriptor)
         monkeypatch.setattr(controller.os, "geteuid", real_geteuid)
+
+
+def test_snapshot_reference_identity_uses_final_path_open_without_directory(tmp_path, controller, monkeypatch):
+    live_root = tmp_path / "live"
+    snapshot_root = live_root / ".zfs" / "snapshot"
+    snapshot_name = "offsite-backup-20260101T000000Z"
+    (snapshot_root / snapshot_name).mkdir(parents=True)
+    (snapshot_root / "plain-file").write_text("not a directory")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (snapshot_root / "snapshot-link").symlink_to(outside, target_is_directory=True)
+    live_fd = os.open(live_root, os.O_RDONLY | os.O_DIRECTORY)
+    real_open = os.open
+    opened = []
+
+    def tracking_open(path, flags, *args, **kwargs):
+        descriptor = real_open(path, flags, *args, **kwargs)
+        opened.append((path, flags, kwargs.get("dir_fd"), descriptor))
+        return descriptor
+
+    identity_calls = []
+    monkeypatch.setattr(controller.os, "open", tracking_open)
+    monkeypatch.setattr(
+        controller.security,
+        "descriptor_filesystem_identity",
+        lambda descriptor: identity_calls.append(descriptor) or ("00000000:00000000:00000001", 1, 2),
+    )
+    try:
+        assert controller._snapshot_reference_filesystem_identity(live_fd, snapshot_name) == "00000000:00000000:00000001"
+        assert [entry[0] for entry in opened] == [".zfs", "snapshot", snapshot_name]
+        flags_by_component = {path: flags for path, flags, _dir_fd, _descriptor in opened}
+        for component in (".zfs", "snapshot"):
+            flags = flags_by_component[component]
+            assert flags & os.O_PATH
+            assert flags & os.O_DIRECTORY
+            assert flags & os.O_NOFOLLOW
+            assert flags & os.O_CLOEXEC
+        final_flags = flags_by_component[snapshot_name]
+        assert final_flags & os.O_PATH
+        assert final_flags & os.O_NOFOLLOW
+        assert final_flags & os.O_CLOEXEC
+        assert not final_flags & os.O_DIRECTORY
+        assert identity_calls == [opened[-1][3]]
+        assert opened[0][2] == live_fd
+        assert opened[1][2] == opened[0][3]
+        assert opened[2][2] == opened[1][3]
+
+        opened.clear()
+        identity_calls.clear()
+        with pytest.raises(controller.BackupError) as non_directory:
+            controller._snapshot_reference_filesystem_identity(live_fd, "plain-file")
+        assert non_directory.value.code == "invalid_approval"
+        assert "Staging snapshot reference path is unavailable" in str(non_directory.value)
+        assert identity_calls == []
+
+        opened.clear()
+        identity_calls.clear()
+        with pytest.raises(controller.BackupError) as symlink_error:
+            controller._snapshot_reference_filesystem_identity(live_fd, "snapshot-link")
+        assert symlink_error.value.code == "invalid_approval"
+        assert "Staging snapshot reference path is unavailable" in str(symlink_error.value)
+        assert identity_calls == []
+    finally:
+        os.close(live_fd)
 
 
 @pytest.mark.parametrize(
@@ -5728,7 +5891,10 @@ def test_probe_templates_and_unit_confine_probe_and_remove_worker_zfs_device(tmp
     assert "Backlog=32" in socket_unit
     assert "TriggerLimitIntervalSec=30s" in socket_unit
     assert "TriggerLimitBurst=128" in socket_unit
+    probe_template_source = (ROLE / "templates/offsite-backup-probe@.service.j2").read_text()
+    assert "ReadOnlyPaths={{ offsite_backup_config_dir }}" in probe_template_source
     service_unit = render_template(ROLE / "templates/offsite-backup-probe@.service.j2", **context)
+    assert "ReadOnlyPaths=/etc/offsite-backup" in service_unit
     assert "User=offsite-backup-probe" in service_unit
     assert "Group=offsite-backup-probe" in service_unit
     assert "NoNewPrivileges=yes" in service_unit
@@ -5779,6 +5945,10 @@ def test_probe_templates_and_unit_confine_probe_and_remove_worker_zfs_device(tmp
     assert "SO_PEERSEC" in probe_source
     assert "PEER_PROC_ROOT" not in probe_source
     assert "def verify_peer(connection" in probe_source
+    assert defaults["offsite_backup_selinux_listener_domain"] == "{{ offsite_backup_selinux_probe_domain }}"
+    validate_source = VALIDATE_TASKS.read_text()
+    assert "offsite_backup_selinux_listener_domain != offsite_backup_selinux_worker_domain" in validate_source
+    assert "offsite_backup_selinux_listener_domain not in [" not in validate_source
 
 
 def test_config_generation_publication_is_atomic_and_admission_refuses_mixed_state(tmp_path, controller, monkeypatch):
@@ -8485,7 +8655,7 @@ def test_cil_policy_structure_is_balanced_scoped_and_free_of_invalid_constructs(
             assert " exec " not in line
             assert " exec)" not in line
     assert "(allow offsite_backup_probe_t init_t (unix_stream_socket (read write getattr ioctl shutdown)))" in source
-    assert "(allow offsite_backup_worker_t init_t (unix_stream_socket (connectto)))" in source
+    assert "(allow offsite_backup_worker_t init_t (unix_stream_socket (connectto read write getattr ioctl shutdown)))" in source
     assert "(allow init_t offsite_backup_probe_t (fd (use)))" in source
     assert "(allow init_t offsite_backup_probe_t (process (transition" in source
     assert "(allow offsite_backup_worker_t offsite_backup_code_t (file (execute execute_no_trans entrypoint" in source
@@ -8550,6 +8720,8 @@ def test_cil_ast_uses_reviewed_rocky_types_bounded_security_access_and_system_r(
     collect_identifiers(expressions)
     assert "selinuxfs_t" not in source
     assert "selinuxfs_t" not in identifiers
+    assert "unlabeled_t" not in source
+    assert "unlabeled_t" not in identifiers
     assert "security_t" in identifiers
 
     declared_types = {
@@ -8566,6 +8738,7 @@ def test_cil_ast_uses_reviewed_rocky_types_bounded_security_access_and_system_r(
     roletypes = set()
     security_rules = {"offsite_backup_worker_t": {}, "offsite_backup_probe_t": {}}
     security_class_grants = {"offsite_backup_worker_t": [], "offsite_backup_probe_t": []}
+    allow_rules = {}
 
     def add_permissions(target, class_name, permissions_node):
         assert isinstance(permissions_node, list)
@@ -8587,6 +8760,10 @@ def test_cil_ast_uses_reviewed_rocky_types_bounded_security_access_and_system_r(
             assert isinstance(class_rule, list) and len(class_rule) == 2
             class_name, permissions_node = class_rule
             assert isinstance(class_name, str)
+            assert isinstance(permissions_node, list)
+            assert all(isinstance(permission, str) for permission in permissions_node)
+            if head == "allow":
+                allow_rules.setdefault((source_type, target_type, class_name), set()).update(permissions_node)
             if source_type in security_rules:
                 if class_name == "security":
                     security_class_grants[source_type].append((target_type, head))
@@ -8615,12 +8792,17 @@ def test_cil_ast_uses_reviewed_rocky_types_bounded_security_access_and_system_r(
 
     reviewed_external_types = {
         "bin_t",
+        "cert_t",
         "device_t",
         "etc_t",
+        "fs_t",
         "init_t",
+        "init_var_lib_t",
         "ld_so_cache_t",
         "ld_so_t",
         "lib_t",
+        "locale_t",
+        "net_conf_t",
         "null_device_t",
         "proc_t",
         "random_device_t",
@@ -8628,11 +8810,15 @@ def test_cil_ast_uses_reviewed_rocky_types_bounded_security_access_and_system_r(
         "shadow_t",
         "sysfs_t",
         "tmp_t",
+        "urandom_device_t",
         "usr_t",
+        "var_lib_t",
+        "var_run_t",
         "var_t",
     }
     assert "security_t" in reviewed_external_types
     assert "selinuxfs_t" not in reviewed_external_types
+    assert "unlabeled_t" not in reviewed_external_types
     external_types = (type_references - declared_types) - declared_attributes
     assert external_types == reviewed_external_types
     assert referenced_attributes == {"domain", "file_type"}
@@ -8665,6 +8851,54 @@ def test_cil_ast_uses_reviewed_rocky_types_bounded_security_access_and_system_r(
         assert rules["file"] == {"read", "getattr", "open"}
         assert security_class_grants[domain] == []
 
+    init_probe_socket = allow_rules[("init_t", "offsite_backup_probe_t", "unix_stream_socket")]
+    assert {"create", "bind", "listen", "accept", "getopt", "setopt", "shutdown"} <= init_probe_socket
+    assert not (init_probe_socket & {"read", "write"})
+    for domain in (worker_domain, probe_domain):
+        assert "use" in allow_rules[(domain, "init_t", "fd")]
+        assert "getopt" in allow_rules[(domain, "self", "unix_stream_socket")]
+    assert "connect" in allow_rules[("offsite_backup_worker_t", "self", "unix_stream_socket")]
+    worker_journal_socket = allow_rules[("offsite_backup_worker_t", "init_t", "unix_stream_socket")]
+    assert worker_journal_socket == {"connectto", "read", "write", "getattr", "ioctl", "shutdown"}
+    for object_type in ("var_lib_t", "init_var_lib_t"):
+        for domain in (worker_domain, probe_domain):
+            directory_permissions = allow_rules.get((domain, object_type, "dir"), set())
+            assert not (directory_permissions & {"open", "read"})
+    probe_targets = {target for source, target, _class_name in allow_rules if source == probe_domain}
+    assert "cert_t" not in probe_targets
+    assert "net_conf_t" not in probe_targets
+    worker_init_var_lib_dir = allow_rules[("offsite_backup_worker_t", "init_var_lib_t", "dir")]
+    assert worker_init_var_lib_dir == {"search", "getattr"}
+    assert not (worker_init_var_lib_dir & {"open", "read", "write"})
+    assert not any(
+        source == "offsite_backup_worker_t" and target == "init_var_lib_t" and class_name != "dir"
+        for source, target, class_name in allow_rules
+    )
+    assert not any("init_var_lib_t" in (source, target) and probe_domain in (source, target) for source, target, _class_name in allow_rules)
+    for writable_type in (
+        "tmp_t",
+        "offsite_backup_state_t",
+        "offsite_backup_cache_t",
+        "offsite_backup_metrics_t",
+    ):
+        for class_name in ("dir", "file"):
+            assert "setattr" in allow_rules[("offsite_backup_worker_t", writable_type, class_name)]
+    for read_only_type in (
+        "offsite_backup_config_t",
+        "offsite_backup_staging_t",
+        "offsite_backup_approval_t",
+    ):
+        for class_name in ("dir", "file"):
+            assert "setattr" not in allow_rules.get(("offsite_backup_worker_t", read_only_type, class_name), set())
+    assert not any(
+        source == "offsite_backup_probe_t" and class_name in {"dir", "file"} and "setattr" in permissions
+        for (source, _target, class_name), permissions in allow_rules.items()
+    )
+    fs_t_rules = {key for key in allow_rules if "fs_t" in key[:2]}
+    assert fs_t_rules == {("offsite_backup_worker_t", "fs_t", "filesystem")}
+    assert allow_rules[("offsite_backup_worker_t", "fs_t", "filesystem")] == {"getattr"}
+    assert not any(probe_domain in (source, target) for source, target, _class_name in fs_t_rules)
+
 
 def test_cil_compiles_with_linux_access_vectors():
     try:
@@ -8691,10 +8925,13 @@ def test_cil_compiles_with_linux_access_vectors():
         "netlink_socket": socket_perms,
         "tcp_socket": socket_perms + " node_bind name_connect",
         "udp_socket": socket_perms + " node_bind",
+        "filesystem": "getattr mount remount unmount",
         "fd": "use",
     }
     platform_types = [
         "init_t",
+        "init_var_lib_t",
+        "fs_t",
         "tmp_t",
         "var_t",
         "etc_t",
@@ -8710,6 +8947,12 @@ def test_cil_compiles_with_linux_access_vectors():
         "usr_t",
         "device_t",
         "shadow_t",
+        "cert_t",
+        "locale_t",
+        "net_conf_t",
+        "urandom_device_t",
+        "var_lib_t",
+        "var_run_t",
     ]
     base = "\n".join(
         [f"(class {name} ({perms}))" for name, perms in classes.items()]
@@ -9018,6 +9261,42 @@ def test_probe_frame_reader_confirms_end_of_frame_under_deadline(tmp_path):
         b.close()
 
 
+def test_probe_frame_functions_use_settimeout_fallback_without_fileno():
+    probe = load_probe_module()
+    request = {
+        "schema_version": 1,
+        "nonce": "a" * 64,
+        "operation": "pool_status",
+        "policy_generation": GENERATION,
+        "scope": "complete",
+        "target": {"pool": POOL_NAME},
+    }
+    wire = json.dumps(request, separators=(",", ":")).encode() + b"\n"
+
+    class SyntheticSocket:
+        def __init__(self):
+            self.chunks = [wire, b""]
+            self.sent = bytearray()
+            self.timeouts = []
+
+        def settimeout(self, timeout):
+            self.timeouts.append(timeout)
+
+        def recv(self, size):
+            return self.chunks.pop(0) if self.chunks else b""
+
+        def sendall(self, data):
+            self.sent.extend(data)
+
+    connection = SyntheticSocket()
+    assert probe._read_frame(connection, deadline=time.monotonic() + 2) == wire[:-1]
+    reply = {"schema_version": 1, "nonce": "a" * 64}
+    probe._write_reply(connection, reply, deadline=time.monotonic() + 2)
+    assert json.loads(connection.sent.decode("utf-8")) == reply
+    assert connection.sent.endswith(b"\n")
+    assert len(connection.timeouts) == 3
+
+
 def test_probe_client_requires_reply_end_of_frame_before_deadline(tmp_path, controller, monkeypatch):
     env = build_environment(tmp_path)
     socket_path = Path(env.policy["probe_socket"])
@@ -9308,6 +9587,64 @@ def test_setup_reload_retry_and_restore_action_are_coordinated():
     assert defaults["offsite_backup_probe_socket_max_connections"] >= 32
     assert defaults["offsite_backup_probe_socket_max_connections_per_source"] >= 8
     assert defaults["offsite_backup_probe_socket_trigger_limit_burst"] >= 128
+
+
+@pytest.mark.integration
+def test_probe_frames_work_after_ioctl_seccomp_without_fionbio(tmp_path):
+    assert 0x5421 not in _SECURITY.OPENZFS_IOCTL_ALLOWLIST
+    assert 0x5421 not in load_security().OPENZFS_IOCTL_ALLOWLIST
+    assert "FIONBIO" not in (ROLE / "files/offsite_backup_security.py").read_text()
+    assert "FIONBIO" not in (ROLE / "files/offsite-backup-probe.py").read_text()
+    child_code = f"""
+import importlib.util
+import json
+import select
+import socket
+import time
+
+spec = importlib.util.spec_from_file_location("probe", {str(ROLE / "files/offsite-backup-probe.py")!r})
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+probe.apply_ioctl_allowlist()
+request = {{
+    "schema_version": 1,
+    "nonce": "a" * 64,
+    "operation": "pool_status",
+    "policy_generation": {GENERATION!r},
+    "scope": "complete",
+    "target": {{"pool": {POOL_NAME!r}}},
+}}
+wire = json.dumps(request, separators=(",", ":")).encode() + b"\\n"
+a, b = socket.socketpair()
+try:
+    b.sendall(wire)
+    b.shutdown(socket.SHUT_WR)
+    assert probe._read_frame(a, deadline=time.monotonic() + 2) == wire[:-1]
+    reply = {{"schema_version": 1, "operation": "pool_status", "nonce": "a" * 64}}
+    probe._write_reply(a, reply, deadline=time.monotonic() + 2)
+    received = b""
+    while not received.endswith(b"\\n"):
+        ready, _writable, _exceptional = select.select([b], [], [], 2)
+        assert ready
+        chunk = b.recv(4096)
+        assert chunk
+        received += chunk
+    assert json.loads(received.decode("utf-8")) == reply
+finally:
+    a.close()
+    b.close()
+print("SECCOMP_FRAME_OK")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child_code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SECCOMP_FRAME_OK" in result.stdout
 
 
 @pytest.mark.integration

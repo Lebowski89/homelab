@@ -412,8 +412,12 @@ group membership; SELinux additionally labels probe metadata
 `offsite_backup_config_t` (`neverallow`). The probe authenticates the connecting
 worker UID and socket-bound SELinux context via `SO_PEERCRED` and `SO_PEERSEC`;
 the worker verifies the protected socket path/ownership/mode and the **actual
-listener** peer UID/SELinux context (the systemd socket manager) via
-`SO_PEERCRED` and `SO_PEERSEC` before trusting any reply. Unit startup fails
+listener** peer identity via `SO_PEERCRED` and `SO_PEERSEC` before trusting any
+reply. Systemd socket activation reports the manager UID `0` on
+`SO_PEERCRED`, while the socket's `SO_PEERSEC` context is the socket-bound
+`offsite_backup_probe_t` domain created under the probe template's
+`SELinuxContext` via `setsockcreatecon`; the listener domain must never be the
+worker domain. Unit startup fails
 closed when SELinux is not enforcing, the expected domain is not active,
 required binaries are not root-owned/non-writable, or the probe is not
 socket-activated. The socket unit uses bounded `Accept=yes` activation with
@@ -1000,8 +1004,11 @@ timers disabled throughout.
   access, probe has only the reviewed fixed binaries/arguments and `/dev/zfs`
   device access while denied out-of-scope ioctls/devices, and missing
   confinement or a denied/unsupported ioctl path fails closed. Confirm
-  `SO_PEERCRED`/`SO_PEERSEC` return the systemd manager identity to the worker
-  and the worker domain to the probe on the target systemd build, confirm DAC
+  `SO_PEERCRED` reports the systemd manager UID `0` on the activated probe
+  socket while `SO_PEERSEC` reports systemd's socket-bound
+  `offsite_backup_probe_t` context created via `setsockcreatecon`, and
+  `SO_PEERCRED`/`SO_PEERSEC` return the worker domain to the probe on the
+  target systemd build, confirm DAC
   and SELinux deny probe access to password/selection/config files, and confirm
   the seccomp ABI/x32 rejection and exec-surviving getter filter. Trace both
   getters on the exact supported OpenZFS build and reconcile the ioctl allowlist

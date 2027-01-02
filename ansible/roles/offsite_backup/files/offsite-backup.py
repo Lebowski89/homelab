@@ -2611,7 +2611,7 @@ def _snapshot_reference_filesystem_identity(live_fd: int, snapshot_name: str) ->
     parent_fd = live_fd
     opened: list[int] = []
     try:
-        for component in (".zfs", "snapshot", snapshot_name):
+        for component in (".zfs", "snapshot"):
             try:
                 child_fd = os.open(
                     component,
@@ -2623,7 +2623,22 @@ def _snapshot_reference_filesystem_identity(live_fd: int, snapshot_name: str) ->
             opened.append(child_fd)
             parent_fd = child_fd
         try:
-            filesystem_id, _st_dev, _st_ino = security.descriptor_filesystem_identity(parent_fd)
+            child_fd = os.open(
+                snapshot_name,
+                os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=parent_fd,
+            )
+        except OSError:
+            raise BackupError("invalid_approval", "Staging snapshot reference path is unavailable") from None
+        opened.append(child_fd)
+        try:
+            child_stat = os.fstat(child_fd)
+        except OSError:
+            raise BackupError("invalid_approval", "Staging snapshot reference path is unavailable") from None
+        if not stat.S_ISDIR(child_stat.st_mode) or stat.S_ISLNK(child_stat.st_mode):
+            raise BackupError("invalid_approval", "Staging snapshot reference path is unavailable")
+        try:
+            filesystem_id, _st_dev, _st_ino = security.descriptor_filesystem_identity(child_fd)
         except security.ContractError:
             raise BackupError("invalid_approval", "Staging snapshot reference filesystem identity is unavailable") from None
         return filesystem_id
@@ -2716,7 +2731,7 @@ def _operation_lock_file(lock_file: Path, lock_wait_seconds: int):
     try:
         dir_fd = os.open(
             parent,
-            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+            getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
         )
     except OSError:
         raise BackupError("lock_failed", "Host-local operation lock directory is unavailable") from None

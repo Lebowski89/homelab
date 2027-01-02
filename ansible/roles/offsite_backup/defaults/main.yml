@@ -29,7 +29,7 @@ offsite_backup_worker_root_dir: "/var/lib/offsite-backup-root"
 offsite_backup_selinux_policy_path: "/etc/selinux/offsite_backup.cil"
 offsite_backup_selinux_worker_domain: "offsite_backup_worker_t"
 offsite_backup_selinux_probe_domain: "offsite_backup_probe_t"
-offsite_backup_selinux_listener_domain: "init_t"
+offsite_backup_selinux_listener_domain: "{{ offsite_backup_selinux_probe_domain }}"
 offsite_backup_probe_listener_uid: 0
 offsite_backup_policy_generation: ""
 offsite_backup_probe_socket_max_connections: 32

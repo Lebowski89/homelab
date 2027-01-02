@@ -269,24 +269,28 @@
     group: root
     mode: "0755"
     follow: false
-  loop:
-    - /usr
-    - /proc
-    - /sys
-    - /sys/fs/selinux
-    - /dev
-    - /tmp
-    - /etc/offsite-backup
-    - /etc/pki
-    - /etc/ssl
-    - /etc/ca-certificates
-    - /var/lib/offsite-backup
-    - /var/cache/offsite-backup
-    - /var/lib/offsite-backup-lock
-    - /var/lib/node_exporter/textfile_collector_offsite_backup
-    - /run/offsite-backup
-    - "{{ offsite_backup_probe_socket_dir }}"
-    - "{{ offsite_backup_source_mountpoint }}"
+  loop: >-
+    {{
+      [
+        '/usr',
+        '/proc',
+        '/sys',
+        '/sys/fs/selinux',
+        '/dev',
+        '/tmp',
+        '/etc/pki',
+        '/etc/ssl',
+        '/etc/ca-certificates',
+        offsite_backup_config_dir,
+        offsite_backup_state_dir,
+        offsite_backup_cache_dir,
+        offsite_backup_lock_dir,
+        offsite_backup_metrics_dir,
+        offsite_backup_runtime_dir,
+        offsite_backup_probe_socket_dir,
+        offsite_backup_source_mountpoint
+      ] | unique | list
+    }}
   loop_control:
     label: offsite-backup-worker-root-entry
 
@@ -310,13 +314,17 @@
     mode: "0644"
     force: false
     follow: false
-  loop:
-    - /var/lib/offsite-backup-lock/operation.lock
-    - /etc/resolv.conf
-    - /etc/hosts
-    - /etc/nsswitch.conf
-    - /etc/localtime
-    - /etc/ld.so.cache
+  loop: >-
+    {{
+      [
+        offsite_backup_lock_file,
+        '/etc/resolv.conf',
+        '/etc/hosts',
+        '/etc/nsswitch.conf',
+        '/etc/localtime',
+        '/etc/ld.so.cache'
+      ] | unique | list
+    }}
   loop_control:
     label: offsite-backup-worker-root-placeholder
 
