@@ -1,0 +1,304 @@
+---
+
+invoice_ninja:
+  ################################
+  # IDENTITY
+  ################################
+  enabled: true
+  runtime: podman
+  tags: [utilities, invoiceninja]
+  ################################
+  # ENVIRONMENT/SECRETS
+  ################################
+  environment:
+    TZ: "{{ timezone }}"
+  named_networks: {}
+  ################################
+  # RUNTIME/LIFECYCLE
+  ################################
+  deploy:
+    type: container
+    hosts: "{{ services_controller_host }}"
+  ################################
+  # TARGETS (INSTANCES)
+  ################################
+  targets:
+    ################################
+    # INVOICE NINJA APP
+    ################################
+    app:
+      name: invoice-ninja-app
+      image: "docker.io/invoiceninja/invoiceninja-octane:5@sha256:3dfae62ff91657b7cf48dbc52d9fbcef5662105117430ad33ffcc02f47369a99"
+      # Image Config.User is ninja (UID/GID 999).
+      user: "999:999"
+      environment:
+        APP_ENV: production
+        APP_DEBUG: "false"
+        APP_URL: "https://invoice-ninja.{{ services_internal_zone }}:{{ services_private_https_port }}"
+        DB_CONNECTION: mysql
+        # MariaDB publishes on the controller host, matching authelia's redis pattern.
+        DB_HOST: "{{ local_ip }}"
+        DB_PORT: "13306"
+        DB_DATABASE: invoice_ninja
+        DB_USERNAME: invoiceninja
+        DB_PASSWORD:
+          value_from:
+            infisical: invoice_ninja_mariadb_user_pass
+        APP_KEY:
+          value_from:
+            infisical: invoice_ninja_app_key
+        IN_USER_EMAIL:
+          value_from:
+            infisical: invoice_ninja_user_email
+        IN_PASSWORD:
+          value_from:
+            infisical: invoice_ninja_user_password
+      infisical:
+        secrets_map:
+          - var: invoice_ninja_mariadb_user_pass
+            path: "/InvoiceNinja"
+            name: DB_PASS
+          - var: invoice_ninja_app_key
+            path: "/InvoiceNinja"
+            name: APP_KEY
+          - var: invoice_ninja_user_email
+            path: "/InvoiceNinja"
+            name: IN_USER_EMAIL
+          - var: invoice_ninja_user_password
+            path: "/InvoiceNinja"
+            name: IN_PASSWORD
+      ################################
+      # CONNECTIVITY
+      ################################
+      named_networks:
+        invoice-ninja-app:
+          driver: bridge
+          external: false
+      ports:
+        web:
+          exposure: private
+          callers: [invoice_ninja:nginx]
+          host_ip: "{{ local_ip }}"
+          published: 13003
+          target: 8000
+          protocol: tcp
+      ################################
+      # FILESYSTEM
+      ################################
+      paths:
+        - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/invoice-ninja/app-storage"
+          state: directory
+          mode: "0750"
+      volumes:
+        storage:
+          type: bind
+          source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/invoice-ninja/app-storage"
+          target: /app/storage
+          read_only: false
+      ################################
+      # HEALTH
+      ################################
+      healthcheck:
+        test:
+          - CMD-SHELL
+          - curl -fsS http://127.0.0.1:8000/ >/dev/null
+        interval: 30s
+        timeout: 10s
+        retries: 5
+        start_period: 60s
+      ################################
+      # RUNTIME/LIFECYCLE
+      ################################
+      deploy:
+        type: container
+        hosts: "{{ services_controller_host }}"
+        execution:
+          mode: rootless
+          host_user: podman-invoiceninja-app
+          userns:
+            mode: keep-id
+            # Match the image's ninja (999:999) identity for /app/storage bind access.
+            uid: "999"
+            gid: "999"
+      systemd:
+        after:
+          - network-online.target
+        restart: on-failure
+        restart_sec: 10s
+        timeout_start_sec: 900s
+    ################################
+    # INVOICE NINJA NGINX
+    ################################
+    nginx:
+      name: invoice-ninja-nginx
+      image: "docker.io/library/nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8"
+      # Image Config.User is empty: nginx starts as UID 0 internally.
+      user: "0:0"
+      environment:
+        TZ: "{{ timezone }}"
+      ################################
+      # CONNECTIVITY
+      ################################
+      named_networks:
+        invoice-ninja-nginx:
+          driver: bridge
+          external: false
+      ports:
+        web:
+          exposure: private
+          callers: [traefik]
+          host_ip: "{{ local_ip }}"
+          published: 13004
+          target: 80
+          protocol: tcp
+      ################################
+      # FILESYSTEM
+      ################################
+      paths:
+        - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/invoice-ninja/nginx"
+          state: directory
+          mode: "0750"
+      copies:
+        - src: files/invoice-ninja-nginx.conf
+          dest: "{{ hostvars[services_controller_host].container_host_appdata_root }}/invoice-ninja/nginx/invoice-ninja-nginx.conf"
+          mode: "0644"
+          force: true
+      volumes:
+        config:
+          type: bind
+          source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/invoice-ninja/nginx"
+          target: /etc/nginx/conf.d
+          read_only: true
+      ################################
+      # HEALTH
+      ################################
+      healthcheck:
+        test:
+          - CMD-SHELL
+          - wget -qO- http://127.0.0.1:80/healthz >/dev/null
+        interval: 30s
+        timeout: 10s
+        retries: 5
+        start_period: 30s
+      ################################
+      # INTEGRATIONS
+      ################################
+      traefik:
+        enable: true
+        exposure: private
+        subdomain: invoice-ninja
+        port: 13004
+        backend_mode: host
+        backend_host_inventory: "{{ services_controller_host }}"
+      ################################
+      # RUNTIME/LIFECYCLE
+      ################################
+      operational_requirements:
+        acl: [mgt_backends]
+      deploy:
+        type: container
+        hosts: "{{ services_controller_host }}"
+        execution:
+          mode: rootless
+          host_user: podman-invoiceninja-nginx
+          userns:
+            mode: keep-id
+            # Image Config.User is empty; map the dedicated account to root (0:0).
+            uid: "0"
+            gid: "0"
+      systemd:
+        after:
+          - network-online.target
+        restart: on-failure
+        restart_sec: 10s
+        timeout_start_sec: 300s
+    ################################
+    # INVOICE NINJA MARIADB
+    ################################
+    mariadb:
+      name: invoice-ninja-mariadb
+      image: "docker.io/library/mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0"
+      # Image Config.User is empty: the entrypoint starts as UID 0 internally.
+      user: "0:0"
+      environment:
+        MARIADB_ROOT_PASSWORD_FILE: /run/secrets/invoice_ninja_mariadb_root_pass_secret
+        MARIADB_DATABASE: invoice_ninja
+        MARIADB_USER: invoiceninja
+        MARIADB_PASSWORD_FILE: /run/secrets/invoice_ninja_mariadb_user_pass_secret
+      ################################
+      # ENVIRONMENT/SECRETS
+      ################################
+      infisical:
+        secrets_map:
+          - var: invoice_ninja_mariadb_root_pass
+            path: "/InvoiceNinja"
+            name: DB_ROOT_PASS
+            secret:
+              name: invoice_ninja_mariadb_root_pass_secret
+          - var: invoice_ninja_mariadb_user_pass
+            path: "/InvoiceNinja"
+            name: DB_PASS
+            secret:
+              name: invoice_ninja_mariadb_user_pass_secret
+      ################################
+      # CONNECTIVITY
+      ################################
+      named_networks:
+        invoice-ninja-mariadb:
+          driver: bridge
+          external: false
+      # Host-published like authelia's redis target; the app connects to
+      # local_ip:13306 instead of sharing a named bridge across accounts.
+      ports:
+        database:
+          exposure: private
+          callers: [invoice_ninja:app]
+          host_ip: "{{ local_ip }}"
+          published: 13306
+          target: 3306
+          protocol: tcp
+      ################################
+      # FILESYSTEM
+      ################################
+      paths:
+        - path: "{{ hostvars[services_controller_host].container_host_appdata_root }}/invoice-ninja/mariadb"
+          state: directory
+          mode: "0750"
+      volumes:
+        data:
+          type: bind
+          source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/invoice-ninja/mariadb"
+          target: /var/lib/mysql
+          read_only: false
+      ################################
+      # HEALTH
+      ################################
+      healthcheck:
+        test:
+          - CMD-SHELL
+          - /usr/local/bin/healthcheck.sh --connect --innodb_initialized
+        interval: 30s
+        timeout: 10s
+        retries: 5
+        start_period: 60s
+      notify_healthy: true
+      ################################
+      # RUNTIME/LIFECYCLE
+      ################################
+      deploy:
+        type: container
+        hosts: "{{ services_controller_host }}"
+        execution:
+          mode: rootless
+          host_user: podman-invoiceninja-mariadb
+          userns:
+            mode: keep-id
+            # Image Config.User is empty; map the dedicated account to root (0:0).
+            uid: "0"
+            gid: "0"
+      systemd:
+        after:
+          - network-online.target
+        restart: on-failure
+        restart_sec: 10s
+        timeout_start_sec: 600s
