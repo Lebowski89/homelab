@@ -14,7 +14,7 @@ seerr:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/hotio/seerr:release-v3.5.1@sha256:b98c3d463a65e9da88fe2b898bd343d74174358c1f09b19a24ea0c2dd455b218
+  image: ghcr.io/hotio/seerr:release-v3.5.2@sha256:6e0e69ed9dc8ca5b8273c98de2ce8c410d5070df1c87c8bd5f760687677ed2a7
   ################################
   # ENVIRONMENT/SECRETS
   ################################

@@ -14,7 +14,7 @@ autobrr:
   ################################
   # IMAGE/PROCESS
   ################################
-  image: ghcr.io/autobrr/autobrr:v1.87.0@sha256:8b6f98c5dffe567e4dbdcf5ee924681c29d17dca6e0de33fe549d906e598a010
+  image: ghcr.io/autobrr/autobrr:v1.95.0@sha256:478527ab488752381550a641f70608a9d6f4cea9ddfe28b23666a651bee44097
   user: >-
     {{ hostvars[services_controller_host].container_host_puid }}:{{ hostvars[services_controller_host].container_host_pgid }}
   ################################

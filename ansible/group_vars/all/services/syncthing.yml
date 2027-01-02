@@ -7,7 +7,7 @@ syncthing:
   name: syncthing
   description: Private administration UI for the restored device identity; no file sharing
 
-  image: lscr.io/linuxserver/syncthing:v2.1.7-ls234@sha256:6dadb221ef64ce50fa5121120da316486c6feeb9f93d279ef8df198520203ddb
+  image: lscr.io/linuxserver/syncthing:v2.2.0-ls243@sha256:9096af40678818641b3ab4916271f590d22d1e1c881636b11ce02757629ebd3a
   user: "0:0"
 
   environment:
