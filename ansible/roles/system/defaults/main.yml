@@ -30,6 +30,17 @@ system_storage_boot_device_wait_seconds: 30
 system_storage_boot_helper_path: /usr/local/libexec/skynet-storage-boot
 system_storage_boot_config_path: /etc/skynet-storage-boot.json
 system_storage_boot_unit_name: skynet-storage-boot.service
+# Isolated boot-time import and mount sequencing for optional daily-use pools.
+# Triggered asynchronously by a timer so a missing pool never blocks core boot.
+system_storage_optional_boot_enabled: false
+system_storage_optional_boot_pools: []
+system_storage_optional_boot_mounts: []
+system_storage_optional_boot_before_units: []
+system_storage_optional_boot_device_wait_seconds: 30
+system_storage_optional_boot_config_path: /etc/skynet-storage-optional-boot.json
+system_storage_optional_boot_unit_name: skynet-storage-optional-boot.service
+system_storage_optional_boot_timer_name: skynet-storage-optional-boot.timer
+system_storage_optional_boot_timer_on_boot_sec: 15s
 
 # Explicit restricted SFTP receivers for backed-up ZFS datasets.
 system_storage_sftp_receivers: []

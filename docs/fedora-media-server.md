@@ -31,8 +31,8 @@ contains the original backup receipts and acceptance history.
 4. Verify the export and record its numeric server address and path as
    `plex_media_nfs_export` in the media host's managed variables. Record
    the render device as `plex_render_device` after checking its PCI mapping
-   in `/dev/dri/by-path`. N100 currently uses
-   `192.168.80.20:/mnt/user/data/media` and `/dev/dri/renderD128`.
+   in `/dev/dri/by-path`. N100 currently uses the accepted Rocky export
+   `192.168.80.46:/mnt/matrix/data/media` and `/dev/dri/renderD128`.
    The NFS client, filesystem guard and Quadlet use the same export.
    Keep it read-only. Recover a timed-out mount using the exact-source
    [retry procedure](plex-fedora-cutover.md#recover-plex-after-an-nfs-timeout-at-boot).
@@ -102,15 +102,15 @@ host rather than copying stale private labels. Do not overlay an old
   ready.
 
 Use exact selectors with the normal Skynet lifecycle. The examples include
-mgt as the controller; Podman catalogue selection can also run with only the
-dispatch host in the limit while retaining controller-side delegation.
+Rocky as the active controller; Podman catalogue selection can also run with only
+the dispatch host in the limit while retaining controller-side delegation.
 
 ```bash
-skynet limit mgt,plex deploy technitium-secondary
+skynet limit rocky,plex deploy technitium-secondary
 skynet limit plex deploy keepalived  # after direct DNS and trust checks
-skynet limit mgt,plex deploy plex_server
-skynet limit mgt,plex deploy kometa imagemaid  # after restore and permission checks
-skynet limit mgt,plex deploy haproxy-media
+skynet limit rocky,plex deploy plex_server
+skynet limit rocky,plex deploy kometa imagemaid  # after restore and permission checks
+skynet limit rocky,plex deploy haproxy-media
 skynet limit plex deploy alloy-native
 skynet limit plex deploy node-exporter
 ```
@@ -118,9 +118,9 @@ skynet limit plex deploy node-exporter
 For existing services, use `check`, `update`, `recreate` or `remove`
 with those same selectors. Recreate and remove intentionally interrupt
 the selected workload. Keepalived's native role now owns the exact
-recorded VRRP rules. The N100's six runtime and permanent entries for
-dns03, mgt and Rocky were enrolled using the original deployment
-receipt, with the process, VIP and firewall rules preserved.
+recorded VRRP rules. The N100's original six runtime and permanent entries for
+dns03, the former source mgt and Rocky were enrolled using the original
+deployment receipt; the retired source entries are preserved only as history.
 
 ## Independent backups and restore checks
 

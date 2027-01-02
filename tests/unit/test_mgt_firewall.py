@@ -83,10 +83,12 @@ def template(value, defaults=None):
     context = {
         "services_controller_host": "manager",
         "services_storage_host": "storage",
+        "services_legacy_worker_host": "storage",
         "services_plex_host": "media",
         "inventory_hostname": "manager",
         "local_ip": "192.0.2.48",
         "services_private_https_port": 10443,
+        "services_lan_cidr": "192.0.2.0/24",
         "hostvars": {
             "manager": {"local_ip": "192.0.2.48"},
             "storage": {"local_ip": "192.0.2.20"},
@@ -153,9 +155,14 @@ def test_real_catalog_and_bootstrap_project_only_metadata_and_ignore_tags():
     # Every declared private publication is represented; ingress/protocol
     # exclusions are explicit and the plan never contains secret fields.
     assert "POISON" not in json.dumps(result)
-    assert all(endpoint["callers"] for endpoint in result["endpoints"])
-    assert all(endpoint["port"] < 22601 for endpoint in result["endpoints"])
-    assert {record["publication"] for record in result["excluded"]} >= {"stun", "adoption"}
+    assert all(endpoint["callers"] or (endpoint.get("bridge") and endpoint["ingress"]) for endpoint in result["endpoints"])
+    # Syncthing migrated from the worker host and intentionally retains its
+    # accepted private controller publication port.
+    assert all(
+        endpoint["port"] < 22601 or (endpoint["ids"] == ["syncthing/backend"] and endpoint["port"] == 22618)
+        for endpoint in result["endpoints"]
+    )
+    assert all(record["service"] != "unifi" for record in result["excluded"])
     assert any("traefik/metrics" in endpoint["ids"] for endpoint in result["endpoints"])
 
 
@@ -227,6 +234,121 @@ def synthetic():
             "targets": {"selected": {"ports": {"metrics": {"published": 21001, "target": 9000}}}},
         }
     }
+
+
+def test_postgres_provider_callers_require_matching_destination_and_strict_booleans():
+    def service(name, **extra):
+        return {
+            "name": name,
+            "runtime": "podman",
+            "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-" + name}},
+            **extra,
+        }
+
+    services = {
+        "database": service(
+            "database",
+            ports={
+                "postgres": {
+                    "exposure": "private",
+                    "callers": "postgres_clients",
+                    "published": 5432,
+                    "target": 5432,
+                }
+            },
+        ),
+        "matching-default": service("matching-default", postgres={"enable": False, "client": True}),
+        "matching-string": service("matching-string", postgres={"enable": False, "client": "true"}),
+        "matching-int": service("matching-int", postgres={"enable": False, "client": 1}),
+        "matching-enable": service("matching-enable", postgres={"enable": "yes"}),
+        "matching-explicit-host": service("matching-explicit-host", postgres={"enable": False, "client": True, "host": "192.0.2.48"}),
+        "matching-host-inventory": service(
+            "matching-host-inventory", postgres={"enable": False, "client": True, "host_inventory": "manager"}
+        ),
+        "wrong-port": service("wrong-port", postgres={"enable": False, "client": True, "port": 5433}),
+        "wrong-host-inventory": service("wrong-host-inventory", postgres={"enable": False, "client": True, "host_inventory": "rocky"}),
+        "wrong-explicit-host": service("wrong-explicit-host", postgres={"enable": False, "client": True, "host": "192.0.2.99"}),
+        "disabled-string": service("disabled-string", postgres={"enable": False, "client": "false"}),
+        "disabled-int": service("disabled-int", postgres={"enable": False, "client": 0}),
+        "disabled-bool": service("disabled-bool", postgres={"enable": False, "client": False}),
+        "unrelated": service("unrelated"),
+    }
+    plan = PLAN.build_plan(services, "manager", template, [], INVENTORY)
+    endpoint = next(entry for entry in plan["endpoints"] if "database/postgres" in entry["ids"])
+    assert endpoint["callers"] == [
+        "controller",
+        "matching-default",
+        "matching-enable",
+        "matching-explicit-host",
+        "matching-host-inventory",
+        "matching-int",
+        "matching-string",
+        "recovery",
+    ]
+
+
+def test_postgres_destination_metadata_is_templated_without_rendering_other_service_fields():
+    def service(name, **extra):
+        return {
+            "name": name,
+            "runtime": "podman",
+            "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-" + name}},
+            **extra,
+        }
+
+    services = {
+        "database": service(
+            "database",
+            ports={
+                "postgres": {
+                    "exposure": "private",
+                    "callers": "postgres_clients",
+                    "published": 5432,
+                    "target": 5432,
+                }
+            },
+        ),
+        "literal": service("literal", postgres={"enable": False, "client": True, "host": "192.0.2.48", "port": 5432}),
+        "templated-host-port": service(
+            "templated-host-port",
+            environment={"POISON": "{{ lookup('must_not_run') }}"},
+            infisical={"secrets_map": [{"var": "postgres_pass", "path": "/secret"}]},
+            postgres={
+                "enable": False,
+                "client": True,
+                "host": "{{ hostvars['manager'].local_ip }}",
+                "port": "{{ 5432 }}",
+                "user_var": "{{ lookup('must_not_run') }}",
+                "password_var": "{{ lookup('must_not_run') }}",
+            },
+        ),
+        "templated-inventory": service(
+            "templated-inventory", postgres={"enable": False, "client": True, "host_inventory": "{{ 'manager' }}", "port": 5432}
+        ),
+        "templated-wrong-port": service(
+            "templated-wrong-port", postgres={"enable": False, "client": True, "host_inventory": "manager", "port": "{{ 5433 }}"}
+        ),
+        "templated-wrong-host": service(
+            "templated-wrong-host",
+            postgres={"enable": False, "client": True, "host": "{{ hostvars['rocky'].local_ip }}", "port": 5432},
+        ),
+    }
+    rendered_destinations = []
+
+    def guarded_template(value, defaults=None):
+        if isinstance(value, dict) and value and set(value) <= {"host", "host_inventory", "port"}:
+            rendered_destinations.append(deepcopy(value))
+            assert "must_not_run" not in str(value) and "POISON" not in str(value)
+        return template(value, defaults)
+
+    plan = PLAN.build_plan(services, "manager", guarded_template, [], INVENTORY)
+    endpoint = next(entry for entry in plan["endpoints"] if "database/postgres" in entry["ids"])
+    assert endpoint["callers"] == ["controller", "literal", "recovery", "templated-host-port", "templated-inventory"]
+    assert {tuple(sorted(value)) for value in rendered_destinations if "host" in value or "host_inventory" in value} >= {
+        ("host", "port"),
+        ("host_inventory", "port"),
+    }
+    assert all(not ({"environment", "infisical", "secrets_map"} & set(value)) for value in rendered_destinations)
 
 
 def test_effective_target_overrides_and_separate_proxy_metrics_callers():
@@ -1919,7 +2041,9 @@ def test_actual_batched_preflight_delegation_collection_and_aggregation(tmp_path
     candidate = json.loads(output.read_text())
     assert candidate["mgt_firewall_inputs_verified"] is False
     assert candidate["mgt_firewall_callers"]["traefik"] == [container()]
-    assert candidate["mgt_firewall_callers"]["qui"] == []
+    # The real catalogue's qui PostgreSQL destination is rocky, so it is not
+    # an unmatched caller of the fixture controller's manager publication.
+    assert "qui" not in candidate["mgt_firewall_callers"]
     assert candidate["mgt_firewall_callers"]["controller"] == candidate["mgt_firewall_callers"]["recovery"] == []
 
 
@@ -2442,6 +2566,7 @@ def test_actual_ansible_loader_guards_readme_and_offline_recovery(tmp_path, oper
     variables = {
         "services_controller_host": "manager",
         "services_storage_host": "storage",
+        "services_legacy_worker_host": "storage",
         "services_plex_host": "media",
         "local_ip": "192.0.2.48",
         "mgt_firewall_operation": "install" if operation == "install-real" else operation,
@@ -2717,6 +2842,73 @@ def test_provider_egress_allows_only_rootless_provider_uid_to_declared_backends(
     assert verdict(kernel.state[6]["mangle"], "SKY-MGT-OUT", {**outbound6, "--uid-owner": "0"}, kernel.addresses) == "DROP"
 
 
+@pytest.mark.parametrize("protocol", ["tcp", "udp"])
+def test_ingress_only_bridge_requires_trusted_source_and_the_original_publication(protocol):
+    candidate = policy(
+        endpoints=[
+            {
+                "service": "utility",
+                "bridge": "utility-br0",
+                "port": 18000,
+                "callers": [],
+                "protocol": protocol,
+                "ingress": [{"interface": "eth0", "cidr": "192.0.2.0/24"}],
+            }
+        ],
+        callers={},
+    )
+    kernel = Kernel()
+    apply(kernel, candidate=candidate)
+    mangle = kernel.state[4]["mangle"]
+    filt = kernel.state[4]["filter"]
+    incoming = packet(**{"-p": protocol, "-s": "192.0.2.50", "-o": "utility-br0"})
+    forwarded = {**incoming, "destination": "198.51.100.80", "--dport": "8080"}
+    assert verdict(mangle, "SKY-MGT-PRE", incoming, kernel.addresses) == "RETURN"
+    assert verdict(filt, "SKY-MGT-FWD", forwarded, kernel.addresses) == "ACCEPT"
+    for invalid in ({"-i": "tailscale0"}, {"-s": "198.51.100.50"}, {"--ctorigdst": "198.51.100.80"}):
+        assert verdict(filt, "SKY-MGT-FWD", {**forwarded, **invalid}, kernel.addresses) == "DROP"
+    assert verdict(filt, "SKY-MGT-LOCAL", forwarded, kernel.addresses) == "DROP"
+    assert verdict(filt, "SKY-MGT-FWD", {**forwarded, "--ctdir": "REPLY"}, kernel.addresses) == "RETURN"
+    assert verdict(filt, "SKY-MGT-FWD", {**forwarded, "-o": "another-br", "--ctorigdst": "198.51.100.80"}, kernel.addresses) == "RETURN"
+    assert verdict(kernel.state[6]["filter"], "SKY-MGT-FWD", forwarded, kernel.addresses) == "DROP"
+
+
+@pytest.mark.parametrize("protocol", ["tcp", "udp"])
+def test_ingress_only_bridge_accepts_before_forward_drop_policy(protocol):
+    candidate = policy(
+        endpoints=[
+            {
+                "service": "utility",
+                "bridge": "utility-br0",
+                "port": 18000,
+                "callers": [],
+                "protocol": protocol,
+                "ingress": [{"interface": "eth0", "cidr": "192.0.2.0/24"}],
+            }
+        ],
+        callers={},
+    )
+    kernel = Kernel()
+    apply(kernel, candidate=candidate)
+    filt = kernel.state[4]["filter"]
+    filt["FORWARD"] = [["-j", "SKY-MGT-FWD"], ["-j", "DROP"]]
+    incoming = packet(**{"-p": protocol, "-s": "192.0.2.50", "-o": "utility-br0"})
+    forwarded = {**incoming, "destination": "198.51.100.80", "--dport": "8080"}
+    assert verdict(filt, "FORWARD", forwarded, kernel.addresses) == "ACCEPT"
+    for invalid in (
+        {"-i": "tailscale0"},
+        {"-s": "198.51.100.50"},
+        {"--ctorigdst": "198.51.100.80"},
+        {"-o": "other-br"},
+    ):
+        assert verdict(filt, "FORWARD", {**forwarded, **invalid}, kernel.addresses) == "DROP"
+    direct = {**forwarded, "--dport": "9", "--ctorigdstport": "9"}
+    assert verdict(filt, "FORWARD", direct, kernel.addresses) == "DROP"
+    reply = {**forwarded, "--ctdir": "REPLY"}
+    assert verdict(filt, "SKY-MGT-FWD", reply, kernel.addresses) == "RETURN"
+    assert verdict(filt, "FORWARD", reply, kernel.addresses) == "DROP"
+
+
 @pytest.mark.parametrize(
     "ingress",
     [
@@ -2737,6 +2929,25 @@ def test_endpoint_ingress_rejects_unsafe_or_ambiguous_sources(ingress):
         callers={"traefik": [local()]},
     )
     with pytest.raises(ValueError):
+        FW.validate_policy(candidate)
+
+
+@pytest.mark.parametrize("interface", ["lo", "utility-br0"])
+def test_dedicated_bridge_ingress_requires_an_external_interface(interface):
+    candidate = policy(
+        endpoints=[
+            {
+                "service": "utility",
+                "bridge": "utility-br0",
+                "port": 18000,
+                "callers": [],
+                "protocol": "tcp",
+                "ingress": [{"interface": interface, "cidr": "192.0.2.0/24"}],
+            }
+        ],
+        callers={},
+    )
+    with pytest.raises(ValueError, match="external interface"):
         FW.validate_policy(candidate)
 
 
@@ -2800,3 +3011,27 @@ def test_egress_rejects_nonlocal_or_container_caller_identity():
     )
     with pytest.raises(ValueError, match="provider egress callers"):
         FW.validate_policy(candidate)
+
+
+@pytest.mark.parametrize(
+    ("subnet", "broader", "address", "host_mask"),
+    [
+        ("192.0.80.0/24", "192.0.80.0/20", "192.0.2.95", "/32"),
+        ("2001:db8:80::/64", "2001:db8:80::/60", "2001:db8::95", "/128"),
+    ],
+)
+def test_owned_audit_preserves_lan_prefixes_and_accepts_serialized_egress_host_masks(subnet, broader, address, host_mask):
+    owned = FW.OWNED
+    desired = {chain: [owned.TERMINAL] for chain in owned.CHAINS["mangle"]}
+    ingress = ["-s", subnet, "-p", "tcp", "--dport", "16502", "-j", "RETURN"]
+    egress = ["-p", "tcp", "-d", address, "--dport", "5432", "-j", "DROP"]
+    desired["SKY-MGT-PRE"].insert(0, ingress)
+    desired["SKY-MGT-OUT"].insert(0, egress)
+    installed = deepcopy(desired)
+    installed["SKY-MGT-OUT"][0][3] += host_mask
+    assert owned.table_patch("mangle", installed, desired)[0] == ""
+
+    installed["SKY-MGT-PRE"][0][1] = broader
+    patch, reorder_only = owned.table_patch("mangle", installed, desired, preserve_counters=True)
+    assert "-F SKY-MGT-PRE" in patch and subnet in patch
+    assert "-F SKY-MGT-OUT" not in patch and not reorder_only

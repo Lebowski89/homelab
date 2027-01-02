@@ -139,7 +139,8 @@ context = {
     "services_private_https_port": 8443,
     "services_controller_host": "mgt",
     "services_plex_host": "plex",
-    "services_storage_host": "unraid",
+    "services_storage_host": "rocky",
+    "services_legacy_worker_host": "unraid",
     "docker_services_svc": prometheus_service_vars.get("prometheus", {}),
     "service_common_service": prometheus_service_vars.get("prometheus", {}),
     "service_common_infisical_values": {

@@ -31,7 +31,7 @@ def bootstrap(tmp_path):
         "tasks/recovery_target.yml",
         "filter_plugins/network_validation.py",
         "group_vars/all/services.yml",
-        "host_vars/mgt.yml",
+        "host_vars/rocky.yml",
         "inventory/netbox-bootstrap.yml.sample",
         "roles/netbox/defaults/main.yml",
     ):
@@ -41,7 +41,7 @@ def bootstrap(tmp_path):
     inventory = directory / "inventory/netbox-bootstrap.yml"
     values = yaml.safe_load((directory / "inventory/netbox-bootstrap.yml.sample").read_text())
     # Keep the real inventory hostname and wiring, but use documentation addresses.
-    values["all"]["children"]["service_recovery"]["hosts"]["mgt"].update(ansible_host="192.0.2.40", local_ip="192.0.2.48")
+    values["all"]["children"]["service_recovery"]["hosts"]["rocky"].update(ansible_host="192.0.2.40", local_ip="192.0.2.48")
     inventory.write_text(yaml.safe_dump(values))
     (directory / "netbox.yml").write_text("plugin: unavailable.netbox.inventory\napi_endpoint: https://netbox.example.internal:9443\n")
     # Invalid unrelated application Vault must never be discovered or decrypted.
@@ -100,6 +100,7 @@ def bootstrap(tmp_path):
                         "path": "{{ netbox_base_path }}",
                         "timezone": "{{ netbox_timezone }}",
                         "frontend": "{{ netbox_frontend_address }}",
+                        "traefik_dynamic_dir": "{{ netbox_traefik_dynamic_dir }}",
                         "vault_loaded": "{{ netbox_redis_password == 'NONPRODUCTION-fixture-redis' }}",
                         "domain_loaded": "{{ netbox_domain == 'example.test' }}",
                         "log_root": "{{ services_log_root }}",
@@ -169,11 +170,11 @@ def test_netbox_dispatch_overrides_dynamic_inventory_before_ansible(bootstrap, c
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("executor", "overrides"), [("mgt", False), ("blacktop", False), ("blacktop", True)])
+@pytest.mark.parametrize(("executor", "overrides"), [("rocky", False), ("blacktop", False), ("blacktop", True)])
 def test_netbox_loads_shared_configuration_and_only_its_vault(bootstrap, executor, overrides):
     directory, run = bootstrap
     if overrides:
-        path = directory / "host_vars/mgt.yml"
+        path = directory / "host_vars/rocky.yml"
         settings = yaml.safe_load(path.read_text())
         settings.update(
             container_host_puid="1234",
@@ -188,16 +189,17 @@ def test_netbox_loads_shared_configuration_and_only_its_vault(bootstrap, executo
     result, observed = run("run", "netbox", "recreate", env_overrides={"HOSTNAME": executor})
     assert result.returncode == 0, result.stdout + result.stderr
     assert observed == {
-        "host": "mgt",
+        "host": "rocky",
         "connection": "ssh",
         "address": "192.0.2.40",
-        "user": "mgt",
-        "interpreter": "/opt/ansible/ansible-venv/bin/python",
+        "user": "rocky",
+        "interpreter": "/usr/bin/python3",
         "puid": "1234" if overrides else "1000",
         "pgid": "5678" if overrides else "1000",
-        "path": "/srv/application data/netbox" if overrides else "/opt/netbox",
+        "path": "/srv/application data/netbox" if overrides else "/mnt/firecuda/appdata/netbox",
         "timezone": "UTC" if overrides else "Australia/Melbourne",
         "frontend": "https://netbox.override.internal:10443" if overrides else "https://netbox.example.internal:9443",
+        "traefik_dynamic_dir": "/srv/application data/traefik/dynamic" if overrides else "/mnt/firecuda/appdata/traefik/dynamic",
         "vault_loaded": True,
         "domain_loaded": True,
         "log_root": "/var/log/operator-services" if overrides else "/var/log/skynet",
@@ -206,11 +208,34 @@ def test_netbox_loads_shared_configuration_and_only_its_vault(bootstrap, executo
     assert "DEPRECATION WARNING" not in result.stdout + result.stderr
 
 
+def test_netbox_traefik_dynamic_directory_derives_from_effective_appdata_root():
+    defaults = yaml.safe_load((ROOT / "ansible/roles/netbox/defaults/main.yml").read_text())
+    expression = defaults["netbox_traefik_dynamic_dir"]
+    environment = Environment(undefined=StrictUndefined)
+    assert environment.from_string(expression).render() == "/opt/traefik/dynamic"
+    assert (
+        environment.from_string(expression).render(container_host_appdata_root="/mnt/firecuda/appdata")
+        == "/mnt/firecuda/appdata/traefik/dynamic"
+    )
+
+
+@pytest.mark.integration
+def test_netbox_traefik_dynamic_directory_preserves_explicit_override(bootstrap):
+    directory, run = bootstrap
+    path = directory / "host_vars/rocky.yml"
+    settings = yaml.safe_load(path.read_text())
+    settings["netbox_traefik_dynamic_dir"] = "/srv/explicit-traefik/dynamic"
+    path.write_text(yaml.safe_dump(settings))
+    result, observed = run("run", "netbox", "recreate")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert observed["traefik_dynamic_dir"] == "/srv/explicit-traefik/dynamic"
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("override", [None, False, 0, 42, 1.5, "0", "", [], {}])
 def test_shared_configuration_preserves_defined_falsy_host_overrides(bootstrap, override):
     directory, run = bootstrap
-    path = directory / "host_vars/mgt.yml"
+    path = directory / "host_vars/rocky.yml"
     settings = yaml.safe_load(path.read_text())
     settings["services_log_root"] = override
     path.write_text(yaml.safe_dump(settings))
@@ -273,9 +298,9 @@ def test_remote_bootstrap_inspects_actual_protection_before_stops(bootstrap, tmp
     context = {
         **yaml.safe_load((directory / "group_vars/all/services.yml").read_text()),
         **yaml.safe_load((directory / "roles/netbox/defaults/main.yml").read_text()),
-        "inventory_hostname": "mgt",
+        "inventory_hostname": "rocky",
         "local_ip": "192.0.2.48",
-        "container_host_appdata_root": "/opt",
+        "container_host_appdata_root": "/mnt/firecuda/appdata",
         "container_host_puid": "1000",
         "container_host_pgid": "1000",
         "services_internal_zone": "example.internal",
@@ -288,11 +313,11 @@ def test_remote_bootstrap_inspects_actual_protection_before_stops(bootstrap, tmp
         return value
 
     records = []
-    inventory_groups = {"all": ["mgt"], "service_recovery": ["mgt"]}
+    inventory_groups = {"all": ["rocky"], "service_recovery": ["rocky"]}
     for role in ("netbox", "infisical"):
         defaults = yaml.safe_load((ROOT / f"ansible/roles/{role}/defaults/main.yml").read_text())
         records.extend(check.MGT.bootstrap_metadata(role, defaults, resolve, inventory_groups))
-    plan = check.MGT.build_plan({}, "mgt", resolve, records, inventory_groups)
+    plan = check.MGT.build_plan({}, "rocky", resolve, records, inventory_groups)
     # Only NetBox's endpoints are active; all declared bootstrap principals remain.
     endpoints = [e for e in plan["endpoints"] if e["service"].startswith("netbox")]
     callers = {name for e in endpoints for name in e["callers"]}
@@ -300,7 +325,7 @@ def test_remote_bootstrap_inspects_actual_protection_before_stops(bootstrap, tmp
         "schema": 1,
         "backend": "nf_tables",
         "inputs_verified": True,
-        "inventory_host": "other" if fault == "policy-host" else "mgt",
+        "inventory_host": "other" if fault == "policy-host" else "rocky",
         "inventory_address": "192.0.2.99" if fault == "policy-address" else context["local_ip"],
         "endpoints": endpoints,
         "principals": plan["principals"],
@@ -334,7 +359,8 @@ def test_remote_bootstrap_inspects_actual_protection_before_stops(bootstrap, tmp
             "quadlet_dir": "/var/lib/" + account + "/.config/containers/systemd",
         }
         marker = {key: state[key] for key in ("managed_by", "service", "host_user", "uid", "gid", "home")}
-        normalized = check.PODMAN.podman_service_normalize(cfg, unit)
+        zfs_guards = yaml.safe_load((directory / "host_vars/rocky.yml").read_text())["podman_services_host_zfs_paths"]
+        normalized = check.PODMAN.podman_service_normalize(cfg, unit, context["container_host_appdata_root"], zfs_guards)
         files["/var/lib/podman-services/" + unit + ".yml"] = [0, yaml.safe_dump(state)]
         files["/var/lib/podman-services/accounts/" + account + ".yml"] = [0, yaml.safe_dump(marker)]
         files[state["quadlet_dir"] + "/" + unit + ".container"] = [2019, fixture.render_container(normalized)]

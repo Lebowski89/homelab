@@ -59,6 +59,17 @@ def test_provisioning_credentials_are_loaded_only_for_harness_execution(tmp_path
         CONTROLLER.read_private(secret)
 
 
+def test_collection_bundle_directory_defaults_and_rejects_unsafe_profile_paths(tmp_path):
+    settings = config(tmp_path)
+    assert CONTROLLER.collection_bundle_dir(settings) == Path("/synthetic/collection-bundles")
+    settings["collection_bundles"] = str(tmp_path / "bundles")
+    assert CONTROLLER.collection_bundle_dir(settings) == tmp_path / "bundles"
+    for invalid in ["relative", "/synthetic/../escape"]:
+        settings["collection_bundles"] = invalid
+        with pytest.raises(ValueError, match="absolute without traversal"):
+            CONTROLLER.collection_bundle_dir(settings)
+
+
 def test_workflow_is_manual_and_passes_fixed_choices_as_arguments():
     workflow = yaml.safe_load((ROOT / ".forgejo/workflows/molecule.yml").read_text())
     # PyYAML's YAML 1.1 parser treats the unquoted workflow key 'on' as True.
@@ -370,6 +381,52 @@ def test_candidate_failure_retains_requested_resolved_and_workflow_identity(tmp_
         assert CONTROLLER.source_checkout(record, settings) == Path(record["checkout"])
     else:
         assert result["resolved_source_sha"] is None and not (job / "source.json").exists()
+
+
+@pytest.mark.integration
+def test_controller_installs_locked_bundle_offline_instead_of_galaxy(tmp_path, git_source, monkeypatch):
+    settings, _, environment = git_source
+    for name in ["runs", "jobs", "checkouts", "tmp"]:
+        (tmp_path / name).mkdir(mode=0o700)
+    monkeypatch.setattr(CONTROLLER, "DRAIN", tmp_path / "draining")
+    monkeypatch.setattr(CONTROLLER.shutil, "disk_usage", lambda path: SimpleNamespace(free=7 * 1024**3))
+    original_check_output = subprocess.check_output
+    monkeypatch.setattr(
+        CONTROLLER.subprocess,
+        "check_output",
+        lambda argv, **kwargs: "ext4\n" if argv[0] == "findmnt" else original_check_output(argv, **kwargs),
+    )
+    monkeypatch.setattr(CONTROLLER, "provisioning_environment", lambda config: {"PROXMOX_VE_API_TOKEN": "synthetic"})
+    calls = []
+    real_execute = CONTROLLER.execute
+
+    def record_execute(argv, env, cwd=None):
+        calls.append(list(argv))
+        if argv[0] == "git":
+            return real_execute(argv, env, cwd)
+        return None
+
+    monkeypatch.setattr(CONTROLLER, "execute", record_execute)
+    settings["python"] = sys.executable
+    assert CONTROLLER.run(settings, "node_exporter", "rocky102") == 0
+    installer = [argv for argv in calls if any(str(arg).endswith("/scripts/ansible_collections.py") for arg in argv)]
+    assert len(installer) == 1
+    command = installer[0]
+    assert command[0] == sys.executable and command[1].endswith("/scripts/ansible_collections.py")
+    assert command[2:] == [
+        "install",
+        "--requirements",
+        command[command.index("--requirements") + 1],
+        "--lock",
+        command[command.index("--lock") + 1],
+        "--bundle-dir",
+        "/synthetic/collection-bundles",
+        "--destination",
+        "/synthetic/collections",
+        "--ansible-galaxy",
+        str(Path(sys.executable).with_name("ansible-galaxy")),
+    ]
+    assert not any(any("ansible-galaxy" in str(part) for part in argv[:1]) and "collection" in argv for argv in calls)
 
 
 @pytest.mark.integration

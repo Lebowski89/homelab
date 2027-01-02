@@ -25,6 +25,7 @@ CANONICAL_SECTIONS = (
         "privileged",
         "sysctls",
         "ulimits",
+        "pids_limit",
         "shm_size",
         "shm_tmpfs_size",
     ),

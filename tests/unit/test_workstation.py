@@ -481,7 +481,11 @@ class ActionModule(ActionBase):
             variables.pop("workstation_tools_enabled")
             variables.pop("workstation_opentofu_enabled")
             variables.update(fixture_system_facts=facts, ansible_connection="local")
-            variables.update(services_controller_inventory_group="fixture_controllers", services_storage_inventory_group="fixture_storage")
+            variables.update(
+                services_controller_inventory_group="fixture_controllers",
+                services_storage_inventory_group="fixture_storage",
+                services_legacy_worker_inventory_group="fixture_legacy_worker",
+            )
             variables.update(overrides or {})
             inventory = tmp_path / "inventory.yml"
             children = {"tags_workstation": {"hosts": {"blacktop": variables}}}
@@ -604,7 +608,10 @@ def test_effective_platform_packages_and_shared_user_configuration(workstation_r
     assert git["options"]["path"] == "/fixture/home/.gitconfig"
     pip = [call for call in calls if call["module"] == "pip"]
     assert any(call["options"].get("requirements", "").endswith("/ansible/requirements.txt") for call in pip)
-    assert any(call["module"] == "command" and "collection" in call["options"].get("argv", []) for call in calls)
+    assert any(
+        call["module"] == "command" and any(str(arg).endswith("/scripts/ansible_collections.py") for arg in call["options"].get("argv", []))
+        for call in calls
+    )
     assert not any("proxmox" in str(call).lower() for call in calls)
     rpm_repos = [call["options"] for call in calls if call["module"] == "yum_repository"]
     if fedora:
@@ -645,7 +652,11 @@ def test_platform_selection_survives_granular_dynamic_tags(workstation_run, tag,
             assert ("openssh-client" in names) is not fedora
     else:
         assert not packages
-        assert any(call["module"] == "command" and "collection" in call["options"].get("argv", []) for call in calls)
+        assert any(
+            call["module"] == "command"
+            and any(str(arg).endswith("/scripts/ansible_collections.py") for arg in call["options"].get("argv", []))
+            for call in calls
+        )
     if tag != "workstation_vscode":
         assert not any(call["module"] == "yum_repository" and call["options"].get("name") == "code" for call in calls)
 
@@ -763,8 +774,11 @@ def test_actual_main_bootstrap_without_netbox_or_application_inputs(workstation_
     assert installs[0]["options"]["requirements"] == f"{repository}/ansible/requirements.txt"
     for call in calls:
         argv = call["options"].get("argv", []) if call["module"] == "command" else []
-        if "collection" in argv:
-            assert argv[argv.index("-p") + 1] == f"{repository}/ansible/collections"
+        if any(str(arg).endswith("/scripts/ansible_collections.py") for arg in argv):
+            assert argv[argv.index("--destination") + 1] == f"{repository}/ansible/collections"
+            assert argv[argv.index("--lock") + 1] == f"{repository}/ansible/requirements.lock.yml"
+            assert argv[argv.index("--bundle-dir") + 1] == "/fixture/home/.local/share/homelab/collection-bundles"
+            assert "--offline" not in argv  # the shared installer enforces offline installation internally
     assert all(call["user"] == "fixture" for call in installs)
     assert sum(call["module"] == "setup" for call in calls) == 1
     assert {call["module"] for call in calls if call["module"] in {"apt", "dnf"}} == {"dnf" if fedora else "apt"}
@@ -840,9 +854,13 @@ def test_rocky_controller_opt_in_is_confined_to_headless_tools(workstation_run, 
         )
         commands = [call["options"].get("argv", []) for call in calls if call["module"] == "command"]
         assert any(argv[0] == "python3.14" for argv in commands if argv)
-        assert any(
-            argv[0] == tools + "/ansible-venv/bin/ansible-galaxy" and argv[-1] == tools + "/collections" for argv in commands if argv
-        )
+        collection_commands = [argv for argv in commands if any(str(arg).endswith("/scripts/ansible_collections.py") for arg in argv)]
+        assert collection_commands
+        installer = collection_commands[0]
+        assert installer[0] == tools + "/ansible-venv/bin/python"
+        assert installer[installer.index("--destination") + 1] == tools + "/collections"
+        assert installer[installer.index("--ansible-galaxy") + 1] == tools + "/ansible-venv/bin/ansible-galaxy"
+        assert installer[installer.index("--bundle-dir") + 1] == tools + "/collection-bundles"
         assert not any(call["module"] == "template" for call in calls)  # Skynet remains disabled.
         # OpenTofu's signed RPM repository is headless tooling, whereas the
         # VS Code repository/packages and desktop packages must stay absent.

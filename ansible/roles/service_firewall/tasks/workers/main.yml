@@ -28,7 +28,7 @@
 - name: Service firewall | Workers | Build published worker ports from service declarations
   worker_backend_firewall_plan:
     source_var: worker_backend_firewall_catalog
-    workers: "{{ [services_storage_host, services_plex_host] | intersect(groups['tags_swarm_worker'] | default([])) | sort }}"
+    workers: "{{ [services_legacy_worker_host, services_plex_host] | intersect(groups.get('tags_swarm_worker', [])) | sort }}"
     controller_address: "{{ hostvars[services_controller_host].local_ip }}"
   when: worker_backend_firewall_operation != 'remove'
   register: service_firewall_worker_plan_result
@@ -66,8 +66,8 @@
           (ansible_facts.distribution == 'Rocky' and ansible_facts.distribution_major_version == '10')
         ))
       - >-
-        (inventory_hostname == services_storage_host and worker_backend_firewall_unraid.stat.exists) or
-        (inventory_hostname in [services_storage_host, services_plex_host] and not worker_backend_firewall_unraid.stat.exists
+        (inventory_hostname == services_legacy_worker_host and worker_backend_firewall_unraid.stat.exists) or
+        (inventory_hostname in [services_legacy_worker_host, services_plex_host] and not worker_backend_firewall_unraid.stat.exists
          and (inventory_hostname == services_plex_host or ansible_facts.distribution in ['Debian', 'Fedora', 'Rocky']))
       - ansible_facts.python.version.major == 3
       - ansible_facts.python.version.minor >= 10

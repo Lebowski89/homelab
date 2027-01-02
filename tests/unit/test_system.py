@@ -545,6 +545,7 @@ def system_run(tmp_path, system_fixture_template):
                 {
                     "services_controller_inventory_group": "tags_service_controller",
                     "services_storage_inventory_group": "tags_service_storage",
+                    "services_legacy_worker_inventory_group": "device_roles_storage",
                     "services_plex_host": "localhost",
                     "services_log_root": "/fixture/logs",
                     "services_public_zone": "example.invalid",

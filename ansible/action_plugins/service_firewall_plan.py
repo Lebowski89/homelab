@@ -64,10 +64,17 @@ class ActionModule(ActionBase):
             )
             host_listener_plan = None
             removal = self._task.args["action"] == "remove"
+            postgres_cfg = entry["config"].get("postgres", {})
+            postgres_enabled, postgres_client = DECL.postgres_flags(postgres_cfg, selected)
+            postgres_declared = bool(postgres_cfg)
+            controller = variables.get("services_controller_host")
+            selected_hosts = entry["config"].get("deploy", {}).get("hosts")
+            selected_hosts = selected_hosts if isinstance(selected_hosts, list) else [selected_hosts]
+            controller_local = isinstance(controller, str) and selected_hosts == [controller]
             if "host_listeners" in entry["config"]:
                 cfg = entry["config"]
                 listeners = HOST_LISTENERS.normalize(cfg)
-                if declared_caller or cfg.get("postgres", {}).get("enable", False) or cfg.get("traefik", {}).get("enable", False):
+                if declared_caller or postgres_enabled or postgres_client or cfg.get("traefik", {}).get("enable", False):
                     raise ValueError("host listeners cannot use container publication or caller identity contracts")
                 host_listener_plan = {
                     "managed": False,
@@ -83,8 +90,9 @@ class ActionModule(ActionBase):
                 legacy
                 and not ports
                 and not declared_caller
-                and not entry["config"].get("postgres", {}).get("enable", False)
+                and not postgres_declared
                 and entry["config"].get("network_mode") != "host"
+                and (entry["runtime"] == "native" or not controller_local)
             ):
                 # Existing managed declarations keep their installed-policy
                 # validation contract. Fresh publications must classify exposure.
@@ -117,13 +125,13 @@ class ActionModule(ActionBase):
                     # environment/credential lookups belonging to other apps.
                     value = {
                         field: cfg[field]
-                        for field in ["name", "runtime", "image", "stack", "network_mode", "ports", "depends_on"]
+                        for field in ["name", "runtime", "image", "stack", "network_mode", "named_networks", "ports", "depends_on"]
                         if field in cfg
                     }
                     if "systemd" in cfg:
                         value["systemd"] = {key: cfg["systemd"][key] for key in ["requires", "wants"] if key in cfg["systemd"]}
                     value["postgres"] = {
-                        k: v for k, v in cfg.get("postgres", {}).items() if k in {"enable", "host", "host_inventory", "port"}
+                        k: v for k, v in cfg.get("postgres", {}).items() if k in {"enable", "client", "host", "host_inventory", "port"}
                     }
                     if "firewall" in cfg:
                         value["firewall"] = COMMON.service_common_firewall_normalize(cfg["firewall"])
@@ -150,7 +158,6 @@ class ActionModule(ActionBase):
                         # identity. Referencing it still fails declaration checks.
                         continue
             catalog_keys = set(catalog)
-            controller = variables["services_controller_host"]
             bootstrap = []
             for role in ["netbox", "infisical"]:
                 defaults = self._loader.load_from_file(str(ROOT / f"roles/{role}/defaults/main.yml"), trusted_as_template=True)
@@ -183,7 +190,9 @@ class ActionModule(ActionBase):
                     **{k: entry["config"].get("deploy", {})[k] for k in ["replicas"] if k in entry["config"].get("deploy", {})},
                 },
                 "postgres": {
-                    k: v for k, v in entry["config"].get("postgres", {}).items() if k in {"enable", "host", "host_inventory", "port"}
+                    k: v
+                    for k, v in entry["config"].get("postgres", {}).items()
+                    if k in {"enable", "client", "host", "host_inventory", "port"}
                 },
                 "enabled": True,
                 "_health_required": bool(entry["config"].get("healthcheck"))
@@ -193,7 +202,8 @@ class ActionModule(ActionBase):
                 host_listener_plan["dependents"] = declared_dependents(catalog, selected, selected_metadata["name"], controller)
                 host_listener_plan["service"] = selected_metadata["name"]
                 return dict(result, changed=False, ansible_facts={"service_firewall_lifecycle_plan": host_listener_plan})
-            workers = [variables["services_storage_host"], variables["services_plex_host"]]
+            legacy_worker = variables["services_legacy_worker_host"]
+            workers = [host for host in (legacy_worker, variables["services_plex_host"]) if host]
             protected = MGT.build_plan(
                 {key: catalog[key] for key in catalog_keys},
                 controller,

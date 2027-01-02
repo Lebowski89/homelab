@@ -4,13 +4,41 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 RENOVATE_AUTHOR = "renovate[bot]"
+GIT_REPO_ENV_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_SUPER_PREFIX",
+        "GIT_PREFIX",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_SHALLOW_FILE",
+    }
+)
+
+
+def sanitized_git_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    source = os.environ if base_env is None else base_env
+    return {key: value for key, value in source.items() if key not in GIT_REPO_ENV_VARS}
+
+
 SERVICE_FILE_RE = re.compile(r"^ansible/group_vars/all/services/[A-Za-z0-9][A-Za-z0-9_.-]*\.ya?ml$")
 GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
 IMAGE_LINE_RE = re.compile(
@@ -47,6 +75,7 @@ def _run_git(repository: Path, *args: str) -> bytes:
         cwd=repository,
         check=True,
         capture_output=True,
+        env=sanitized_git_env(),
     ).stdout
 
 

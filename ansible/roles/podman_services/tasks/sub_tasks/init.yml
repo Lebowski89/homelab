@@ -27,6 +27,26 @@
       }}
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
+- name: Init | Clear PostgreSQL startup readiness target for execution-only preparation
+  when: podman_services_prepare_execution_only | default(false)
+  ansible.builtin.set_fact:
+    podman_services_postgres_startup: {}
+  tags: [deploy, update, remove, recreate, drift, bootstrap]
+
+- name: Init | Resolve PostgreSQL startup readiness target
+  when: not (podman_services_prepare_execution_only | default(false))
+  ansible.builtin.set_fact:
+    podman_services_postgres_startup: >-
+      {{
+        podman_services_service_cfg.postgres | default({})
+        | podman_postgres_startup_target(
+            podman_services_common_context.controller_host,
+            hostvars,
+            ((podman_services_service_cfg.get('deploy') or {}).get('execution') or {}).get('mode', 'rootful')
+          )
+      }}
+  tags: [deploy, update, remove, recreate, drift, bootstrap]
+
 # Drift can rewrite Quadlets even when it does not prepare application storage.
 - name: Init | Validate host-owned ZFS startup requirements
   ansible.builtin.set_fact:
@@ -41,7 +61,8 @@
          | podman_service_normalize(
              podman_services_role_prefix,
              podman_services_common_host_defaults[inventory_hostname].appdata_root | default(''),
-             podman_services_host_zfs_paths_effective
+             podman_services_host_zfs_paths_effective,
+             podman_services_postgres_startup
            ) }}
   tags: [deploy, update, remove, recreate, drift, bootstrap]
 
@@ -70,7 +91,8 @@
       {{ (podman_services_service_cfg | service_common_requirements_metadata(service_common_name))
          | combine({'operational_requirements': {
            'acl': [],
-           'ownership_transition': (podman_services_service_cfg.operational_requirements | default({})).ownership_transition | default(false)
+           'ownership_transition': (podman_services_service_cfg.operational_requirements | default({})).ownership_transition | default(false),
+           'restored_data': (podman_services_service_cfg.operational_requirements | default({})).restored_data | default(false)
          }}) if ((podman_services_common_context | default({})).firewall_plan | default({})).managed | default(false)
          else podman_services_service_cfg | service_common_requirements_metadata(service_common_name) }}
     service_common_name: "{{ podman_services_service.name }}"

@@ -35,6 +35,7 @@
     - "{{ system_packages_enabled }}"
     - "{{ system_storage_zfs_enabled }}"
     - "{{ system_storage_boot_enabled }}"
+    - "{{ system_storage_optional_boot_enabled }}"
     - "{{ system_log_capacity_enabled }}"
     - "{{ system_journal_only_enabled }}"
     - "{{ system_alloy_journal_probe_enabled }}"
@@ -67,6 +68,58 @@
     file: storage_boot_validate.yml
     apply:
       tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
+
+- name: System | Validate optional storage boot schema before baseline changes
+  when: system_storage_optional_boot_enabled
+  ansible.builtin.include_tasks:
+    file: storage_optional_boot_validate.yml
+    apply:
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
+
+- name: System | Validate disabled optional storage boot retirement safety before baseline changes
+  when: not system_storage_optional_boot_enabled
+  ansible.builtin.assert:
+    that:
+      - >-
+        system_storage_boot_helper_path is string and
+        system_storage_boot_helper_path is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$')
+      - system_storage_boot_helper_path.split('/') | intersect(['.', '..']) | length == 0
+      - >-
+        system_storage_boot_config_path is string and
+        system_storage_boot_config_path is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$')
+      - system_storage_boot_config_path.split('/') | intersect(['.', '..']) | length == 0
+      - >-
+        system_storage_optional_boot_config_path is string and
+        system_storage_optional_boot_config_path is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$')
+      - >-
+        system_storage_optional_boot_config_path.split('/')
+        | intersect(['.', '..']) | length == 0
+      - >-
+        system_storage_boot_unit_name is string and
+        system_storage_boot_unit_name is match('^[A-Za-z0-9_][A-Za-z0-9_.@-]*\.service$')
+      - >-
+        system_storage_optional_boot_unit_name is string and
+        system_storage_optional_boot_unit_name is match('^[A-Za-z0-9_][A-Za-z0-9_.@-]*\.service$')
+      - >-
+        system_storage_optional_boot_timer_name is string and
+        system_storage_optional_boot_timer_name is match('^[A-Za-z0-9_][A-Za-z0-9_.@-]*\.timer$')
+      - >-
+        [system_storage_optional_boot_config_path,
+         '/etc/systemd/system/' ~ system_storage_optional_boot_unit_name,
+         '/etc/systemd/system/' ~ system_storage_optional_boot_timer_name] | unique | length == 3
+      - >-
+        [system_storage_optional_boot_config_path,
+         '/etc/systemd/system/' ~ system_storage_optional_boot_unit_name,
+         '/etc/systemd/system/' ~ system_storage_optional_boot_timer_name,
+         system_storage_boot_helper_path,
+         system_storage_boot_config_path,
+         '/etc/systemd/system/' ~ system_storage_boot_unit_name] | unique | length == 6
+    fail_msg: >-
+      Disabled optional storage boot retirement requires valid canonical
+      optional destinations that are distinct from each other and from the core
+      helper, configuration and unit.
   tags: [system, system_storage, system_storage_boot]
 
 - name: System | Validate nfsd configuration before baseline changes

@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
@@ -26,8 +27,9 @@ DECL = load("ansible/roles/service_firewall/files/declarations.py", "lifecycle_d
 REMOTE = load("ansible/roles/service_firewall/files/lifecycle_remote.py", "lifecycle_remote_test")
 REMOTE.policy_engine = ENGINE
 MGT = load("tests/unit/test_mgt_firewall.py", "lifecycle_mgt_test")
-REAL = load("tests/unit/test_mgt_podman_migration.py", "lifecycle_real_test")
+REAL = load("tests/unit/test_controller_podman_contract.py", "lifecycle_real_test")
 ACTION = load("ansible/action_plugins/service_firewall_lifecycle.py", "lifecycle_action_test")
+MGT_PLAN = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_mgt_plan_test")
 CONTAIN = load("ansible/roles/docker_services/files/contain.py", "docker_containment_test")
 CONTAIN_ACTION = load("ansible/action_plugins/docker_services_contain.py", "docker_containment_action_test")
 
@@ -247,6 +249,41 @@ def test_target_callers_collisions_and_unsupported_exposure_fail_before_a_transa
     values["conflict"]["deploy"]["execution"]["host_user"] = "podman-conflict"
     with pytest.raises(ValueError, match="collision"):
         DECL.plan("utility", values, "manager", [], hosts)
+
+
+def test_unifi_lan_publications_use_the_same_bridge_in_both_planners():
+    context = REAL.context()
+    context.update(services_controller_host="rocky", local_ip=context["hostvars"]["rocky"]["local_ip"])
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    catalog = REAL.effective_firewall_catalog(context, "rocky")
+    plan = DECL.plan("unifi", catalog, "rocky", [], context["hostvars"], include_providers=False)
+    mgt = load("ansible/action_plugins/mgt_firewall_plan.py", "unifi_firewall_plan_test")
+    manual = mgt.build_plan(
+        REAL.catalog(), "rocky", lambda value, defaults: REAL.resolve(value, context), [], context["groups"], context["hostvars"]
+    )
+    endpoints = [endpoint for endpoint in manual["endpoints"] if endpoint["service"] == "unifi"]
+    bridge = plan["runtime"]["publication_bridge"]["interface"]
+    effective = REAL.resolve(REAL.catalog()["unifi"], context)
+    normalized = REAL.PODMAN.podman_service_normalize(effective, "unifi")
+    network = REAL.renderer().get_template("network.network.j2").render(podman_service=normalized)
+    assert f"Options=com.docker.network.bridge.name={bridge}" in network.splitlines()
+    assert sorted(endpoints, key=ENGINE.endpoint_key) == sorted(
+        [{k: v for k, v in endpoint.items() if k != "host"} for endpoint in plan["endpoints"]], key=ENGINE.endpoint_key
+    )
+    assert not plan["callers"] and len(endpoints) == len(catalog["unifi"]["ports"])
+    assert all(endpoint["bridge"] == bridge and endpoint["ingress"] and not endpoint["callers"] for endpoint in endpoints)
+    assert {endpoint["port"] for endpoint in endpoints if endpoint.get("protocol") == "udp"} == {
+        port["published"] for port in catalog["unifi"]["ports"].values() if port.get("protocol") == "udp"
+    }
+
+    for change in (
+        {"deploy": {"hosts": ["rocky"], "execution": {"mode": "rootless", "host_user": "podman-unifi"}}},
+        {"named_networks": {}},
+        {"network_mode": "host"},
+    ):
+        unsupported = {**catalog, "unifi": {**catalog["unifi"], **change}}
+        with pytest.raises(ValueError):
+            DECL.plan("unifi", unsupported, "rocky", [], context["hostvars"], include_providers=False)
 
 
 @pytest.mark.parametrize("runtime,mode", [("docker", None), ("podman", "rootful"), ("podman", "rootless")])
@@ -978,7 +1015,12 @@ class ActionModule(fixture.ACTION.ActionModule):
                     "connection": "local",
                     "gather_facts": False,
                     "become": False,
-                    "vars": {"fixture_root": str(tmp_path), "fixture_failure": failure, "services_storage_host": "storage"},
+                    "vars": {
+                        "fixture_root": str(tmp_path),
+                        "fixture_failure": failure,
+                        "services_storage_host": "storage",
+                        "services_legacy_worker_host": "storage",
+                    },
                     "tasks": tasks,
                 }
             ],
@@ -1096,6 +1138,7 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
         "deploy": {"type": "container", "hosts": "rocky", "execution": {"mode": "rootless", "host_user": "podman-newapp"}},
     }
     planned = []
+    adminer_plan = None
     entries = REAL.mgt_entries(catalog) + [
         entry
         for entry in REAL.catalog_items(catalog)
@@ -1142,7 +1185,14 @@ def test_real_mgt_and_arr_targets_plan_without_templating_environments(monkeypat
             if "metadata" in caller:
                 REAL.PODMAN.podman_service_normalize(caller["metadata"], caller["service"])
         planned.append(plan)
+        if entry["name"] == "adminer":
+            adminer_plan = plan
     assert len(planned) == len(entries)
+    assert adminer_plan is not None
+    assert [
+        (p["runtime"]["service"], [(e["ids"], e["port"], e["callers"]) for e in p["endpoints"]]) for p in adminer_plan["providers"]
+    ] == [("haproxy", [(["haproxy/postgres"], 5432, ["adminer"])])]
+    assert adminer_plan["callers"]["adminer"]["binding"]["account"] == "podman-adminer"
     pg = next(plan for plan in planned if plan.get("service") == "haproxy:mgt")
     assert "infisical" in next(e for e in pg["endpoints"] if e["port"] == 5432)["callers"]
     assert any(plan.get("legacy_publications") and plan["managed"] for plan in planned)
@@ -1315,10 +1365,14 @@ def test_nat_collision_projection_is_read_only_and_rejects_opaque_rules():
 
     def read(argv):
         calls.append(argv)
-        return "-A DOCKER -p tcp --dport 18501 -j DNAT --to-destination 198.51.100.3:80\n"
+        return (
+            "-A DOCKER -p tcp --dport 18501 -j DNAT --to-destination 198.51.100.3:80\n"
+            "-A NETAVARK-HOSTPORT-DNAT -p udp --dport 18502 -j DNAT --to-destination 198.51.100.3:53\n"
+        )
 
     assert REMOTE.nat_publications(native, read) == {18500, 18501}
     assert calls == [["iptables-save", "-t", "nat"]]  # No absent ip6 table initialization.
+    assert REMOTE.nat_publications(native, read, include_udp=True) == {18500, 18501, 18502}
     native["nftables"][1]["rule"]["expr"][0]["match"]["right"] = "@opaque-map"
     with pytest.raises(ValueError, match="native DNAT map"):
         REMOTE.nat_publications(native, read)
@@ -1429,6 +1483,29 @@ def test_only_inspected_empty_bind_storage_avoids_an_existing_data_transition(mo
     assert result["ownership_transition"] is ready
     if storage == "volume":
         assert not calls
+
+
+@pytest.mark.parametrize("exists,matched", [(False, 0), (True, 0), (True, 1)])
+def test_restored_data_never_uses_an_empty_or_missing_bind_as_a_fresh_store(monkeypatch, exists, matched):
+    from ansible.plugins.action import ActionBase
+
+    check = load("ansible/action_plugins/service_operational_check.py", "lifecycle_restored_storage_test")
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    action = object.__new__(check.ActionModule)
+    metadata = {
+        "name": "syncthing",
+        "operational_requirements": {"acl": [], "ownership_transition": True, "restored_data": True},
+        "volumes": {"config": {"type": "bind", "source": "/nonproduction/restored", "read_only": False}},
+    }
+    action._task = SimpleNamespace(check_mode=False, args={"phase": "ownership", "metadata": metadata})
+    action.runtime = lambda *args: {"managed": False}
+    action.module = lambda name, args: {
+        "stat": {"exists": exists, "isdir": True},
+        "matched": matched,
+        "skipped_paths": {},
+    }
+    result = action.run(task_vars={})
+    assert result["ownership_transition"] is False
 
 
 def test_new_rootful_podman_caller_can_wait_without_inventing_a_container_identity():
@@ -1957,6 +2034,7 @@ class ActionModule(transport.f.CONTAIN_ACTION.ActionModule):
         "fixture_mode": "Global" if mode == "global" else "Replicated",
         "fixture_stop_fails": stop_fails,
         "services_storage_host": "storage",
+        "services_legacy_worker_host": "storage",
         "docker_services_deploy_stack_type": "swarm",
         "docker_services_deploy_stack_host_effective": "manager",
         "docker_services_deploy_stack_name": "utility",
@@ -2386,6 +2464,7 @@ class ActionModule(f.ACTION.ActionModule):
                         "service_firewall_adapter_plan": plan,
                         "service_firewall_lifecycle_phase": "finish",
                         "services_storage_host": "storage",
+                        "services_legacy_worker_host": "storage",
                     },
                     "tasks": [
                         {
@@ -2491,6 +2570,23 @@ def test_real_rocky_postgres_provider_protects_all_declared_database_clients():
 
     provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
     values = REAL.effective_firewall_catalog(context, "rocky")
+    provider = DECL.plan(
+        "haproxy:mgt",
+        values,
+        "rocky",
+        ["unraid", "plex"],
+        context["hostvars"],
+        provider_endpoints=provider_endpoints,
+        groups=context["groups"],
+    )
+    explicit_endpoints = {endpoint["port"]: endpoint for endpoint in provider["endpoints"]}
+    assert explicit_endpoints[5432]["callers"] == endpoint["callers"]
+    assert explicit_endpoints[18405]["callers"] == ["prometheus"]
+    assert provider["callers"]["controller"]["binding"]["kind"] == "local"
+    assert provider["callers"]["recovery"]["binding"] is None
+    with pytest.raises(ValueError, match="exact planned PostgreSQL provider"):
+        DECL.plan("haproxy:mgt", values, "rocky", ["unraid", "plex"], context["hostvars"], groups=context["groups"])
+
     checked = []
     for item in client_keys:
         selected_key = item["name"] + (":" + item["target"] if item.get("target") else "")
@@ -2511,6 +2607,81 @@ def test_real_rocky_postgres_provider_protects_all_declared_database_clients():
         ), selected_key
         checked.append(selected_key)
     assert {"bazarr", "qui", "seerr", "authelia:main", "vaultwarden"}.issubset(checked)
+
+
+def test_real_rocky_adminer_access_only_client_contributes_exact_provider_access():
+    catalog, context = REAL.catalog(), REAL.context()
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    context["services_controller_host"] = "rocky"
+    context["local_ip"] = context["hostvars"]["rocky"]["local_ip"]
+    mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_real_rocky_adminer")
+    provider_plan = mgt_planner.build_plan(
+        catalog,
+        "rocky",
+        lambda value, defaults: REAL.resolve(value, context),
+        [],
+        context["groups"],
+        hostvars=context["hostvars"],
+    )
+    endpoint = next(entry for entry in provider_plan["endpoints"] if "haproxy/postgres" in entry["ids"])
+    assert "adminer" in endpoint["callers"]
+    provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
+    values = REAL.effective_firewall_catalog(context, "rocky")
+    client_plan = DECL.plan(
+        "adminer",
+        values,
+        "rocky",
+        ["unraid", "plex"],
+        context["hostvars"],
+        provider_endpoints=provider_endpoints,
+        groups=context["groups"],
+    )
+
+    assert client_plan["managed"] is True
+    assert len(client_plan["providers"]) == 1
+    assert client_plan["providers"][0]["runtime"]["service"] == "haproxy"
+    assert [(e["ids"], e["port"], e["callers"]) for e in client_plan["providers"][0]["endpoints"]] == [
+        (["haproxy/postgres"], 5432, ["adminer"])
+    ]
+    assert client_plan["runtime"]["binding"] == {
+        "kind": "service",
+        "runtime": "podman",
+        "phase": "podman",
+        "mode": "rootless",
+        "account": "podman-adminer",
+        "selector": "adminer",
+    }
+    assert client_plan["metadata"]["postgres"] == {"enable": False, "client": True}
+
+
+def test_real_rocky_postgres_provider_keeps_non_client_services_out():
+    catalog, context = REAL.catalog(), REAL.context()
+    context["hostvars"]["rocky"]["service_firewall_local_identity"] = True
+    context["services_controller_host"] = "rocky"
+    context["local_ip"] = context["hostvars"]["rocky"]["local_ip"]
+    mgt_planner = load("ansible/action_plugins/mgt_firewall_plan.py", "lifecycle_real_rocky_unrelated")
+    provider_plan = mgt_planner.build_plan(
+        catalog,
+        "rocky",
+        lambda value, defaults: REAL.resolve(value, context),
+        [],
+        context["groups"],
+        hostvars=context["hostvars"],
+    )
+    endpoint = next(entry for entry in provider_plan["endpoints"] if "haproxy/postgres" in entry["ids"])
+    assert "homepage" not in endpoint["callers"]
+    provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
+    values = REAL.effective_firewall_catalog(context, "rocky")
+    unrelated = DECL.plan(
+        "homepage",
+        values,
+        "rocky",
+        ["unraid", "plex"],
+        context["hostvars"],
+        provider_endpoints=provider_endpoints,
+        groups=context["groups"],
+    )
+    assert unrelated["providers"] == []
 
     provider_cfg = REAL.resolve(REAL.CATALOG.service_catalog_merge_target(catalog["haproxy"], "mgt"), context)
     normalized = REAL.PODMAN.podman_service_normalize(provider_cfg, provider_cfg["name"])
@@ -2631,19 +2802,474 @@ def test_real_rocky_traefik_and_custom_guard_declarations_match_supported_policy
         }
     ]
 
-    legacy_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"] if endpoint["service"] == "haproxy"]
+    provider_endpoints = [endpoint | {"host": "rocky"} for endpoint in provider_plan["endpoints"]]
     haproxy_plan = DECL.plan(
         "haproxy:mgt",
         catalog,
         "rocky",
         ["unraid", "plex"],
         context["hostvars"],
-        legacy_endpoints=legacy_endpoints,
+        provider_endpoints=provider_endpoints,
         groups=context["groups"],
     )
     assert haproxy_plan["egress"] == provider_plan["egress"]
     assert haproxy_plan["callers"]["haproxy"]["binding"]["runtime"] == "podman"
     assert haproxy_plan["callers"]["haproxy"]["binding"]["mode"] == "rootless"
+
+
+def test_access_only_firewall_plan_skips_main_transaction_when_no_publications_are_owned(monkeypatch):
+    from ansible.plugins.action import ActionBase
+
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    action = object.__new__(ACTION.ActionModule)
+    plan = {
+        "managed": True,
+        "access_only": True,
+        "profile": {"manager": "mgt"},
+        "service": "newapp",
+        "runtime": identity("newapp"),
+        "action": "deploy",
+        "endpoints": [],
+        "callers": {},
+        "inventory": {"manager": "192.0.2.48"},
+        "token": "access-only",
+    }
+    calls = []
+
+    def execute(**kwargs):
+        data = json.loads(kwargs["module_args"]["stdin"])
+        calls.append((data["phase"], data["units"]))
+        if data["phase"] == "ownership":
+            return {"rc": 0, "stdout": json.dumps({"changed": False, "owned_publications": False})}
+        raise AssertionError("main transaction must not run without installed ownership")
+
+    action._execute_module = execute
+    task_vars = {"hostvars": {"manager": {"ansible_python_interpreter": sys.executable}}}
+    for phase in ("inspect", "stage", "activate", "finish", "remove", "abort", "cancel"):
+        action._task = SimpleNamespace(args={"phase": phase, "plan": plan, "inventory_host": "manager"}, check_mode=False)
+        result = action.run(task_vars=task_vars)
+        assert result == {"changed": False}
+    assert [phase for phase, _ in calls] == ["ownership"] * 7
+    assert all(units == {} for _, units in calls)
+
+    calls.clear()
+
+    def access_execute(**kwargs):
+        data = json.loads(kwargs["module_args"]["stdin"])
+        calls.append(data["phase"])
+        return {"rc": 0, "stdout": json.dumps({"changed": False})}
+
+    action._execute_module = access_execute
+    action._task = SimpleNamespace(args={"phase": "access_remove", "plan": plan, "inventory_host": "manager"}, check_mode=False)
+    result = action.run(task_vars=task_vars)
+    assert result["changed"] is False and calls == ["access_remove"]
+
+
+def test_access_only_firewall_plan_runs_main_transaction_when_publications_are_owned(monkeypatch):
+    from ansible.plugins.action import ActionBase
+
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    action = object.__new__(ACTION.ActionModule)
+    plan = {
+        "managed": True,
+        "access_only": True,
+        "profile": {"manager": "mgt"},
+        "service": "newapp",
+        "runtime": identity("newapp"),
+        "action": "deploy",
+        "endpoints": [],
+        "callers": {},
+        "inventory": {"manager": "192.0.2.48"},
+        "token": "access-only",
+    }
+    calls = []
+
+    def execute(**kwargs):
+        data = json.loads(kwargs["module_args"]["stdin"])
+        calls.append((data["phase"], data["units"]))
+        if data["phase"] == "ownership":
+            return {"rc": 0, "stdout": json.dumps({"changed": False, "owned_publications": True})}
+        assert data["phase"] == "finish"
+        return {"rc": 0, "stdout": json.dumps({"changed": True, "families": [4, 6]})}
+
+    action._execute_module = execute
+    action._task = SimpleNamespace(args={"phase": "finish", "plan": plan, "inventory_host": "manager"}, check_mode=False)
+    result = action.run(task_vars={"hostvars": {"manager": {"ansible_python_interpreter": sys.executable}}})
+    assert result["changed"] is True
+    assert [phase for phase, _ in calls] == ["ownership", "finish"]
+    assert calls[0][1] == {} and calls[1][1]
+
+
+def test_ownership_inspection_detects_installed_owned_staged_and_manual_publications(tmp_path, monkeypatch):
+    class OwnershipStore:
+        def __init__(self, policy_path, policy):
+            self.policy_path = policy_path
+            self.policy = policy
+
+        @contextmanager
+        def lock(self):
+            yield
+
+        def read(self):
+            return deepcopy(self.policy)
+
+    request = {
+        "host": "manager",
+        "address": "192.0.2.48",
+        "service": "newapp",
+        "runtime": identity("newapp"),
+        "action": "deploy",
+        "profile": "mgt",
+        "root": "/etc/skynet-mgt-firewall",
+    }
+    data = {"request": request, "phase": "ownership", "token": "op", "helper": "", "units": {}}
+    policy_path = tmp_path / "policy.json"
+    base = {
+        "schema": 1,
+        "inventory_host": "manager",
+        "inventory_address": "192.0.2.48",
+        "endpoints": [],
+        "callers": {},
+        "managed_services": {},
+    }
+
+    def inspect(policy, exists=True):
+        if exists:
+            policy_path.write_text(json.dumps(policy))
+        store = OwnershipStore(policy_path if exists else tmp_path / "missing.json", policy)
+        monkeypatch.setattr(REMOTE, "Store", lambda *args: store)
+        return REMOTE.run_lifecycle(ENGINE, None, data)
+
+    assert inspect(base, exists=False)["owned_publications"] is False
+    assert inspect({**base, "managed_services": {"newapp": {"ports": [18010]}}})["owned_publications"] is True
+    assert inspect({**base, "managed_services": {"newapp": {"ports": [], "staged_ports": [18010]}}})["owned_publications"] is True
+    assert inspect({**base, "endpoints": [{"port": 18010, "service": "newapp"}]})["owned_publications"] is True
+    assert inspect({**base, "egress": [{"owner": "newapp", "ids": ["newapp/egress"]}]})["owned_publications"] is True
+    assert (
+        inspect({**base, "managed_services": {"unrelated": {"ports": [18010]}}, "endpoints": [{"port": 18010, "service": "unrelated"}]})[
+            "owned_publications"
+        ]
+        is False
+    )
+
+
+def test_access_only_transition_withdraws_existing_publications_and_recovers_after_failure(tmp_path, monkeypatch):
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    initial = request("utility", 18010)
+    unrelated = request("other", 18020)
+    for desired in (initial, unrelated):
+        ENGINE.transact(store, desired, "stage", desired["service"], lambda _: None)
+        ENGINE.transact(store, desired, "finish", desired["service"], lambda _: None)
+    unrelated_endpoint = deepcopy(next(entry for entry in store.current["endpoints"] if entry["port"] == 18020))
+    transition = {**initial, "endpoints": [], "callers": {}, "providers": [], "action": "deploy"}
+    ENGINE.transact(store, transition, "stage", "transition", lambda _: None)
+    assert any(entry["port"] == 18010 for entry in store.current["endpoints"])
+    assert store.current["managed_services"]["utility"]["ports"] == [18010]
+
+    def listener_remains(phase):
+        if isinstance(phase, tuple) and phase[0] == "obsolete_absent":
+            raise RuntimeError("obsolete publication still has a listener; protection retained")
+
+    with pytest.raises(RuntimeError, match="still has a listener"):
+        ENGINE.transact(store, transition, "finish", "transition", listener_remains)
+    assert any(entry["port"] == 18010 for entry in store.current["endpoints"])
+    assert store.current["managed_services"]["utility"]["pending"] is True
+    assert unrelated_endpoint in store.current["endpoints"]
+
+    observed = []
+    ENGINE.transact(store, transition, "finish", "transition", observed.append)
+    assert ("obsolete_absent", [18010]) in observed
+    assert not any(entry["port"] == 18010 for entry in store.current["endpoints"])
+    assert unrelated_endpoint in store.current["endpoints"]
+    assert store.current["callers"]["proxy"] == [unrelated["callers"]["proxy"]["binding"]]
+    assert "utility" not in store.current["managed_services"] or not store.current["managed_services"]["utility"].get("pending")
+
+
+def _synthetic_postgres_firewall_catalog(client_flag):
+    provider = {
+        "name": "database",
+        "runtime": "podman",
+        "image": "registry.invalid/nonproduction:1",
+        "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-database"}},
+        "ports": {"postgres": {"exposure": "private", "callers": "postgres_clients", "published": 5432, "target": 5432}},
+    }
+    client = {
+        "name": "newapp",
+        "runtime": "podman",
+        "image": "registry.invalid/nonproduction:1",
+        "deploy": {"hosts": "manager", "execution": {"mode": "rootless", "host_user": "podman-newapp"}},
+        "postgres": {"enable": False, "client": client_flag},
+    }
+    return {"database": provider, "newapp": client}
+
+
+def _firewall_action_plan(monkeypatch, catalog, selected, action_name="deploy"):
+    import yaml
+    from ansible.plugins.action import ActionBase
+
+    planner = load("ansible/action_plugins/service_firewall_plan.py", "synthetic_firewall_plan")
+    monkeypatch.setattr(ActionBase, "run", lambda *args: {})
+    context = REAL.context()
+    context["services_controller_host"] = "manager"
+    context["services_storage_host"] = "manager"
+    context["services_legacy_worker_host"] = "unraid"
+    context["services_plex_host"] = "plex"
+    context["local_ip"] = "192.0.2.48"
+    context["hostvars"] = {**context["hostvars"], "manager": {"local_ip": "192.0.2.48"}}
+    context["groups"] = {**context["groups"], "all": sorted(set(context["groups"].get("all", [])) | {"manager"})}
+    concrete = REAL.resolve(catalog[selected], context)
+    entry = {"name": selected, "runtime": concrete["runtime"], "config": concrete}
+    action = object.__new__(planner.ActionModule)
+    action._task = SimpleNamespace(args={"entry": entry, "action": action_name})
+
+    class Templar:
+        def __init__(self, scope):
+            self.scope = scope
+
+        def template(self, value, **kwargs):
+            for _ in range(8):
+                resolved = REAL.resolve(value, self.scope)
+                if resolved == value:
+                    return resolved
+                value = resolved
+            return value
+
+        def copy_with_new_env(self, available_variables):
+            return Templar(available_variables)
+
+    action._templar = Templar({**context, "svcfiles": catalog})
+    action._loader = SimpleNamespace(load_from_file=lambda path, **kwargs: yaml.safe_load(Path(path).read_text()))
+    result = action.run(task_vars={**context, "svcfiles": catalog, "inventory_hostname": "manager"})
+    return result["ansible_facts"]["service_firewall_lifecycle_plan"]
+
+
+def _plan_access_request(plan, action_name="deploy"):
+    return {
+        "profile": "mgt",
+        "host": "manager",
+        "address": "192.0.2.48",
+        "service": plan["service"],
+        "runtime": plan["runtime"],
+        "action": action_name,
+        "endpoints": [],
+        "callers": {},
+        "providers": [
+            {**provider, "endpoints": [{k: v for k, v in endpoint.items() if k != "host"} for endpoint in provider["endpoints"]]}
+            for provider in plan.get("providers", [])
+        ],
+    }
+
+
+@pytest.mark.parametrize("client_flag,enabled", [(True, True), ("true", True), (1, True), (False, False), ("false", False), (0, False)])
+def test_postgres_client_boolean_normalization_and_disabled_no_publication_cleanup_plan(tmp_path, monkeypatch, client_flag, enabled):
+    catalog = _synthetic_postgres_firewall_catalog(client_flag)
+    plan = _firewall_action_plan(monkeypatch, catalog, "newapp")
+    assert plan["service"] == "newapp"
+    if enabled:
+        assert plan["managed"] is True and not plan.get("access_only")
+        assert len(plan["providers"]) == 1
+        endpoint = plan["providers"][0]["endpoints"][0]
+        assert endpoint["port"] == 5432 and endpoint["callers"] == ["newapp"]
+    else:
+        # A disabled client without publications must still be planned so the
+        # previously contributed provider grant can be withdrawn.
+        assert plan["managed"] is True and plan.get("access_only") is True
+        assert plan["providers"] == [] and plan["endpoints"] == []
+        assert plan["access_hosts"] == ["manager"]
+
+
+def test_disabled_postgres_client_redeployment_and_removal_withdraw_only_owned_permissions(tmp_path, monkeypatch):
+    catalog = _synthetic_postgres_firewall_catalog(True)
+    enabled_plan = _firewall_action_plan(monkeypatch, catalog, "newapp")
+    disabled_plan = _firewall_action_plan(monkeypatch, _synthetic_postgres_firewall_catalog(False), "newapp")
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    provider_request(store, "newapp")
+    unrelated = request("unrelated", 18040)
+    ENGINE.transact(store, unrelated, "stage", "unrelated", lambda _: None)
+    ENGINE.transact(store, unrelated, "finish", "unrelated", lambda _: None)
+    enabled_request = _plan_access_request(enabled_plan)
+    ENGINE.access_transact(store, enabled_request, "access_stage", "deploy", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "deploy", lambda _: None)
+    provider_endpoint = next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)
+    assert "newapp" in provider_endpoint["callers"] and "oldapp" in provider_endpoint["callers"]
+
+    disabled_request = _plan_access_request(disabled_plan)
+    assert disabled_request["providers"] == []
+    ENGINE.access_transact(store, disabled_request, "access_stage", "disable", lambda _: None)
+    ENGINE.access_transact(store, disabled_request, "access_finish", "disable", lambda _: None)
+    assert next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"] == ["oldapp"]
+    assert "newapp" not in store.current["callers"]
+    assert any(entry["port"] == 18040 for entry in store.current["endpoints"])
+
+    # Recreate the contribution and remove the disabled client without
+    # changing the declaration; only its owned grant is withdrawn.
+    ENGINE.access_transact(store, enabled_request, "access_stage", "again", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "again", lambda _: None)
+    assert "newapp" in next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"]
+    removal_request = _plan_access_request(disabled_plan, "remove")
+    ENGINE.access_transact(store, removal_request, "access_remove", "remove", lambda _: None)
+    assert next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"] == ["oldapp"]
+    assert "newapp" not in store.current.get("managed_services", {})
+    assert any(entry["port"] == 18040 for entry in store.current["endpoints"])
+
+
+def test_removed_postgres_declaration_without_publications_still_withdraws_owned_grant(tmp_path, monkeypatch):
+    enabled_catalog = _synthetic_postgres_firewall_catalog(True)
+    removed_catalog = _synthetic_postgres_firewall_catalog(True)
+    del removed_catalog["newapp"]["postgres"]
+    enabled_plan = _firewall_action_plan(monkeypatch, enabled_catalog, "newapp")
+    removed_plan = _firewall_action_plan(monkeypatch, removed_catalog, "newapp")
+    removal_plan = _firewall_action_plan(monkeypatch, removed_catalog, "newapp", action_name="remove")
+    for plan in (removed_plan, removal_plan):
+        assert plan["managed"] is True and plan.get("access_only") is True
+        assert plan["providers"] == [] and plan["endpoints"] == []
+        assert plan["access_hosts"] == ["manager"]
+
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    provider_request(store, "newapp")
+    enabled_request = _plan_access_request(enabled_plan)
+    ENGINE.access_transact(store, enabled_request, "access_stage", "deploy", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "deploy", lambda _: None)
+    assert "newapp" in next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"]
+
+    withdrawn_request = _plan_access_request(removed_plan)
+    ENGINE.access_transact(store, withdrawn_request, "access_stage", "declaration-removed", lambda _: None)
+    ENGINE.access_transact(store, withdrawn_request, "access_finish", "declaration-removed", lambda _: None)
+    assert next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"] == ["oldapp"]
+    assert "newapp" not in store.current["callers"]
+
+    ENGINE.access_transact(store, enabled_request, "access_stage", "again", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "again", lambda _: None)
+    removal_request = _plan_access_request(removal_plan, "remove")
+    ENGINE.access_transact(store, removal_request, "access_remove", "remove", lambda _: None)
+    assert next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)["callers"] == ["oldapp"]
+    assert "newapp" not in store.current.get("managed_services", {})
+
+
+def test_disabled_postgres_client_preserves_shared_provider_owned_grant(tmp_path, monkeypatch):
+    catalog = _synthetic_postgres_firewall_catalog(True)
+    enabled_plan = _firewall_action_plan(monkeypatch, catalog, "newapp")
+    disabled_plan = _firewall_action_plan(monkeypatch, _synthetic_postgres_firewall_catalog(False), "newapp")
+    store = Store(tmp_path / "policy.json", monkeypatch)
+    provider = request("database", 5432)
+    provider["endpoints"][0].update(ids=["database/postgres"], destination=5432, callers=["oldapp", "newapp"])
+    provider["callers"] = {"oldapp": identity("oldapp"), "newapp": identity("newapp")}
+    ENGINE.transact(store, provider, "stage", "provider", lambda _: None)
+    ENGINE.transact(store, provider, "finish", "provider", lambda _: None)
+    enabled_request = _plan_access_request(enabled_plan)
+    ENGINE.access_transact(store, enabled_request, "access_stage", "deploy", lambda _: None)
+    ENGINE.access_transact(store, enabled_request, "access_finish", "deploy", lambda _: None)
+    disabled_request = _plan_access_request(disabled_plan)
+    ENGINE.access_transact(store, disabled_request, "access_stage", "disable", lambda _: None)
+    ENGINE.access_transact(store, disabled_request, "access_finish", "disable", lambda _: None)
+    endpoint = next(entry for entry in store.current["endpoints"] if entry["port"] == 5432)
+    assert endpoint["callers"] == ["newapp", "oldapp"]
+    assert "newapp" in store.current["callers"]
+
+
+def test_postgres_access_only_client_requires_matching_controller_local_provider():
+    def service(name, **extra):
+        return {
+            "name": name,
+            "runtime": "podman",
+            "image": "registry.invalid/nonproduction:1",
+            "deploy": {"hosts": ["manager"], "execution": {"mode": "rootless", "host_user": "podman-" + name}},
+            **extra,
+        }
+
+    hosts = {"manager": {"local_ip": "192.0.2.48"}}
+    groups = {"all": ["manager"]}
+
+    def plan_client(client_postgres, provider_enabled=True):
+        catalog = {
+            "database": service(
+                "database",
+                enabled=provider_enabled,
+                ports={
+                    "postgres": {
+                        "exposure": "private",
+                        "callers": "postgres_clients",
+                        "published": 5432,
+                        "target": 5432,
+                    }
+                },
+            ),
+            "newapp": service("newapp", postgres=client_postgres),
+        }
+        provider_plan = MGT_PLAN.build_plan(catalog, "manager", lambda value, _: value, [], groups, hostvars=hosts)
+        provider_endpoints = [endpoint | {"host": "manager"} for endpoint in provider_plan["endpoints"]]
+        return provider_plan, DECL.plan(
+            "newapp",
+            catalog,
+            "manager",
+            [],
+            hosts,
+            provider_endpoints=provider_endpoints,
+            groups=groups,
+        )
+
+    for postgres in (
+        {"enable": False, "client": True},
+        {"enable": False, "client": "true"},
+        {"enable": True},
+        {"enable": False, "client": True, "host": "192.0.2.48"},
+        {"enable": False, "client": True, "host_inventory": "manager"},
+    ):
+        provider_plan, client_plan = plan_client(postgres)
+        provider_endpoint = next(entry for entry in provider_plan["endpoints"] if "database/postgres" in entry["ids"])
+        assert "newapp" in provider_endpoint["callers"]
+        assert client_plan["managed"] is True and not client_plan.get("access_only")
+        assert len(client_plan["providers"]) == 1
+        assert client_plan["providers"][0]["endpoints"][0]["port"] == 5432
+        assert client_plan["providers"][0]["endpoints"][0]["callers"] == ["newapp"]
+
+    for postgres in (
+        {"enable": False, "client": True, "port": 5433},
+        {"enable": False, "client": True, "host_inventory": "rocky"},
+        {"enable": False, "client": True, "host": "192.0.2.99"},
+    ):
+        catalog = {
+            "database": service(
+                "database",
+                ports={
+                    "postgres": {
+                        "exposure": "private",
+                        "callers": "postgres_clients",
+                        "published": 5432,
+                        "target": 5432,
+                    }
+                },
+            ),
+            "newapp": service("newapp", postgres=postgres),
+        }
+        provider_plan = MGT_PLAN.build_plan(catalog, "manager", lambda value, _: value, [], groups, hostvars=hosts)
+        provider_endpoint = next(entry for entry in provider_plan["endpoints"] if "database/postgres" in entry["ids"])
+        assert "newapp" not in provider_endpoint["callers"]
+        if postgres.get("port") == 5433:
+            with pytest.raises(ValueError, match="no declared protected PostgreSQL provider matches"):
+                plan_client(postgres)
+        else:
+            # External destinations retain their database-preparation contract,
+            # but the controller-local service still reconciles any previously
+            # owned provider grant.
+            _, client_plan = plan_client(postgres)
+            assert client_plan["providers"] == [] and client_plan.get("access_only") is True
+
+    with pytest.raises(ValueError, match="no declared protected PostgreSQL provider matches"):
+        plan_client({"enable": False, "client": True}, provider_enabled=False)
+
+
+def test_firewall_planners_reject_malformed_postgres_boolean_values(tmp_path, monkeypatch):
+    from ansible.errors import AnsibleActionFail
+
+    for invalid in (None, 2, -1, "", "sometimes", [], {}):
+        catalog = _synthetic_postgres_firewall_catalog(invalid)
+        with pytest.raises((ValueError, AnsibleActionFail), match="PostgreSQL client"):
+            MGT_PLAN.build_plan(
+                catalog, "manager", lambda value, _: value, [], {"all": ["manager"]}, hostvars={"manager": {"local_ip": "192.0.2.48"}}
+            )
+        with pytest.raises((ValueError, AnsibleActionFail), match="PostgreSQL client"):
+            _firewall_action_plan(monkeypatch, catalog, "newapp")
 
 
 def test_local_firewall_caller_declarations_require_verified_exact_slice_identities():

@@ -211,7 +211,8 @@ def test_firewall_native_binding_remains_uid_and_exact_persistent_slice(context)
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "opt_in,check_mode", [(False, False), (True, False), (True, True), ("controller-default", False), ("missing-wrapper", False)]
+    "opt_in,check_mode",
+    [(False, False), (True, False), (True, True), ("controller-default", False), ("missing-wrapper", False), ("rocky-ssh", False)],
 )
 def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, opt_in, check_mode):
     """Execute the real task/normalizer with a fake PG module and manager only."""
@@ -223,13 +224,15 @@ def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, op
         "from ansible.module_utils.basic import AnsibleModule\nimport os\n"
         "m=AnsibleModule(argument_spec={key:{'type':'str','no_log':key in ['login_user','login_password']} "
         "for key in ['login_host','login_port','login_user','login_password','name','state']})\n"
-        "m.exit_json(changed=False,native_context=os.environ.get('FIXTURE_CONTEXT','outside'),destination=m.params['login_host'])\n"
+        "m.exit_json(changed=False,native_context=os.environ.get('FIXTURE_CONTEXT','outside'),"
+        "elevated=os.environ.get('FIXTURE_BECOME')=='yes',destination=m.params['login_host'])\n"
     )
     filters = fixture / "filters"
     filters.mkdir()
-    controller_default = isinstance(opt_in, str)
+    rocky_ssh = opt_in == "rocky-ssh"
+    controller_default = isinstance(opt_in, str) and not rocky_ssh
     missing_wrapper = opt_in == "missing-wrapper"
-    enabled = controller_default or opt_in
+    enabled = controller_default or opt_in is True
     installation = fixture / "operator"
     installation.mkdir(mode=0o755)
     wrapper = installation / "postgres-python"
@@ -292,6 +295,7 @@ def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, op
                     if check_mode
                     else "fixture_result.results[0].native_context == '" + ("controller" if enabled else "outside") + "'",
                     "ansible_check_mode or fixture_result.results[0].destination == '192.0.2.48'",
+                    "ansible_check_mode or fixture_result.results[0].elevated is sameas " + ("false" if rocky_ssh else "true"),
                     "ansible_python_interpreter == '" + sys.executable + "'",
                 ]
             },
@@ -304,6 +308,7 @@ def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, op
         "#!/usr/bin/python3\nimport os,sys\nargs=sys.argv[1:]\n"
         "while args and args[0].startswith('-'):\n"
         " flag=args.pop(0)\n if flag in ['-u','-p']: args.pop(0)\n"
+        "os.environ['FIXTURE_BECOME']='yes'\n"
         "os.execvp(args[0],args)\n"
     )
     sudo.chmod(0o755)
@@ -320,10 +325,15 @@ def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, op
                             "local_ip": ip,
                             **(
                                 {
-                                    "service_common_postgres_operator_context": yaml.safe_load(
-                                        (ROOT / "ansible/host_vars/mgt.yml").read_text()
-                                    )["service_common_postgres_operator_context"]
+                                    "service_common_postgres_become": yaml.safe_load((ROOT / "ansible/host_vars/rocky.yml").read_text())[
+                                        "service_common_postgres_become"
+                                    ]
                                 }
+                                if rocky_ssh and host == "manager"
+                                else {}
+                            ),
+                            **(
+                                {"service_common_postgres_operator_context": True}
                                 if controller_default and host == "manager"
                                 else ({"service_common_postgres_operator_context": False} if controller_default else {})
                             ),
@@ -345,7 +355,7 @@ def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, op
                     "gather_facts": False,
                     "vars": {
                         "service_common_controller_host": "manager",
-                        **({} if controller_default else {"service_common_postgres_operator_context": opt_in}),
+                        **({} if controller_default else {"service_common_postgres_operator_context": enabled}),
                         "service_common_service": {"postgres": {"enable": True, "databases": ["fixture_db"]}},
                         "service_common_infisical_values": {
                             "postgres_user": "NONPRODUCTION-user",
@@ -361,7 +371,9 @@ def test_actual_delegated_postgres_module_enters_only_opted_context(tmp_path, op
     config.write_text(
         f"[defaults]\ninventory={inventory}\nfilter_plugins={filters}\nvars_plugins_enabled=\n"
         f"collections_path={fixture / 'collections'}:{ROOT / 'ansible/collections'}\n"
-        f"local_tmp={fixture / 'tmp'}\naction_plugins={actions}\ninject_facts_as_vars=false\n[connection]\npipelining=True\n[inventory]\nenable_plugins=yaml\n"
+        f"local_tmp={fixture / 'tmp'}\naction_plugins={actions}\ninject_facts_as_vars=false\n"
+        # Exercise same-user become even when CI runs as root.
+        "[privilege_escalation]\nbecome_allow_same_user=True\n[connection]\npipelining=True\n[inventory]\nenable_plugins=yaml\n"
     )
     argv = [str(Path(sys.executable).parent / "ansible-playbook"), str(playbook)] + (["--check"] if check_mode else [])
     result = subprocess.run(argv, cwd=ROOT, text=True, capture_output=True, env={**os.environ, "ANSIBLE_CONFIG": str(config)})

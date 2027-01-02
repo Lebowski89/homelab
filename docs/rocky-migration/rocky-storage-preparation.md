@@ -26,9 +26,13 @@ The role never selects disks, creates pools or changes pool feature flags.
 `system_storage_boot_enabled` installs a separate exact-GUID boot sequencer
 whose declared `system_storage_boot_pools` identify each reviewed pool by its
 decimal GUID and stable `/dev/disk/by-id` devices. It runs
-`zpool import -N -d /dev/disk/by-id <GUID>` only for the declared pools, never
-uses `zpool import -a`, and rejects `skynet` and the `phase1rocky` rehearsal
-pool. The sequencer mounts only the declared `system_storage_boot_mounts`,
+`zpool import -N -o cachefile=none -d <device> ... <GUID>` with repeated
+explicit `-d` arguments for only the declared devices, never uses
+`zpool import -a` or `-f`, and rejects `skynet` and the `phase1rocky` rehearsal
+pool. The core sequencer keeps `skynet` excluded; optional daily-use `skynet`
+commissioning is governed separately by
+[Rocky optional daily-use storage boot](../rocky-storage-daily-use.md) and
+`phase1rocky` remains unconditionally forbidden. The sequencer mounts only the declared `system_storage_boot_mounts`,
 verifies each dataset mountpoint, read-only/read-write mode and ZFS source,
 and fails closed on an absent device, wrong GUID, degraded pool or mismatched
 mount. `read_only: true` requests `zfs mount -o ro`; the helper verifies the
@@ -88,8 +92,11 @@ coupling is accepted for this rollout pending any reviewed dependency redesign.
 Persist the `var_t` and `skynet_recovery_repo_t` SELinux contexts and the scoped CIL
 allowance through the role rather than manual `chcon`. A missing dataset
 leaves the receiver unit failed and `/repo` unwritable. The legacy Unraid
-repository and `skynet`/`skynetz1` remain untouched and are never auto-imported
-or mounted.
+repository and `skynet`/`skynetz1` remain untouched and excluded from the core
+`skynet-storage-boot.service` sequencer and are never auto-imported or mounted
+by it. Optional daily-use `skynet` boot commissioning is governed separately by
+[Rocky optional daily-use storage boot](../rocky-storage-daily-use.md);
+`phase1rocky` remains forbidden in every boot scope.
 
 The nfsd settings `host`, `tcp`, `udp`, `vers3` and `vers4` belong in
 `/etc/nfs.conf.d/90-skynet-plex.conf`, not in a systemd

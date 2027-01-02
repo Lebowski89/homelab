@@ -5,16 +5,22 @@
     that:
       - groups.get(services_controller_inventory_group, []) | length == 1
       - groups.get(services_storage_inventory_group, []) | length == 1
+      - services_legacy_worker_inventory_group is string
+      - services_legacy_worker_inventory_group | trim | length > 0
+      - groups.get(services_legacy_worker_inventory_group, []) | length <= 1
     fail_msg: >-
       Runtime-neutral service host roles require exactly one host in
       {{ services_controller_inventory_group }} and exactly one host in
-      {{ services_storage_inventory_group }}.
+      {{ services_storage_inventory_group }}. The optional retained legacy
+      worker group {{ services_legacy_worker_inventory_group }} accepts at most
+      one host.
   tags: always
 
 - name: Service host contract | Resolve group-derived canonical hosts
   ansible.builtin.set_fact:
     services_controller_host: "{{ groups[services_controller_inventory_group][0] }}"
     services_storage_host: "{{ groups[services_storage_inventory_group][0] }}"
+    services_legacy_worker_host: "{{ groups.get(services_legacy_worker_inventory_group, []) | first | default('') }}"
   tags: always
 
 - name: Service host contract | Validate canonical host values
@@ -24,6 +30,11 @@
       - services_controller_host | trim | length > 0
       - services_storage_host is string
       - services_storage_host | trim | length > 0
+      - services_legacy_worker_host is string
+      - services_legacy_worker_host == services_legacy_worker_host | trim
+      - services_legacy_worker_host | length == 0 or services_legacy_worker_host in hostvars
+      - services_legacy_worker_host | length == 0 or services_legacy_worker_host != services_controller_host
+      - services_legacy_worker_host | length == 0 or services_legacy_worker_host != services_plex_host
       - services_plex_host is string
       - services_plex_host | trim | length > 0
       - services_log_root is string
@@ -32,8 +43,10 @@
       - services_storage_host in hostvars
       - services_plex_host in hostvars
     fail_msg: >-
-      Runtime-neutral service hosts must be non-empty inventory hosts,
-      and services_log_root must be a non-empty string.
+      Runtime-neutral service hosts must be non-empty inventory hosts; the
+      optional retained legacy worker host must be distinct from the controller
+      and Plex and exist when configured, and services_log_root must be a
+      non-empty string.
   tags: always
 
 - name: Service host contract | Validate canonical service topology

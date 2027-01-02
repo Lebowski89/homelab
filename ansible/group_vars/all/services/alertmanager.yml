@@ -111,6 +111,7 @@ alertmanager:
     execution:
       mode: rootless
       host_user: podman-alertmanager
+      host_id: 1005
       userns:
         mode: keep-id
         uid: "{{ hostvars[services_controller_host].container_host_puid }}"

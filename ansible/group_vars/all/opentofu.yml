@@ -1,4 +1,7 @@
 ---
 
-opentofu_primary_manager: mgt
+# Follow the inventory-discovered application controller rather than binding
+# Proxmox API bootstrap tasks to the retired source host. The legacy name stays
+# as a compatibility override for existing playbook invocations.
+opentofu_primary_manager: "{{ services_controller_host }}"
 opentofu_pve_host: pve1

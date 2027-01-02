@@ -1,8 +1,10 @@
 import importlib.util
 import json
 import re
+import shlex
 from pathlib import Path, PurePosixPath
 
+import pytest
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
@@ -30,17 +32,37 @@ SERVICE_COMMON_FILTERS = load_module(
 )
 TEST_HOST_CONTEXT = {
     "services_controller_host": "mgt",
-    "services_storage_host": "unraid",
+    "services_storage_host": "rocky",
+    "services_legacy_worker_host": "unraid",
     "services_plex_host": "plex",
     "services_log_root": "/var/log/skynet",
     "hostvars": {
         "mgt": {"container_host_appdata_root": "/srv/apps"},
         "unraid": {"container_host_appdata_root": "/mnt/user/appdata"},
         "rocky": {
-            "container_host_appdata_root": "/mnt/user/appdata",
-            "container_host_data_root": "/mnt/user/data",
+            "container_host_appdata_root": "/mnt/firecuda/appdata",
+            "container_host_data_root": "/mnt/matrix/data",
         },
         "plex": {"container_host_appdata_root": "/mnt/plex-apps"},
+    },
+}
+
+# Current topology deliberately has no active Unraid or legacy controller host.
+ROCKY_HOST_CONTEXT = {
+    "services_controller_host": "rocky",
+    "services_storage_host": "rocky",
+    "services_plex_host": "plex",
+    "services_log_root": "/var/log/skynet",
+    "hostvars": {
+        "rocky": {
+            "container_host_appdata_root": "/mnt/firecuda/appdata",
+            "container_host_data_root": "/mnt/matrix/data",
+            "local_ip": "192.0.2.13",
+        },
+        "plex": {
+            "container_host_appdata_root": "/mnt/plex-apps",
+            "local_ip": "192.0.2.11",
+        },
     },
 }
 
@@ -53,12 +75,23 @@ def load_service(name: str):
     return next(iter(document.values()))
 
 
-def persisted_container_path(catalog_name: str, target_name: str | None, volume_name: str, container_path: str) -> str:
+def persisted_container_path(
+    catalog_name: str,
+    target_name: str | None,
+    volume_name: str,
+    container_path: str,
+    *,
+    storage_root: str | None = None,
+) -> str:
     service = CATALOG_FILTERS.service_catalog_merge_target(load_service(catalog_name), target_name)
     volume = service["volumes"][volume_name]
     mount_target = PurePosixPath(volume["target"])
     relative_path = PurePosixPath(container_path).relative_to(mount_target)
     host_root = NativeEnvironment(undefined=StrictUndefined).from_string(volume["source"]).render(**TEST_HOST_CONTEXT)
+    if storage_root is not None:
+        active_storage_root = TEST_HOST_CONTEXT["hostvars"][TEST_HOST_CONTEXT["services_storage_host"]]["container_host_appdata_root"]
+        if host_root == active_storage_root or host_root.startswith(active_storage_root + "/"):
+            host_root = storage_root + host_root[len(active_storage_root) :]
     return f"/host/rootfs{str(host_root).rstrip('/')}/{relative_path}"
 
 
@@ -76,19 +109,38 @@ def render_docker_alloy(*, shared_appdata_root: bool = False, native_on_plex: bo
         .from_string(DOCKER_ALLOY_PATH.read_text())
         .render(
             services_controller_host="mgt",
-            services_storage_host="unraid",
+            services_storage_host="rocky",
+            services_legacy_worker_host="unraid",
             services_plex_host="plex",
             services_log_root="/var/log/skynet",
             services_internal_zone="private.example.internal",
             services_private_https_port=9443,
             hostvars={
                 "mgt": {"container_host_appdata_root": controller_root, "local_ip": "192.0.2.10"},
-                "unraid": {"container_host_appdata_root": "/mnt/user/appdata"},
+                "rocky": {"container_host_appdata_root": "/opt" if shared_appdata_root else "/mnt/firecuda/appdata"},
+                "unraid": {"container_host_appdata_root": "/opt" if shared_appdata_root else "/mnt/user/appdata"},
                 "plex": {"container_host_appdata_root": plex_root, "local_ip": "192.0.2.11"},
             },
             groups=groups,
             service_catalog_effective=CATALOG_FILTERS.service_catalog_effective(catalog, "mgt", groups, True),
             **({"prometheus_node_exporter_inventory_groups": scrape_groups} if scrape_groups is not None else {}),
+        )
+    )
+
+
+def render_controller_alloy(*, host_context=ROCKY_HOST_CONTEXT, shared_appdata_root=False):
+    context = dict(host_context)
+    context["hostvars"] = {host: dict(properties) for host, properties in host_context["hostvars"].items()}
+    if shared_appdata_root:
+        for properties in context["hostvars"].values():
+            properties["container_host_appdata_root"] = "/opt"
+    return (
+        Environment(loader=FileSystemLoader(SERVICE_COMMON_ROLE_DIR / "templates"), undefined=StrictUndefined)
+        .get_template("configs/alloy-mgt.alloy.j2")
+        .render(
+            **context,
+            services_internal_zone="private.example.internal",
+            services_private_https_port=9443,
         )
     )
 
@@ -215,10 +267,18 @@ def test_docker_file_collection_is_an_explicit_active_file_allowlist():
         ("technitium", "technitium_secondary", "config", "/etc/dns/logs/*.log"),
     ]
     expected_paths = {
-        persisted_container_path(catalog, target, volume, container_path) for catalog, target, volume, container_path in contracts
+        persisted_container_path(
+            catalog,
+            target,
+            volume,
+            container_path,
+            storage_root=TEST_HOST_CONTEXT["hostvars"][TEST_HOST_CONTEXT["services_legacy_worker_host"]]["container_host_appdata_root"],
+        )
+        for catalog, target, volume, container_path in contracts
     }
 
     assert paths == expected_paths
+    assert all("/mnt/firecuda/appdata" not in path for path in paths)
     assert all("**" not in path for path in paths)
     assert all("*" not in path or path.endswith(("/technitium/logs/*.log", "/technitium-recovery/logs/*.log")) for path in paths)
     assert all(not path.endswith((".gz", ".zip", ".bak")) for path in paths)
@@ -392,6 +452,7 @@ def test_rootful_alloy_mgt_collects_native_technitium_logs_from_its_owner():
     )
     targets = owned_file_targets(config)
     assert ("/host/rootfs/etc/dns/logs/*.log", "mgt", "technitium") in targets
+    assert ("/host/rootfs/mnt/firecuda/appdata/qbittorrent/log/qbittorrent.log", "rocky", "qbittorrent") in targets
 
 
 def test_runtime_only_apps_do_not_gain_duplicate_file_logging():
@@ -430,6 +491,226 @@ def test_native_application_rotation_is_bounded():
     assert "log_backups = 5" in sabnzbd
 
 
+def test_current_rocky_controller_and_storage_collect_combined_log_targets():
+    config = render_controller_alloy()
+    targets = owned_file_targets(config)
+    storage_root = "/host/rootfs/mnt/firecuda/appdata"
+    rocky_targets = [(path, service) for path, owner, service in targets if owner == "rocky"]
+
+    assert len(rocky_targets) == 18
+    assert set(rocky_targets) == {
+        (f"{storage_root}/qbittorrent/log/qbittorrent.log", "qbittorrent"),
+        (f"{storage_root}/sabnzbd/logs/sabnzbd.log", "sabnzbd"),
+        (f"{storage_root}/radarr/logs/radarr.txt", "radarr"),
+        (f"{storage_root}/radarr-4k/logs/radarr.txt", "radarr-4k"),
+        (f"{storage_root}/sonarr/logs/sonarr.txt", "sonarr"),
+        (f"{storage_root}/sonarr-4k/logs/sonarr.txt", "sonarr-4k"),
+        (f"{storage_root}/lidarr/logs/lidarr.txt", "lidarr"),
+        (f"{storage_root}/prowlarr/logs/prowlarr.txt", "prowlarr"),
+        (f"{storage_root}/whisparr/logs/whisparr.txt", "whisparr"),
+        (f"{storage_root}/bazarr/log/bazarr.log", "bazarr"),
+        (f"{storage_root}/recyclarr/logs/debug.log", "recyclarr"),
+        (f"{storage_root}/nzbhydra2/app/logs/nzbhydra2.log", "nzbhydra2"),
+        (f"{storage_root}/nzbhydra2/app/logs/wrapper.log", "nzbhydra2"),
+        (f"{storage_root}/seerr/logs/seerr.log", "seerr"),
+        (f"{storage_root}/unifi-os/var-log/unifi/server.log", "unifi"),
+        (f"{storage_root}/technitium/logs/*.log", "technitium"),
+        ("/host/rootfs/etc/dns/logs/*.log", "technitium"),
+        ("/host/rootfs/var/log/skynet/traefik/access.log", "traefik"),
+    }
+    assert len(targets) == 23
+    assert len({(path, owner) for path, owner, _ in targets}) == len(targets)
+    assert {service for _, owner, service in targets if owner == "plex"} == {
+        "plex",
+        "tautulli",
+        "kometa",
+        "imagemaid",
+        "technitium",
+    }
+    assert "unraid" not in config
+    assert "/mnt/user/appdata" not in config
+
+
+def test_plex_targets_remain_independently_owned_and_native_matches_only_plex():
+    config = render_controller_alloy()
+    targets = owned_file_targets(config)
+    plex_targets = [(path, owner, service) for path, owner, service in targets if owner == "plex"]
+    assert len(plex_targets) == 5
+    assert {service for _, _, service in plex_targets} == {"plex", "tautulli", "kometa", "imagemaid", "technitium"}
+    assert all(path.startswith("/host/rootfs/mnt/plex-apps/") for path, _, _ in plex_targets)
+    assert not any(owner == "rocky" and path.startswith("/host/rootfs/mnt/plex-apps/") for path, owner, _ in targets)
+
+    expression = load_service("alloy")["targets"]["native"]["native"]["config"]["application_logs"]
+    environment = NativeEnvironment(undefined=StrictUndefined)
+    rocky_logs = environment.from_string(expression).render(
+        container_host_appdata_root=ROCKY_HOST_CONTEXT["hostvars"]["rocky"]["container_host_appdata_root"],
+        inventory_hostname="rocky",
+        services_plex_host="plex",
+    )
+    assert rocky_logs == {}
+    plex_logs = environment.from_string(expression).render(
+        container_host_appdata_root=ROCKY_HOST_CONTEXT["hostvars"]["plex"]["container_host_appdata_root"],
+        inventory_hostname="plex",
+        services_plex_host="plex",
+    )
+    assert plex_logs == {
+        "plex": "/mnt/plex-apps/plex/Library/Application Support/Plex Media Server/Logs/Plex Media Server.log",
+        "tautulli": "/mnt/plex-apps/tautulli/logs/tautulli.log",
+        "kometa": "/mnt/plex-apps/kometa/logs/meta.log",
+        "imagemaid": "/mnt/plex-apps/imagemaid/logs/imagemaid.log",
+        "technitium": "/mnt/plex-apps/technitium-recovery/logs/*.log",
+    }
+
+
+def test_technitium_owners_and_alloy_host_gate_remain_isolation_boundaries():
+    config = render_controller_alloy(shared_appdata_root=True)
+    technitium = [(path, owner) for path, owner, service in owned_file_targets(config) if service == "technitium"]
+    assert technitium == [
+        ("/host/rootfs/opt/technitium/logs/*.log", "rocky"),
+        ("/host/rootfs/etc/dns/logs/*.log", "rocky"),
+        ("/host/rootfs/opt/technitium/logs/*.log", "plex"),
+    ]
+    assert_owned_file_match_gates(config)
+
+
+def test_rocky_controller_alloy_drops_filename_and_bounds_traefik_labels():
+    config = render_controller_alloy()
+    application_process = config.split('loki.process "application_files" {', 1)[1].split(
+        'discovery.relabel "traefik_access_path_owned" {', 1
+    )[0]
+    traefik_process = config.split('loki.process "traefik_access" {', 1)[1].split('prometheus.remote_write "prometheus" {', 1)[0]
+    assert 'values = ["filename"]' in application_process
+    assert 'values = ["filename"]' in traefik_process
+    assert config.count('values = ["filename"]') == 2
+    for label in ("entrypoint", "router", "upstream_service"):
+        assert label in traefik_process
+    for forbidden in ("ClientHost", "RequestPath", "RequestAddr", "User-Agent", "request_id"):
+        assert forbidden not in config
+    assert 'ignore_older_than = "24h"' in config
+    assert len(re.findall(r"tail_from_end\s*=\s*true", config)) == 2
+    assert config.count('on_positions_file_error = "restart_from_end"') == 2
+
+
+def test_loki_private_ingest_route_renders_for_rocky_and_legacy_mgt():
+    service = load_service("loki")
+    environment = Environment(
+        loader=FileSystemLoader(SERVICE_COMMON_ROLE_DIR / "templates"),
+        undefined=StrictUndefined,
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
+    for backend_host, backend_ip in [("rocky", "192.0.2.13"), ("mgt", "192.0.2.10")]:
+        service["traefik"]["backend_host_inventory"] = backend_host
+        context = SERVICE_COMMON_FILTERS.service_common_traefik_context(
+            service,
+            "loki",
+            [backend_host],
+            "private.example.internal",
+            {backend_host: {"local_ip": backend_ip}},
+        )
+        route_text = environment.get_template("traefik/dynamic.yml.j2").render(service_common_traefik=context)
+        route = yaml.safe_load(route_text)
+        router = route["http"]["routers"]["loki"]
+        assert context["backend_url"] == f"http://{backend_ip}:3100"
+        assert router["entryPoints"] == ["https_private"]
+        assert router["rule"] == "Host(`loki.private.example.internal`)"
+        assert router["middlewares"] == ["loki-private-ui-chain"]
+        assert "authelia@file" not in route_text
+
+
+def test_traefik_logrotate_and_reopen_templates_render_with_current_rocky_context():
+    service = load_service("traefik")
+    log_root = NativeEnvironment(undefined=StrictUndefined).from_string(service["volumes"]["logs"]["source"]).render(**ROCKY_HOST_CONTEXT)
+    assert log_root == "/var/log/skynet/traefik"
+    template_context = {
+        "name": service["name"],
+        "stack": "traefik",
+        "volumes": {"logs": {"source": log_root}},
+        "deploy": service["deploy"],
+    }
+    environment = Environment(loader=FileSystemLoader(SERVICE_COMMON_ROLE_DIR / "templates"), undefined=StrictUndefined)
+    environment.filters["quote"] = shlex.quote
+    policy = environment.get_template("configs/proxy/traefik/logrotate.j2").render(service_common_service=template_context)
+    podman_policy = environment.get_template("configs/proxy/traefik/logrotate.j2").render(
+        service_common_service=template_context, service_common_runtime="podman"
+    )
+    rootless_policy = environment.get_template("configs/proxy/traefik/logrotate-rootless.j2").render(
+        service_common_service=template_context, service_common_runtime="podman"
+    )
+    docker_reopen = environment.get_template("configs/proxy/traefik/reopen-logs.sh.j2").render(
+        service_common_service=template_context, service_common_runtime="docker"
+    )
+    podman_reopen = environment.get_template("configs/proxy/traefik/reopen-logs.sh.j2").render(
+        service_common_service=template_context, service_common_runtime="podman"
+    )
+    assert "/var/log/skynet/traefik/access.log {" in policy
+    assert "create 0640 podman-traefik podman-traefik" in policy
+    assert "# Managed independently by skynet-traefik-logrotate.service." in podman_policy
+    assert "/var/log/skynet/traefik/access.log {" in rootless_policy
+    assert "create 0640 podman-traefik podman-traefik" in rootless_policy
+    assert "skynet-traefik-reopen-logs.service" in rootless_policy
+    assert 'service_name="traefik_traefik"' in docker_reopen
+    assert "/usr/bin/docker kill --signal USR1" in docker_reopen
+    assert "/usr/sbin/runuser -u podman-traefik" in podman_reopen
+    assert "podman_as_traefik kill --signal USR1" in podman_reopen
+
+
+def extract_alloy_block(config: str, header: str) -> str:
+    match = re.search(rf"(?m)^\s*{re.escape(header)}\s*\{{", config)
+    assert match is not None, f"missing Alloy block: {header}"
+    opening = match.end() - 1
+    depth = 0
+    for index in range(opening, len(config)):
+        if config[index] == "{":
+            depth += 1
+        elif config[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return config[opening + 1 : index]
+    raise AssertionError(f"unclosed Alloy block: {header}")
+
+
+def assert_owned_file_match_gates(config: str) -> None:
+    for relabel, file_match in [
+        ("application_paths_owned", "applications"),
+        ("traefik_access_path_owned", "traefik_access"),
+    ]:
+        relabel_block = extract_alloy_block(config, f'discovery.relabel "{relabel}"')
+        for pattern in [
+            r'action\s*=\s*"keepequal"',
+            r'source_labels\s*=\s*\[\s*"__tmp_owner_host"\s*\]',
+            r'replacement\s*=\s*sys\.env\(\s*"ALLOY_HOST"\s*\)',
+        ]:
+            assert len(re.findall(pattern, relabel_block)) == 1, (relabel, pattern)
+        file_match_block = extract_alloy_block(config, f'local.file_match "{file_match}"')
+        targets = [value.strip() for value in re.findall(r"(?m)^\s*path_targets\s*=\s*([^\n]+)$", file_match_block)]
+        assert targets == [f"discovery.relabel.{relabel}.output"], (file_match, targets)
+    assert "constants.hostname" not in config
+
+
+def replace_file_match_path_targets(config: str, file_match: str, path_targets: str) -> str:
+    header = f'local.file_match "{file_match}"'
+    block = extract_alloy_block(config, header)
+    updated = re.sub(r"(?m)^\s*path_targets\s*=\s*[^\n]+$", f"  path_targets = {path_targets}", block, count=1)
+    assert updated != block
+    return config.replace(block, updated, 1)
+
+
+def mutate_unwired_applications(config: str) -> str:
+    config = replace_file_match_path_targets(config, "applications", '[{__path__ = "/host/rootfs"}]')
+    return config + "\n# path_targets = discovery.relabel.application_paths_owned.output\n"
+
+
+def mutate_unwired_traefik_access(config: str) -> str:
+    config = replace_file_match_path_targets(config, "traefik_access", '[{__path__ = "/host/rootfs"}]')
+    return config + "\n# path_targets = discovery.relabel.traefik_access_path_owned.output\n"
+
+
+def mutate_swapped_file_match_gates(config: str) -> str:
+    config = replace_file_match_path_targets(config, "applications", "discovery.relabel.traefik_access_path_owned.output")
+    return replace_file_match_path_targets(config, "traefik_access", "discovery.relabel.application_paths_owned.output")
+
+
 def owned_file_targets(config: str) -> list[tuple[str, str, str]]:
     return re.findall(
         r"""\{\s+__path__\s*=\s*"([^"]+)",\s+
@@ -460,16 +741,31 @@ def test_docker_file_targets_are_filtered_to_their_inventory_owner_before_discov
     plex_services = {"plex", "tautulli", "kometa", "imagemaid", "technitium"}
     controller_services = {"seerr", "unifi", "technitium", "traefik"}
 
+    assert TEST_HOST_CONTEXT["services_storage_host"] == "rocky"
+    assert TEST_HOST_CONTEXT["services_legacy_worker_host"] == "unraid"
+    assert TEST_HOST_CONTEXT["hostvars"]["rocky"]["container_host_appdata_root"] == "/mnt/firecuda/appdata"
+    assert TEST_HOST_CONTEXT["hostvars"]["unraid"]["container_host_appdata_root"] == "/mnt/user/appdata"
     assert len(targets) == 22
     assert {service for _, owner, service in targets if owner == "unraid"} == storage_services
     assert {service for _, owner, service in targets if owner == "plex"} == plex_services
     assert {service for _, owner, service in targets if owner == "mgt"} == controller_services
-    application_gate = config.split('discovery.relabel "application_paths_owned" {', 1)[1].split('local.file_match "applications" {', 1)[0]
-    traefik_gate = config.split('discovery.relabel "traefik_access_path_owned" {', 1)[1].split('local.file_match "traefik_access" {', 1)[0]
-    for gate in (application_gate, traefik_gate):
-        assert gate.count('action        = "keepequal"') == 1
-        assert gate.count('source_labels = ["__tmp_owner_host"]') == 1
-        assert gate.count('replacement  = sys.env("ALLOY_HOST")') == 1
-    assert "constants.hostname" not in config
-    assert "path_targets = discovery.relabel.application_paths_owned.output" in config
-    assert "path_targets = discovery.relabel.traefik_access_path_owned.output" in config
+    assert all(path.startswith("/host/rootfs/mnt/user/appdata/") for path, owner, _ in targets if owner == "unraid")
+    assert all("/mnt/firecuda/appdata" not in path for path, _, _ in targets)
+    assert_owned_file_match_gates(config)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(mutate_unwired_applications, id="unwired-applications"),
+        pytest.param(mutate_unwired_traefik_access, id="unwired-traefik-access"),
+        pytest.param(mutate_swapped_file_match_gates, id="swapped-gated-outputs"),
+    ],
+)
+def test_alloy_host_gate_assertion_rejects_unwired_or_misplaced_file_matchers(mutate):
+    config = render_controller_alloy(shared_appdata_root=True)
+    assert_owned_file_match_gates(config)
+    mutated = mutate(config)
+    assert mutated != config
+    with pytest.raises(AssertionError):
+        assert_owned_file_match_gates(mutated)

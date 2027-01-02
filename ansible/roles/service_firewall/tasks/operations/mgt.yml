@@ -15,6 +15,7 @@
   ansible.builtin.set_fact:
     services_controller_host: "{{ groups[services_controller_inventory_group][0] }}"
     services_storage_host: "{{ groups[services_storage_inventory_group] | default([]) | first | default('unresolved-storage') }}"
+    services_legacy_worker_host: "{{ groups.get(services_legacy_worker_inventory_group, []) | first | default('') }}"
     mgt_firewall_operation: >-
       {{ 'remove' if 'mgt_firewall_remove' in ansible_run_tags else
          'rollback_binding' if 'mgt_firewall_rollback_binding' in ansible_run_tags else

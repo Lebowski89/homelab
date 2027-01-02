@@ -46,8 +46,8 @@ between populated sections.
 6. Filesystem and storage: `paths`, `copies`, `templates`, `named_volumes`,
    `volumes`, `tmpfs`.
 7. Devices, security, and resources: `devices`, `cgroup`, `cap_add`, `cap_drop`,
-   `security_opt`, `no_new_privileges`, `read_only`, `sysctls`, `shm_size`,
-   `shm_tmpfs_size`.
+   `security_opt`, `no_new_privileges`, `read_only`, `sysctls`, `pids_limit`,
+   `shm_size`, `shm_tmpfs_size`.
 8. Health: `healthcheck`, `notify_healthy`.
 9. Integrations: `traefik`, `themepark`, `postgres`. New Theme Park
    configuration belongs under `traefik.themepark`; the top-level key remains in
@@ -116,7 +116,7 @@ example:
 
   deploy:
     type: swarm
-    hosts: "{{ services_storage_host }}"
+    hosts: "{{ services_legacy_worker_host }}"
 ```
 
 A base-plus-target definition keeps all shared facts before `targets`:
@@ -139,7 +139,7 @@ example:
 
   deploy:
     type: swarm
-    hosts: "{{ services_storage_host }}"
+    hosts: "{{ services_legacy_worker_host }}"
 
   targets:
     primary:

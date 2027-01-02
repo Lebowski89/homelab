@@ -387,6 +387,8 @@ def test_real_accepted_rocky_patroni_hba_extra_renders_in_cluster_template():
     group_vars = yaml.safe_load((REPO_ROOT / "ansible/group_vars/tags_postgres.yml").read_text())
     extras = group_vars["postgres_patroni_pg_hba_extra"]
     assert "host infisical lebowski89 192.168.80.46/32 scram-sha-256" in extras
+    assert "host autobrr lebowski89 192.168.80.46/32 scram-sha-256" in extras
+    assert "host postgres lebowski89 192.168.80.46/32 scram-sha-256" in extras
     slots = PATRONI.postgres_patroni_permanent_slots(["pg95", "pg96", "pg97"])
     rendered = (
         Environment(undefined=StrictUndefined)
@@ -423,4 +425,6 @@ def test_real_accepted_rocky_patroni_hba_extra_renders_in_cluster_template():
     config = yaml.safe_load(rendered)
     hba = config["bootstrap"]["dcs"]["postgresql"]["pg_hba"]
     assert "host infisical lebowski89 192.168.80.46/32 scram-sha-256" in hba
+    assert "host autobrr lebowski89 192.168.80.46/32 scram-sha-256" in hba
+    assert "host postgres lebowski89 192.168.80.46/32 scram-sha-256" in hba
     assert "host all all 192.0.2.46/32 scram-sha-256" in hba

@@ -70,7 +70,13 @@ Use Debian/LMDE or conventional Fedora Desktop/KDE, with Python 3.12 or newer.
    Credential check mode reports missing files without prompting or writing them.
 
 6. **Set up password files and install Ansible, collections, OpenTofu and Skynet.**
-   Same command without `--check`:
+   Collection installation is offline: retain the exact locked bundle asset from
+   GitHub Releases (or an approved local copy) in
+   `~/.local/share/homelab/collection-bundles/` before running this step. See
+   [offline collection bundles](../ansible/collection-bundles.md) for the
+   asset name, verification and recovery procedure. The role verifies the
+   bundle against `ansible/requirements.lock.yml` and never falls back to
+   Galaxy. Same command without `--check`:
 
    ```bash
    ANSIBLE_CONFIG="$checkout/ansible/bootstrap.cfg" \
@@ -252,8 +258,12 @@ encrypted Vault inputs, verified SSH access and the password-file paths under
 `~/.config/homelab/` (`.ansible_become_pass` and `.ansible_vault_pass`). Preserve
 HTTPS secret-store access and SSH host-key verification.
 
-OpenTofu infrastructure/state operations remain blocked until an authoritative
-shared state location and the required private state/variable handoff are resolved.
+Gate B preparation captured the authoritative local state and private inputs on
+Blacktop (`terraform/netbox`, Proxmox roots and `terraform/technitium/internal-dns`)
+and produced read-only drift plans. OpenTofu provider/state mutations remain
+blocked until the reviewed Gate B changes and any explicit private inventory
+refresh are approved; follow
+[Rocky NetBox and OpenTofu reconciliation](../rocky-migration/rocky-netbox-opentofu-reconciliation.md).
 
 
 ## Deploy or recover NetBox
@@ -264,10 +274,13 @@ Create the local inventory once on each machine (the populated file is gitignore
 cp -n ansible/inventory/netbox-bootstrap.yml.sample ansible/inventory/netbox-bootstrap.yml
 ```
 
-Edit that file: replace both IP placeholders with mgt's verified numeric SSH and
-LAN addresses, and check the SSH port. Keep the inventory hostname `mgt`.
+Edit that file: replace both IP placeholders with the retained controller's
+verified numeric SSH and LAN addresses, and check the SSH port. Keep the
+inventory hostname `rocky`. The sample preserves the accepted controller
+appdata and data roots (`/mnt/firecuda/appdata` and `/mnt/matrix/data`).
 
-With Skynet installed from this branch, run from mgt or an operator workstation:
+With Skynet installed from this branch, run from the controller or an operator
+workstation:
 
 ```bash
 skynet run netbox deploy
@@ -275,11 +288,12 @@ skynet run netbox recreate
 ```
 
 NetBox commands automatically use `ansible/inventory/netbox-bootstrap.yml` and
-SSH to mgt, even when NetBox is down. They retain `host_vars/mgt.yml`, reuse the
-NetBox role's UID/GID, application paths and timezone defaults, and read the
-frontend domain/port from `api_endpoint` in your existing `ansible/netbox.yml`
-without loading its inventory plugin or calling its API. Existing host overrides
-take precedence over those defaults.
+SSH to the controller, even when NetBox is down. They retain
+`host_vars/rocky.yml`, reuse the NetBox role's UID/GID, the accepted application
+paths and timezone defaults, and read the frontend domain/port from
+`api_endpoint` in your existing `ansible/netbox.yml` without loading its
+inventory plugin or calling its API. Existing host overrides take precedence
+over those defaults.
 
 After validating the single remote application target, recovery uses that host
 as the controller identity for protection inspection. The installed firewall
@@ -290,9 +304,10 @@ run before recreation.
 
 Keep `ansible/group_vars/all/vault/netbox.yml` encrypted. Skynet loads that file
 with its configured `VAULT_PASS_FILE`; no second credentials file or duplicated
-application settings are needed. Configure verified SSH access to mgt and
-the existing become/Vault password files first. Other application Vault files
-and Infisical are not loaded. Ordinary managed-host commands still use NetBox.
+application settings are needed. Configure verified SSH access to the retained
+controller and the existing become/Vault password files first. Other
+application Vault files and Infisical are not loaded. Ordinary managed-host
+commands still use NetBox.
 
 `recreate` preserves persistent data; it does not repair or clear damaged Valkey
 files. Refresh an older installed Skynet wrapper from this branch before using

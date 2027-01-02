@@ -21,8 +21,9 @@ Availability dashboard provides the operational view.
   recorded worker workload and re-renders Prometheus with
   `prometheus_haproxy_worker_scrape_enabled=true`; the `haproxy` job then
   restores the worker target (`haproxy:8405` on Docker Swarm, or
-  `prometheus_worker_metrics_address` with `instance: haproxy:8405` on
-  Podman). The opt-in is false by default.
+  `prometheus_worker_metrics_address`, resolved from the retained legacy
+  worker host with `instance: haproxy:8405`, on Podman). The opt-in is false
+  by default.
 - PostgreSQL exporter targets come from the `tags_postgres` inventory group.
 - Patroni REST metrics targets come from the same `tags_postgres` inventory
   group and expose role, member state, streaming state, and WAL position.

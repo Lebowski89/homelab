@@ -85,8 +85,9 @@ skynet run netbox recreate           # Recreate using static bootstrap inventory
 skynet limit pve1 bootstrap tailscale
 ```
 
-NetBox operations use `ansible/inventory/netbox-bootstrap.yml` and the existing
-encrypted NetBox Vault file without requiring its API. See
+NetBox operations use the static retained-controller inventory
+`ansible/inventory/netbox-bootstrap.yml` and the existing encrypted NetBox Vault
+file without requiring its API. See
 [workstation setup](workstation-setup.md#deploy-or-recover-netbox) for prerequisites.
 
 Tailscale bootstrap uses the selected guest mapping in `ansible/host_vars/pve1.yml`.

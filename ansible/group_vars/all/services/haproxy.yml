@@ -30,6 +30,7 @@ haproxy:
     handler: haproxy
   targets:
     workers:
+      enabled: false # Production database and monitoring traffic use the replacement endpoints.
       tags:
         - docker-workers
         - haproxy-workers
@@ -67,11 +68,11 @@ haproxy:
         type: swarm
         mode: global
         profile: careful
-        hosts: "{{ services_storage_host }}"
+        hosts: "{{ services_legacy_worker_host }}"
         constraints:
           - node.labels.haproxy == true
           - "node.labels.ansible_host != {{ services_controller_host }}"
-          - "node.labels.ansible_host == {{ services_storage_host }}"
+          - "node.labels.ansible_host == {{ services_legacy_worker_host }}"
     mgt:
       runtime: podman
       tags:
@@ -90,10 +91,14 @@ haproxy:
           external: false
       ports:
         postgres:
+          exposure: private
+          callers: postgres_clients
           published: 5432
           target: 5432
           host_ip: "{{ local_ip }}"
         metrics:
+          exposure: private
+          callers: [prometheus]
           host_ip: "{{ local_ip }}"
           published: 18405
           target: 8405

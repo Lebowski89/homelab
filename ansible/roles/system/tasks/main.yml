@@ -43,6 +43,22 @@
       tags: [system, system_storage, system_storage_boot]
   tags: [system, system_storage, system_storage_boot]
 
+- name: System | Configure isolated optional daily-use ZFS boot import and mount sequencing
+  when: system_storage_optional_boot_enabled
+  ansible.builtin.include_tasks:
+    file: storage_optional_boot.yml
+    apply:
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
+
+- name: System | Retire disabled optional daily-use ZFS boot automation
+  when: not system_storage_optional_boot_enabled
+  ansible.builtin.include_tasks:
+    file: storage_optional_boot_retire.yml
+    apply:
+      tags: [system, system_storage, system_storage_boot]
+  tags: [system, system_storage, system_storage_boot]
+
 - name: System | Correct the nfsd configuration location when declared
   when: system_storage_nfsd_settings | length > 0
   ansible.builtin.include_tasks:

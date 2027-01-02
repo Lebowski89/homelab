@@ -174,18 +174,40 @@ def validate_policy(policy, require_verified=True):
         raise ValueError("callers must be a mapping")
     ports = set()
     required = set()
+    bridge_owners = {}
     for endpoint in endpoints:
         port = endpoint.get("port")
         if not integer(port) or not 1 <= port <= 65535 or port in ports:
-            raise ValueError("active endpoint ports must be unique TCP ports")
+            raise ValueError("active endpoint ports must be unique")
         ports.add(port)
         names = endpoint.get("callers")
-        if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
-            raise ValueError("each endpoint needs its declared callers")
-        required.update(names)
         ingress = endpoint.get("ingress", [])
         if not isinstance(ingress, list):
             raise ValueError("endpoint ingress must be a list of interface/CIDR sources")
+        if not isinstance(names, list) or any(not isinstance(name, str) or not name for name in names) or not (names or ingress):
+            raise ValueError("each endpoint needs its declared callers or ingress sources")
+        protocol = endpoint.get("protocol", "tcp")
+        bridge = endpoint.get("bridge")
+        if not (protocol == "tcp" or (protocol == "udp" and bridge)):
+            raise ValueError("the endpoint protocol must be TCP or ingress-only UDP")
+        if bridge is not None:
+            service = endpoint.get("service")
+            if (
+                not isinstance(bridge, str)
+                or not NAME.fullmatch(bridge)
+                or len(bridge) > 15
+                or bridge == "lo"
+                or not isinstance(service, str)
+                or not NAME.fullmatch(service)
+                or names
+                or not ingress
+            ):
+                raise ValueError("a dedicated bridge requires nonempty ingress and a unique service owner")
+            if bridge_owners.setdefault(bridge, service) != service:
+                raise ValueError("a dedicated ingress bridge cannot be shared by services")
+        elif not names:
+            raise ValueError("ingress-only publications require a dedicated bridge")
+        required.update(names)
         seen_ingress = set()
         for source in ingress:
             if not isinstance(source, dict) or set(source) != {"interface", "cidr"}:
@@ -193,6 +215,8 @@ def validate_policy(policy, require_verified=True):
             interface, cidr = source["interface"], source["cidr"]
             if not isinstance(interface, str) or not NAME.fullmatch(interface) or len(interface) > 15:
                 raise ValueError("endpoint ingress interface is invalid")
+            if bridge and interface in {"lo", bridge}:
+                raise ValueError("dedicated bridge ingress requires an external interface")
             if not isinstance(cidr, str):
                 raise ValueError("endpoint ingress cidr must be a normalized CIDR string")
             try:
@@ -767,33 +791,53 @@ def desired_rules(policy, family, addresses, callers):
         }
     )
     rules = {chain: [["-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"]] for table in OWNED.CHAINS.values() for chain in table}
+    bridges = set()
     for endpoint in policy["endpoints"]:
         port = str(endpoint["port"])
-        native = ["-p", "tcp", "-m", "addrtype", "--dst-type", "LOCAL", "--dport", port]
-        original = [["-p", "tcp", "-m", "conntrack", "--ctdir", "ORIGINAL", "--ctorigdst", ip, "--ctorigdstport", port] for ip in locals_]
+        protocol = endpoint.get("protocol", "tcp")
+        native = ["-p", protocol, "-m", "addrtype", "--dst-type", "LOCAL", "--dport", port]
+        original = [
+            ["-p", protocol, "-m", "conntrack", "--ctdir", "ORIGINAL", "--ctorigdst", ip, "--ctorigdstport", port] for ip in locals_
+        ]
         identities = [binding for name in endpoint["callers"] for binding in callers[name]]
         ingress = []
         for source in endpoint.get("ingress", []):
             network = ipaddress.ip_network(source["cidr"])
             if network.version == family:
                 ingress.append(["-i", source["interface"], "-s", str(network)])
+        bridge = endpoint.get("bridge")
+        forward = original
+        if bridge:
+            bridges.add(bridge)
+            forward = [match + ["-o", bridge] for match in original]
         for chain, matches, local in [
             ("SKY-MGT-PRE", [native], False),
             ("SKY-MGT-OUT", [native], True),
             ("SKY-MGT-IN", [native] + original, False),
-            ("SKY-MGT-FWD", original, False),
+            ("SKY-MGT-FWD", forward, False),
             ("SKY-MGT-LOCAL", [native] + original, True),
         ]:
             for match in matches:
                 if not local:
-                    rules[chain].append(["-i", "lo"] + match + ["-j", "RETURN"])
+                    if not bridge:
+                        rules[chain].append(["-i", "lo"] + match + ["-j", "RETURN"])
                     for source in ingress:
-                        rules[chain].append(source + match + ["-j", "RETURN"])
+                        # Dedicated bridge publications have no native
+                        # container firewall accept for NEW inbound DNAT.
+                        # The exact original-tuple match is the complete
+                        # allow decision on the forward path.
+                        verdict = "ACCEPT" if chain == "SKY-MGT-FWD" and bridge else "RETURN"
+                        rules[chain].append(source + match + ["-j", verdict])
                 for binding in identities:
                     identity = caller_match(binding, family, local)
                     if identity is not None:
                         rules[chain].append(identity + match + ["-j", "RETURN"])
                 rules[chain].append(match + ["-j", "DROP"])
+    for bridge in sorted(bridges):
+        # Connections routed straight to the dedicated bridge lack a managed
+        # original destination tuple. Replies to outbound flows returned above.
+        for chain in ["SKY-MGT-FWD", "SKY-MGT-LOCAL"]:
+            rules[chain].append(["-o", bridge, "-j", "DROP"])
     for entry in policy.get("egress", []):
         port = str(entry["port"])
         identities = [binding for name in entry["callers"] for binding in callers.get(name, [])]

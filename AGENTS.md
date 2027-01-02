@@ -40,7 +40,7 @@ All agents must:
 
 ## Implementation Agents
 
-Implementation agents include Codex and other agents that edit files or execute repository commands.
+Implementation agents include coding agents and other automated assistants that edit files or execute repository commands.
 
 Implementation agents must:
 
@@ -49,12 +49,35 @@ Implementation agents must:
 * Do not broaden focused work into a repository-wide cleanup, migration, rename, formatting pass, or redesign.
 * Do not silently fix unrelated findings. Report them separately.
 * Inspect the relevant implementation, tests, documentation, configuration, and recent history before editing.
-* Preserve unrelated user-owned modifications and untracked files.
 * Validate before mutating whenever practical.
 * Stop and explain when the requested change conflicts with an established architecture or safety boundary.
 * Do not describe an incomplete phase as complete.
 
+### Worktree, Working-Tree, and Agent Orchestration Safety
+
+These rules apply to lead agents, implementation agents, and review agents.
+
+* Require isolated Git worktrees for delegated implementation, with one designated implementation writer per worktree.
+* Before starting work or editing, verify repository identity, branch, base revision, working directory, working-tree state, relevant diff, recent history, file ownership, and agent/session context; prefer fresh sessions for unrelated projects where practical.
+* Treat existing modifications and untracked files as user-owned; preserve unrelated work and previous recovery artifacts; stop and explain if requested work overlaps existing modifications with unclear ownership.
+* Never use destructive Git commands such as:
+
+```text
+git reset --hard
+git clean
+git checkout --
+git restore .
+```
+
+  Do not use broad restore, checkout, formatting, or replacement operations when targeted changes are sufficient.
+* Maintain persistent checkpoints, mutation journals, and safe handovers in local private state outside Git for substantial or multi-stage tasks.
+* Fail closed when task delivery, ownership, or execution state is ambiguous; never automatically resubmit a potentially delivered task without reconciliation.
+* Require independent implementation review and consolidated correction passes; avoid endless agent-to-agent review loops.
+* When local orchestration tooling is configured, use its supported delegation and session lifecycle mechanisms without bypassing safeguards; keep ordinary repository contributions independent of specific commercial tools, and keep local installation paths, session IDs, workstation names, and wrapper internals out of repository content.
+
 ### Live-System Safety
+
+Ordinary read-only repository inspection and read-only GitHub operations (such as reading pull requests, diffs, comments, reviews, labels, or checking CI status) within an authorised development task do not constitute live infrastructure access. Repository writes and GitHub mutations (commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, resolve review threads), SSH access, production APIs, remote Ansible check mode, disposable infrastructure rehearsal, and production mutations or commissioning require explicit authorisation for the current task. The sole standing exception is the narrow authorisation for the lead implementation agent to reply to and resolve authentic CodeRabbit-authored inline review threads on pull requests within its currently authorised task, as defined in `Standing Authorisation: CodeRabbit Inline Review Threads` below and in `docs/coderabbit-review-automation.md`; all other repository writes, GitHub mutations (including merges, human-authored review threads, and unrelated pull requests), production access, and deployment remain subject to explicit authorisation.
 
 Unless explicitly authorised for the current task, implementation agents must not:
 
@@ -64,7 +87,23 @@ Unless explicitly authorised for the current task, implementation agents must no
 * Run `tofu plan`, `tofu apply`, `tofu destroy`, imports, state operations, or provider upgrades.
 * Create, retrieve, rotate, display, validate, or test real secrets.
 * Delete, reset, clean, overwrite, or otherwise discard user-owned working-tree changes.
-* Commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, or resolve review threads unless explicitly requested.
+* Commit, amend, rebase, merge, push, force-push, open or modify a pull request, reply to reviews, or resolve review threads unless explicitly requested, except for the narrow standing authorisation in `Standing Authorisation: CodeRabbit Inline Review Threads` below and `docs/coderabbit-review-automation.md`, which applies only to the lead implementation agent replying to and resolving authentic CodeRabbit-authored inline review threads on pull requests within its currently authorised task.
+
+Authorisation is tiered, and none of tiers 2–4 is implicitly authorised by a request for repository implementation:
+
+1. Repository-only assessment and offline testing.
+2. Read-only live-system inspection.
+3. Disposable infrastructure rehearsal.
+4. Production mutation and commissioning.
+
+* SSH access, remote API calls, and remote Ansible check mode require current-task authorisation.
+* An available credential does not constitute operational permission.
+* Git worktree isolation is a development boundary, not an operating-system or infrastructure sandbox.
+* Production operations and commissioning must remain separately authorised; merged repository changes do not imply commissioned production configuration.
+* Destructive commands, recursive deletion, broad filesystem traversal, and storage discovery require particular care and must never be used speculatively.
+* Existing backup repositories, snapshots, recovery points, and rollback artifacts must be preserved.
+* Storage operations must use positively verified pool, dataset, device, and mount identities; destructive or stateful tests must use positively verified disposable targets.
+* Successful static or offline validation does not prove live operational acceptance.
 
 Repository-only validation is allowed.
 
@@ -72,32 +111,36 @@ Ansible syntax checks must use a localhost-only or otherwise non-live inventory.
 
 OpenTofu formatting and offline validation are allowed when the directory is already initialised and the commands will not contact providers or alter state.
 
-### Working-Tree Safety
+### Standing Authorisation: CodeRabbit Inline Review Threads
 
-Before editing, implementation agents should:
+The lead implementation agent has standing authorisation to reply to and resolve authentic CodeRabbit-authored inline review threads on pull requests within its currently authorised task, using existing authorised GitHub access only. This standing authorisation does not introduce new credentials, permissions, or automation. It does not authorise merges, commits, pushes, opening or modifying pull requests, human-authored review threads, unrelated GitHub mutations, production access, or deployment; all of those continue to require explicit current-task authorisation. The full workflow is documented in `docs/coderabbit-review-automation.md`.
 
-1. Inspect the current branch and working-tree state.
-2. Inspect the relevant diff.
-3. Inspect recent history for the affected implementation.
-4. Identify which files belong to the requested phase.
-5. Treat existing modifications and untracked files as user-owned.
+* Assess every CodeRabbit finding independently against the current implementation, repository conventions, and tests; automated review findings are not automatically authoritative.
+* Consolidate actionable findings into a bounded correction pass rather than iterative per-comment churn or endless review loops.
+* After fixes have been committed and pushed with appropriate authorisation, independently verify them against the actual remote pull request head.
+* Before mutating any thread, verify pull request identity (it belongs to the current authorised task), authentic CodeRabbit thread authorship, the current remote pull request head, and unresolved state.
+* Avoid duplicate replies and reconcile ambiguous API outcomes (timeouts, network failures, 5xx responses, partial state) against actual remote state before retrying.
+* Reply directly to each addressed thread with a concise explanation, the relevant commit SHA, and genuine validation evidence, then resolve the thread.
+* Findings that are demonstrably incorrect or already addressed may also be explained directly on the thread with concrete verification evidence and resolved following independent verification.
+* Do not resolve findings solely because they are outdated, minor, inconvenient, or preventing merge. Leave uncertain, deferred, disputed, unverified, security-critical, or outstanding correctness findings open for operator assessment.
+* Do not resolve human-authored review threads without explicit operator authorisation.
+* Preserve the existing CodeRabbit review-request automation, per-pull-request and global cooldowns, retry budgets, and no-polling policy; do not automatically request another CodeRabbit review after resolving threads.
+* Report thread-resolution actions (threads replied to and resolved, and any threads left open for operator assessment) in the Implementation Completion Report.
 
-Never use destructive Git commands such as:
+### Storage Ownership and Skynet Boundaries
 
-```text
-git reset --hard
-git clean
-git checkout --
-git restore .
-```
+See `docs/rocky-storage-daily-use.md` and `docs/rocky-migration/rocky-storage-preparation.md`.
 
-Do not use broad restore, checkout, formatting, or replacement operations when targeted changes are sufficient.
-
-If requested work overlaps an existing modification and the intended ownership is unclear, stop and explain the conflict before editing.
+* The core boot sequencer (`skynet-storage-boot.service`) manages reviewed core pools only and rejects `skynet` and `phase1rocky`.
+* Optional daily-use storage uses the separate timer-isolated optional boot path (`docs/rocky-storage-daily-use.md`) and must never block core boot.
+* Do not use force-import (`zpool import -f`), broad device discovery (`zpool import -a` or full `/dev/disk/by-id` scans), automatic pool retirement, or undocumented changes to live storage properties (`zfs set` / `zpool set`).
+* Distinguish the `skynet` operator CLI from the ZFS pool named `skynet`.
+* The `skynet` pool and `skynet/skynetz1` dataset contain important persistent data and require explicit, narrowly scoped operator authorisation for access or operational changes.
+* Do not treat `skynet` as permanently offline, permanently read-only, or abandoned; its intended day-to-day accessibility remains an operator-approved operational objective.
 
 ## Review Agents
 
-Review agents include CodeRabbit and other agents that analyse pull requests without implementing the changes themselves.
+Review agents include automated review services and other agents that analyse pull requests or changes without implementing them.
 
 Review agents must review every changed line and the directly affected behaviour for:
 
@@ -136,9 +179,18 @@ Review agents should be thorough, but they must not:
 * Infer live-system behaviour from static tests alone.
 * Assume that OpenTofu provisioning implies exclusive ownership of ongoing guest configuration.
 
+Review findings are assessed on concrete impact and repository evidence; automated review findings are not automatically authoritative. Prefer consolidated correction passes. Automated review requests, rate-limit policy, and the standing review-thread handling workflow (including independent assessment and verification before replying to or resolving CodeRabbit inline threads) must follow `docs/coderabbit-review-automation.md`.
+
 Genuinely unrelated or pre-existing findings may be reported separately as non-blocking observations when they are important, but they must not be presented as required changes for the current pull request.
 
 ## Architecture Boundaries
+
+### Platform and Runtime Overview
+
+* Rocky Linux is the primary storage and application controller (see `docs/rocky-migration/rocky-final-reboot-acceptance.md`).
+* Containerised workloads predominantly run as rootless Podman Quadlets (`docs/podman-services.md`, `docs/container-runtimes.md`); Docker support remains active where explicitly declared with `runtime: docker`, preserving legacy compatibility and rollback guidance.
+* Host-installed catalogue applications use `native_services` with `runtime: native` (see `docs/ansible/native-services.md`).
+* Ownership remains clearly separated across `service_common`, `service_prepare`, `docker_services`, `podman_services`, `native_services`, the firewall roles (`service_firewall`, `mgt_firewall`, `worker_backend_firewall`), NetBox inventory, OpenTofu provisioning versus Ansible in-guest configuration, Infisical secret boundaries, and the established backup, monitoring and storage roles (`docs/application-state-backups.md`, `docs/postgresql-logical-backups.md`, `docs/availability-monitoring.md`, `docs/central-logging.md`).
 
 ### `service_common`
 
@@ -206,6 +258,15 @@ Do not rely on generic facts surviving implicitly across separate role invocatio
 
 Values, secrets, declarations, or state from one service must never satisfy another service.
 
+### Native Services (`native_services`)
+
+See `docs/ansible/native-services.md`.
+
+* Native declarations use explicit `runtime: native` with `native.application`, typed `native.config`, `native.update_policy`, and `deploy.hosts` placement.
+* Each application records ownership in `/var/lib/native_services/<application>.json`.
+* Removal is non-recursive and retains persistent data and packages.
+* Protected native endpoints and callers are blocked until a verified host-listener identity adapter exists.
+
 ### PostgreSQL
 
 Common PostgreSQL preparation may:
@@ -229,8 +290,8 @@ Host addressing should use explicit configuration or NetBox inventory data.
 
 ## Service Definitions and Compatibility
 
-* Maintain one canonical service definition rather than separate Docker and Podman copies.
-* Use `runtime: docker` or `runtime: podman` to select the runtime adapter.
+* Maintain one canonical service definition rather than separate runtime-specific copies.
+* Every base service must declare exactly one supported runtime: `runtime: docker`, `runtime: podman`, or `runtime: native`. There is no implicit Docker default. Container portability applies across Docker and Podman; native targets follow `docs/ansible/native-services.md`.
 * Follow `docs/service-definition-style.md` for the canonical immediate key order in base service and target mappings, and always keep `targets` last.
 * For a portable service, changing only the runtime should preserve its intended:
 
@@ -312,9 +373,8 @@ Check-mode behaviour must use generic declaration-driven mechanisms rather than 
 
 ## Secrets and Sensitive Data
 
-* Never place secret values in repository files.
-* Never place secret values in test fixtures.
-* Never expose secret values in logs, diffs, assertions, failure messages, or debug output.
+* Never place or disclose credentials, secrets, personal photographs, private file inventories, or sensitive operational information in repository files, test fixtures, AI prompts, agent delegation messages, handover bundles, checkpoints, mutation journals, logs, diffs, assertions, failure messages, debug output, or artifacts.
+* Synthetic, non-sensitive test fixtures remain permissible.
 * Never pass secret values through command arguments that may be visible in process listings.
 * Tasks that carry, derive, materialise, or reference secret values must use:
 
@@ -464,12 +524,77 @@ For infrastructure and network changes, include relevant coverage for:
 * generated configuration consumption;
 * idempotent present and absent states.
 
-Run the relevant focused checks first, then the complete repository unit suite when practical.
+### Test Lifecycle and Retention
+
+Permanent regression coverage is distinct from temporary engineering validation.
+Temporary tests, probes, fixtures, diagnostics, and rehearsals used to investigate
+a defect, validate a migration, establish a hypothesis, or prove a transition do
+not automatically belong in the permanent suite.
+
+A test should normally remain permanent when it:
+
+* protects a supported operating contract;
+* prevents a demonstrated defect that could recur;
+* protects data integrity, security, privacy, recovery, or an important failure boundary;
+* verifies maintained compatibility;
+* exercises behaviour future changes could break.
+
+A test may be eligible for retirement when it:
+
+* exclusively validates a completed one-off migration whose implementation has been retired;
+* depends on a historical topology, service identity, or configuration that is no longer supported;
+* is a temporary diagnostic or acceptance experiment;
+* duplicates stronger behavioural coverage;
+* validates deliberately removed implementation machinery.
+
+Before retaining a migration-specific test, consider whether it should instead
+verify the resulting permanent operating contract.
+
+Migration implementation plans should distinguish:
+
+1. permanent operational code;
+2. temporary transition or migration code;
+3. temporary validation artifacts;
+4. permanent regression tests;
+5. rollback dependencies;
+6. explicit retirement criteria.
+
+At migration closeout, review the continued necessity of transition code and its
+tests. Temporary validation artifacts must be stored in task-owned private
+workspace locations where appropriate, with useful non-sensitive validation
+evidence retained.
+
+Agents must not weaken assertions, delete useful regression coverage, demote
+tests, or remove compatibility solely to improve CI timings; removing permanent
+guards requires a documented reason and independent review.
+
+Agents must not add tests merely to mirror implementation text, task names,
+declarative values, or a particular implementation choice unless enforcing a
+concrete operating or safety contract. Prefer the smallest meaningful set of
+behavioural tests with representative parameterisations; test count is not a
+quality metric. Prefer focused tests for narrow changes and complete regression
+coverage when shared behaviour, security, compatibility, recovery, or safety
+boundaries change. Preserve the existing unit/integration process boundary.
+
+### Temporary Workspace Safety
+
+* Allocate unique task-owned temporary directories before running validation.
+* Pass a fresh, unique, task-owned `--basetemp=<dir>` directory on every local pytest invocation; pytest clears `--basetemp` before each run.
+* Do not reuse another invocation's `--basetemp` directory or share a `--basetemp` path across invocations.
+* Do not recursively delete shared pytest roots, shared temporary directories, or unrelated agent artifacts.
+* Verify cleanup paths and ownership before deletion, and record cleanup destinations in the mutation journal.
+* Never change live configurations or production systems to compensate for an offline test failure.
+
+Run relevant focused tests first, then the fast non-integration unit suite (`python -m pytest tests/unit -m "not integration" --basetemp=<fresh-task-basetemp>`).
+
+* Run relevant integration tests according to affected behaviour, and run full regression coverage for significant shared-contract or safety-critical changes.
+* Documentation-only changes do not ordinarily require running application tests; validate Markdown/references and `git diff --check`.
+* Avoid unnecessarily rerunning the full integration suite after trivial corrections.
 
 Typical repository-only validation may include:
 
 ```text
-python -m pytest tests/unit
+python -m pytest tests/unit -m "not integration" --basetemp=<fresh-task-basetemp>
 ruff check .
 ruff format --check .
 ansible-lint <affected paths>
@@ -484,8 +609,6 @@ Use the repository's configured tooling and lint configuration.
 Do not install, upgrade, or alter dependencies merely to make validation available unless explicitly authorised.
 
 Report commands that could not run rather than claiming that they passed.
-
-Passing static checks does not prove successful live deployment.
 
 ## Generated Files and Documentation
 
@@ -511,6 +634,8 @@ A generated-file difference should only block a change when it demonstrates:
 ## Review Severity Guidance
 
 Review agents should classify findings according to their demonstrated impact.
+
+Data-loss, security, secret-handling, compatibility, and operational correctness defects remain blocking regardless of their original review classification. Minor stylistic observations must not indefinitely delay focused pull requests.
 
 ### Blocking or high priority
 
@@ -565,7 +690,8 @@ At the end of an implementation task, the implementation agent must:
 7. State whether any live host, provider, API, database, secret store, or external service was contacted.
 8. List remaining limitations and the next safe validation steps.
 9. Confirm whether anything was committed, pushed, deployed, applied, or posted to a pull request.
-10. Suggest appropriate commit titles when no commit was requested.
+10. Report any review thread-resolution actions (which CodeRabbit threads were replied to and resolved, with relevant commit SHA and validation evidence, and any threads left open for operator assessment with the reason), or confirm none were modified.
+11. Suggest appropriate commit titles when no commit was requested.
 
 Do not describe a partial implementation as finished.
 

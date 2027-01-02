@@ -191,7 +191,9 @@
       tags: [deploy, update, remove, recreate, bootstrap, drift, alloy_native, node_exporter, keepalived, technitium_native, forgejo_runner]
 
     - name: Include runtime-neutral service host contract validation
-      when: not (service_catalog_native_only | default(false))
+      when: >-
+        not (service_catalog_native_only | default(false))
+        or (ansible_run_tags | default([]) | intersect(['opentofu', 'opentofu_pve_user', 'opentofu_molecule_permissions']) | length > 0)
       ansible.builtin.include_tasks:
         file: tasks/services_host_contract.yml
         apply:

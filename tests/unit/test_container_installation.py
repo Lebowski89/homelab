@@ -1,6 +1,13 @@
 """Run actual container-role routing with the existing isolated host-operation fixture."""
 
+from pathlib import Path
+
 import pytest
+import yaml
+from jinja2 import StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
+
+ROOT = Path(__file__).resolve().parents[2]
 
 pytest_plugins = ["test_system"]
 pytestmark = pytest.mark.integration
@@ -384,3 +391,28 @@ def test_swarm_worker_join_preserves_active_default(system_run):
     assert state["swarm_availability"] == "active"
     tokens = [call["options"]["argv"] for call in calls if call["module"] == "command"]
     assert len(tokens) == 1 and tokens[0][-1] == "worker"
+
+
+def test_swarm_primary_manager_is_derived_from_manager_group_without_legacy_host():
+    source = yaml.safe_load((ROOT / "ansible/group_vars/all/docker.yml").read_text())["docker_swarm_primary_manager"]
+    render = NativeEnvironment(undefined=StrictUndefined).from_string(source).render
+    assert "mgt" not in source
+    assert render(groups={}) == ""
+    assert render(groups={"tags_swarm_manager": []}) == ""
+    assert render(groups={"tags_swarm_manager": ["primary"]}) == "primary"
+
+
+def test_swarm_rejects_missing_manager_group_before_mutation(system_run):
+    result, calls, _ = system_run(
+        role="docker",
+        tags="docker_swarm_init",
+        overrides={
+            "ansible_facts": facts("Rocky", "10.1"),
+            "docker_swarm_primary_manager": "",
+            "local_ip": "192.0.2.10",
+            "fixture_inventory_groups": ["tags_swarm"],
+        },
+    )
+    assert result.returncode != 0
+    assert "must be defined and be a member of tags_swarm_manager" in result.stdout
+    assert not any(call["module"] == "community.docker.docker_swarm" for call in calls)

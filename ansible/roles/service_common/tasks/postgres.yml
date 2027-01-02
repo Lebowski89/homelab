@@ -44,6 +44,7 @@
     - service_common_postgres_config.enable
   no_log: true
   diff: false
+  become: "{{ service_common_postgres_become_effective }}"
   community.postgresql.postgresql_db:
     login_host: "{{ service_common_postgres_config.host }}"
     login_port: "{{ service_common_postgres_config.port }}"

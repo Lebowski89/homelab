@@ -37,6 +37,8 @@ def test_default_inventory_host_resolves_local_ip_and_defaults():
 
     assert result == {
         "enable": True,
+        "client": False,
+        "startup_readiness": False,
         "databases": ["app"],
         "port": 5432,
         "user_var": "postgres_user",
@@ -108,6 +110,61 @@ def test_postgres_must_be_a_mapping(postgres):
 def test_enable_is_a_strict_boolean(enable):
     with pytest.raises(AnsibleFilterError, match=r"postgres\.enable"):
         normalize({"enable": enable})
+
+
+@pytest.mark.parametrize("client", [None, 2, -1, "", "sometimes", [], {}])
+def test_client_is_a_strict_boolean(client):
+    with pytest.raises(AnsibleFilterError, match=r"postgres\.client"):
+        normalize({"client": client})
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, True),
+        (False, False),
+        (1, True),
+        (0, False),
+        ("true", True),
+        ("TRUE", True),
+        (" yes ", True),
+        ("on", True),
+        ("1", True),
+        ("false", False),
+        ("FALSE", False),
+        (" no ", False),
+        ("off", False),
+        ("0", False),
+    ],
+)
+def test_enable_and_client_accept_documented_boolean_like_values(value, expected):
+    result = normalize({"enable": value, "client": value, "databases": ["one"]})
+    assert result["enable"] is expected
+    assert result["client"] is expected
+
+
+def test_access_only_client_requires_no_database_preparation_or_credentials():
+    result = normalize({"enable": False, "client": True}, hostvars={}, values={})
+
+    assert result["enable"] is False
+    assert result["client"] is True
+    assert result["databases"] == []
+    assert result["port"] == 5432
+    assert result["host_inventory"] == "manager"
+    assert "host" not in result
+
+
+def test_real_adminer_declaration_is_access_only_without_database_reconciliation():
+    services = {}
+    for path in sorted(SERVICES_DIR.glob("*.yml")):
+        services.update(yaml.safe_load(path.read_text()) or {})
+    adminer = service_catalog.service_catalog_merge_target(services["adminer"], None)
+    result = normalize(adminer["postgres"], hostvars={}, values={})
+
+    assert adminer["postgres"] == {"enable": False, "client": True}
+    assert result["enable"] is False
+    assert result["client"] is True
+    assert result["databases"] == []
 
 
 @pytest.mark.parametrize(
@@ -247,6 +304,67 @@ def test_adapter_reset_prevents_previous_values_satisfying_later_omitted_declara
     assert "postgres_pass" not in later_adapter_values
     with pytest.raises(AnsibleFilterError, match=r"password_var.*postgres_pass"):
         normalize(later_service["postgres"], values=later_adapter_values)
+
+
+def startup_target(postgres, *, controller="manager", hostvars=None, implicit=False):
+    return service_common.service_common_postgres_startup_target(
+        postgres,
+        controller,
+        {"manager": {"local_ip": "192.0.2.10"}, "rocky": {"local_ip": "192.0.2.46"}} if hostvars is None else hostvars,
+        implicit_startup_readiness=implicit,
+    )
+
+
+def test_startup_target_requires_explicit_rootless_opt_in_for_implicit_readiness():
+    assert startup_target({"enable": True, "databases": "app"}) == {}
+    assert startup_target({"enable": True, "databases": "app"}, implicit=True) == {"host": "192.0.2.10", "port": 5432}
+    assert startup_target({"enable": True, "databases": "app", "host_inventory": "rocky"}, implicit=True) == {
+        "host": "192.0.2.46",
+        "port": 5432,
+    }
+
+
+def test_normalization_leaves_implicit_startup_readiness_disabled_for_other_runtimes():
+    assert normalize({"enable": True, "databases": "app"})["startup_readiness"] is False
+    assert startup_target({"enable": True, "databases": "app"}) == {}
+
+
+def test_access_only_and_disabled_postgres_do_not_require_startup_readiness():
+    assert startup_target({"enable": False, "client": True}) == {}
+    assert normalize({"enable": False, "client": True}, hostvars={}, values={})["startup_readiness"] is False
+
+
+def test_explicit_startup_readiness_resolves_disabled_declaration():
+    result = startup_target(
+        {
+            "enable": False,
+            "startup_readiness": True,
+            "host": "192.0.2.46",
+            "port": 15432,
+        },
+        controller=None,
+        hostvars=None,
+    )
+    assert result == {"host": "192.0.2.46", "port": 15432}
+    assert (
+        normalize({"enable": False, "startup_readiness": True, "host": "192.0.2.46", "port": 15432}, hostvars={}, values={})[
+            "startup_readiness"
+        ]
+        is True
+    )
+
+
+@pytest.mark.parametrize("value", [None, 2, -1, "", "sometimes", [], {}])
+def test_startup_readiness_is_a_strict_boolean(value):
+    with pytest.raises(AnsibleFilterError, match=r"postgres\.startup_readiness"):
+        startup_target({"enable": True, "databases": "app", "startup_readiness": value})
+
+
+def test_startup_readiness_false_is_preserved_by_normalization():
+    result = normalize({"enable": True, "databases": "app", "startup_readiness": False})
+    assert result["enable"] is True
+    assert result["startup_readiness"] is False
+    assert startup_target({"enable": True, "databases": "app", "startup_readiness": False}) == {}
 
 
 def test_real_rocky_controller_uses_direct_system_python_postgres_context():

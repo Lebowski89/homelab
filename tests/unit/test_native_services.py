@@ -229,10 +229,12 @@ class ActionModule(ActionBase):
         enabled=None,
         limit=None,
         containers=False,
+        worker_enabled=None,
         run_all=False,
         facts=None,
         ostree=False,
         update_policy=None,
+        host_groups=None,
     ):
         host_facts = {
             "system": "Linux",
@@ -255,7 +257,7 @@ class ActionModule(ActionBase):
         }
         if "alloy" in entries:
             variables.update(
-                services_plex_host="other",
+                services_plex_host="plex" if containers else "other",
                 container_host_appdata_root="/fixture/appdata",
                 services_internal_zone="private.example.test",
                 services_private_https_port=9443,
@@ -350,15 +352,17 @@ class ActionModule(ActionBase):
             }
         }
         if containers:
+            worker_catalog = tmp_path / "group_vars/all/services/alloy.yml"
+            declaration = yaml.safe_load(worker_catalog.read_text())
+            if worker_enabled is not None:
+                declaration["alloy"]["targets"]["workers"]["enabled"] = worker_enabled
             if variables.get("fixture_two_swarm_workers"):
-                inventory["all"]["hosts"] = {"worker-two": {"ansible_connection": "local"}}
-                worker_catalog = tmp_path / "group_vars/all/services/alloy.yml"
-                declaration = yaml.safe_load(worker_catalog.read_text())
+                inventory["all"].setdefault("hosts", {})["worker-two"] = {"ansible_connection": "local"}
                 declaration["alloy"]["targets"]["workers"]["deploy"].update(
                     hosts=["other", "worker-two"],
                     constraints=["node.platform.os == linux", "node.labels.ansible_host != {{ services_controller_host }}"],
                 )
-                worker_catalog.write_text(yaml.safe_dump(declaration))
+            worker_catalog.write_text(yaml.safe_dump(declaration))
             # Exercise real catalogue selection, materialization and dispatch
             # for Alloy's Docker/Podman/native targets. Replace the container
             # preflight and adapters at their I/O boundary; never inspect a
@@ -366,11 +370,16 @@ class ActionModule(ActionBase):
             for path in (tmp_path / "group_vars/all/services").glob("*.yml"):
                 if path.stem not in {"alloy", "node_exporter"}:
                     path.unlink()
+            inventory["all"].setdefault("hosts", {})["plex"] = {
+                "ansible_connection": "local",
+                "local_ip": "192.0.2.12",
+            }
             inventory["all"]["vars"] = {
                 **variables,
                 "services_controller_inventory_group": "fixture_controller",
-                "services_storage_inventory_group": "fixture_storage",
-                "services_plex_host": variables.get("services_plex_host", "other"),
+                "services_storage_inventory_group": "fixture_controller",
+                "services_legacy_worker_inventory_group": "fixture_storage",
+                "services_plex_host": "plex",
                 "services_log_root": "/fixture/logs",
                 "services_public_zone": "public.example.test",
                 "services_internal_zone": "private.example.test",
@@ -425,6 +434,8 @@ class ActionModule(ActionBase):
                         ]
                     )
                 )
+        for group in host_groups or []:
+            inventory["all"]["children"].setdefault(group, {"hosts": {}})["hosts"].setdefault(selected_host, {})
         inv = tmp_path / "inventory.yml"
         inv.write_text(yaml.safe_dump(inventory))
         play = {**deepcopy(source_play), "tasks": deepcopy(selected_tasks)}
@@ -765,15 +776,33 @@ def test_configured_disabled_native_check_needs_no_container_inventory(native_ru
 
 
 @pytest.mark.parametrize("action", ["drift", "bootstrap"])
-def test_broad_container_actions_do_not_dispatch_native_installations(native_run, action):
+@pytest.mark.parametrize("worker_enabled", [False, True])
+def test_broad_container_actions_do_not_dispatch_native_installations(native_run, action, worker_enabled):
     result, calls = native_run(
-        ["alloy"], action=action, containers=True, run_all=True, overrides={"alloy_native_loki_url": "{{ must_not_materialize_native }}"}
+        ["alloy"],
+        action=action,
+        containers=True,
+        worker_enabled=worker_enabled,
+        run_all=True,
+        overrides={"alloy_native_loki_url": "{{ must_not_materialize_native }}"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
     adapters = [call["options"] for call in calls if call["module"] == "container_adapter"]
-    assert {call["runtime"] for call in adapters} == {"docker", "podman"}
-    assert len(adapters) == 2 and all(call["action"] == action for call in adapters)
+    assert {call["runtime"] for call in adapters} == ({"docker", "podman"} if worker_enabled else {"podman"})
+    assert len(adapters) == (2 if worker_enabled else 1) and all(call["action"] == action for call in adapters)
     assert {call["module"] for call in calls} == {"setup", "container_preflight", "container_adapter"}
+
+
+def test_retired_alloy_worker_removal_still_dispatches_to_the_swarm_manager(native_run):
+    result, calls = native_run(["alloy:workers"], action="remove", containers=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    adapters = [call for call in calls if call["module"] == "container_adapter"]
+    assert len(adapters) == 1
+    worker = adapters[0]
+    assert worker["host"] == "selected"
+    assert worker["options"]["runtime"] == "docker" and worker["options"]["action"] == "remove"
+    assert worker["options"]["deploy"]["hosts"] == ["other"]
+    assert not any(call["module"] in {"template", "systemd_service"} for call in calls)
 
 
 def test_explicit_native_drift_fails_before_materialization_and_host_work(native_run):
@@ -823,6 +852,7 @@ def test_swarm_dispatch_under_limit_keeps_full_placement_on_manager(native_run):
     result, calls = native_run(
         [],
         containers=True,
+        worker_enabled=True,
         run_all=True,
         action="drift",
         limit="selected",
@@ -1180,7 +1210,34 @@ def test_runner_check_mode_validates_dedicated_vm_without_authentication_or_inst
     if allowed:
         assert "Would manage homelab-ci/homelab-ci" in result.stdout
     else:
-        assert "dedicated Rocky 10 controller VM" in result.stdout
+        assert "dedicated Rocky 10 runner VM" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("overrides", "host_groups", "accepted"),
+    [
+        ({"services_controller_host": "rocky"}, ["tags_opentofu_managed"], True),
+        ({}, ["tags_service_controller"], False),
+        ({"services_controller_inventory_group": "fixture_controllers"}, ["fixture_controllers"], False),
+        ({"services_controller_host": "rocky"}, ["tags_workstation"], False),
+        ({"services_controller_host": "rocky"}, ["device_roles_hypervisor"], False),
+        ({"services_controller_host": "rocky"}, ["tags_haproxy"], False),
+        ({"services_controller_host": "rocky"}, ["tags_dns"], False),
+    ],
+)
+def test_runner_guard_uses_controller_and_inventory_roles_not_legacy_hostnames(native_run, overrides, host_groups, accepted):
+    facts = rpm_alloy_facts("Rocky", "10.2") | {"virtualization_role": "guest", "virtualization_type": "kvm"}
+    result, calls = native_run(
+        ["forgejo_runner"],
+        check=True,
+        account=False,
+        facts=facts,
+        overrides=overrides,
+        host_groups=host_groups,
+    )
+    assert (result.returncode == 0) is accepted, result.stdout + result.stderr
+    if not accepted:
+        assert "dedicated Rocky 10 runner VM" in result.stdout
 
 
 @pytest.mark.parametrize("busy", [False, True])

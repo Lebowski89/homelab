@@ -10,7 +10,7 @@
 
 | Field                | Value           |
 |--------------------- |-----------------|
-| Readme update        | 2026/12/24 |
+| Readme update        | 2026/12/29 |
 
 
 
@@ -188,7 +188,7 @@ rechecking stopped runtime identities could block their replacements. |
 
 | Name | Module | Has Conditions | Comments |
 | ---- | ------ | -------------- | -------- |
-| Service common PostgreSQL ¦ Resolve the controller's operator setting | ansible.builtin.set_fact | False |  |
+| Service common PostgreSQL ¦ Resolve the controller's execution settings | ansible.builtin.set_fact | False |  |
 | Service common PostgreSQL ¦ Validate operator selection | ansible.builtin.assert | False |  |
 | Service common PostgreSQL ¦ Verify the prepared controller context before lifecycle changes | block | True |  |
 | Service common PostgreSQL ¦ Inspect the existing operator installation | ansible.builtin.stat | False |  |

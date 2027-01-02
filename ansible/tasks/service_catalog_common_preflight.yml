@@ -106,7 +106,8 @@
       {{ (service_catalog_materialized_service.config | service_common_requirements_metadata(service_common_name))
          | combine({'operational_requirements': {
            'acl': [],
-           'ownership_transition': (service_catalog_materialized_service.config.operational_requirements | default({})).ownership_transition | default(false)
+           'ownership_transition': (service_catalog_materialized_service.config.operational_requirements | default({})).ownership_transition | default(false),
+           'restored_data': (service_catalog_materialized_service.config.operational_requirements | default({})).restored_data | default(false)
          }}) if (service_firewall_lifecycle_plan | default({})).managed | default(false)
          else service_catalog_materialized_service.config | service_common_requirements_metadata(service_common_name) }}
     service_common_name: >-

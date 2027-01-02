@@ -27,23 +27,38 @@ unifi:
       external: false
       name: unifi
       driver: bridge
+      bridge_interface: unifi-br0
       enable_ipv6: true
   ports:
     ## UniFi OS Server GUI/API
     gui:
+      exposure: private
+      ingress: &trusted_lan
+        - interface: eth0
+          cidr: "{{ services_lan_cidr }}"
+      host_ip: "{{ local_ip }}"
       published: 11443
       target: 443
     ## Device and application communication
     communication:
+      exposure: private
+      ingress: *trusted_lan
+      host_ip: "{{ local_ip }}"
       published: 8080
       target: 8080
     ## STUN for device adoption and communication (also required for Remote Management)
     stun:
+      exposure: private
+      ingress: *trusted_lan
+      host_ip: "{{ local_ip }}"
       published: 3478
       target: 3478
       protocol: udp
     ## Device discovery during adoption
     adoption:
+      exposure: private
+      ingress: *trusted_lan
+      host_ip: "{{ local_ip }}"
       published: 10003
       target: 10003
       protocol: udp
@@ -150,36 +165,43 @@ unifi:
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/unifi-os/persistent"
       target: /persistent
       read_only: false
+      selinux: private
     var_log:
       type: bind
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/unifi-os/var-log"
       target: /var/log
       read_only: false
+      selinux: private
     data:
       type: bind
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/unifi-os/data"
       target: /data
       read_only: false
+      selinux: private
     srv:
       type: bind
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/unifi-os/srv"
       target: /srv
       read_only: false
+      selinux: private
     var_lib_unifi:
       type: bind
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/unifi-os/var-lib-unifi"
       target: /var/lib/unifi
       read_only: false
+      selinux: private
     var_lib_mongodb:
       type: bind
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/unifi-os/var-lib-mongodb"
       target: /var/lib/mongodb
       read_only: false
+      selinux: private
     rabbitmq:
       type: bind
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/unifi-os/etc-rabbitmq-ssl"
       target: /etc/rabbitmq/ssl
       read_only: false
+      selinux: private
   tmpfs:
     - /run:exec
     - /run/lock
@@ -197,6 +219,7 @@ unifi:
   # RUNTIME/LIFECYCLE
   ################################
   no_new_privileges: false
+  pids_limit: 65536
   deploy:
     type: container
     hosts: "{{ services_controller_host }}"

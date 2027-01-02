@@ -126,6 +126,7 @@ forgejo:
     execution:
       mode: rootless
       host_user: podman-forgejo
+      host_id: 1004
       # These are the official image's container IDs, mapped to the service account.
       userns:
         mode: keep-id

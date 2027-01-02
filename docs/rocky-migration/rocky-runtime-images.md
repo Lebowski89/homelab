@@ -63,3 +63,18 @@ declaration. Any later merged dependency update that differs from this table
 remains deferred until an individually approved upgrade; do not treat a newer
 catalogue tag as approval to change the live service. The cutover guide's
 required digest check still applies before activation.
+
+## Deferred application-owned policy enforcement
+
+The accepted live UniFi service uses the pinned image recorded above (and in
+`ansible/group_vars/all/services/unifi-os.yml`) with the accepted rootful
+`pids_limit: 65536`, and its application-owned
+`data/unifi-core/config/firmware.yaml` currently has
+`autoUpdate.includeApplications: false`. That live policy and the existing
+UniFi recovery evidence remain accepted; the repository intentionally does not
+claim to reproduce that file mutation yet. A future focused follow-up must add
+a safely scoped, metadata-preserving and concurrent-writer-safe application
+preparation mechanism with failure/rollback and readback tests. Until then,
+operators preserving or recreating UniFi from repository definitions must
+verify and retain the accepted `includeApplications: false` policy and its
+firmware state separately, and follow the documented recovery requirements.

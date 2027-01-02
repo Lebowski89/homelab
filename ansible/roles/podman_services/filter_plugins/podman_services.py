@@ -7,6 +7,7 @@ replacement, and produce the internal structure consumed by Quadlet templates.
 
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import json
 import posixpath
@@ -14,6 +15,7 @@ import re
 import shlex
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from ansible.errors import AnsibleFilterError
@@ -52,6 +54,7 @@ _PODMAN_SERVICE_FIELDS = frozenset(
         "named_networks",
         "network_mode",
         "no_new_privileges",
+        "pids_limit",
         "ports",
         "read_only",
         "runtime_options",
@@ -70,6 +73,40 @@ _SERVICE_COMMON_FIELDS = frozenset(
 )
 _SERVICE_PREPARE_FIELDS = frozenset({"application_prepare", "paths_vault", "prep", "settings"})
 _SUPPORTED_TOP_LEVEL_FIELDS = _CATALOG_METADATA_FIELDS | _PODMAN_SERVICE_FIELDS | _SERVICE_COMMON_FIELDS | _SERVICE_PREPARE_FIELDS
+
+
+_SERVICE_COMMON_SPEC = importlib.util.spec_from_file_location(
+    "podman_services_service_common",
+    Path(__file__).resolve().parents[2] / "service_common/filter_plugins/service_common.py",
+)
+assert _SERVICE_COMMON_SPEC is not None and _SERVICE_COMMON_SPEC.loader is not None
+_SERVICE_COMMON = importlib.util.module_from_spec(_SERVICE_COMMON_SPEC)
+_SERVICE_COMMON_SPEC.loader.exec_module(_SERVICE_COMMON)
+
+
+def podman_postgres_startup_target(
+    postgres: Any,
+    controller_host: Any,
+    inventory_hosts: Any,
+    execution_mode: str = "rootful",
+) -> dict[str, Any]:
+    """Resolve the service-owned PostgreSQL startup target for Podman units.
+
+    Independent bootstrap role paths load the Podman role before the common
+    role; bridging the common filter keeps PostgreSQL declaration validation in
+    its canonical owner while remaining available during Podman normalization.
+    Implicit startup readiness applies only to rootless Podman execution; a
+    rootful service can still request an explicit target for validation, which
+    the adapter rejects as unsupported.
+    """
+    if execution_mode not in {"rootful", "rootless"}:
+        raise AnsibleFilterError("podman_postgres_startup_target execution_mode must be rootful or rootless")
+    return _SERVICE_COMMON.service_common_postgres_startup_target(
+        postgres,
+        controller_host,
+        inventory_hosts,
+        implicit_startup_readiness=execution_mode == "rootless",
+    )
 
 
 def podman_env_file_key(value: Any) -> str:
@@ -547,6 +584,13 @@ def _shm_size(value: Any, *, name: str) -> str:
     if not _SHM_SIZE_RE.fullmatch(text):
         raise AnsibleFilterError(f"{name} must be a positive number with an optional byte-size unit")
     return text.lower()
+
+
+def _pids_limit(value: Any, *, name: str) -> int:
+    result = _integer(value, name=name)
+    if result <= 0:
+        raise AnsibleFilterError(f"{name} must be a positive integer")
+    return result
 
 
 def _health_command(test: Any, *, name: str) -> str:
@@ -1274,6 +1318,8 @@ def _validate_rootless_subset(
         raise AnsibleFilterError(f"{name}.devices is not supported for rootless Podman in this phase")
     if container.get("shm_size"):
         raise AnsibleFilterError(f"{name}.shm_size is not supported for rootless Podman in this phase")
+    if container.get("pids_limit"):
+        raise AnsibleFilterError(f"{name}.pids_limit is not supported for rootless Podman in this phase")
     handler = _as_mapping(cfg.get("application_prepare", {}), name=f"{name}.application_prepare").get("handler", "")
     if handler not in {"", "haproxy", "authelia", "vaultwarden", "bazarr", "nzbhydra2", "romm"}:
         raise AnsibleFilterError(f"{name}.application_prepare has no supported rootless handler")
@@ -1292,6 +1338,42 @@ def _validate_rootless_subset(
             if field == "vault_dir" and path in bind_sources:
                 continue
             _proper_descendant(path, bind_sources, name=f"{name}.paths_vault.{field}", root_description="a declared rootless bind source")
+
+
+def _postgres_startup_host(value: Any, *, name: str) -> str:
+    host = _nonempty_string(value, name=f"{name}.postgres_startup.host")
+    if len(host) > 253 or host.startswith("-") or any(ord(char) < 33 or ord(char) == 127 or char in "%$" for char in host):
+        raise AnsibleFilterError(
+            f"{name}.postgres_startup.host must be a literal IP address or DNS hostname "
+            "without systemd specifiers, variable expansion, or whitespace"
+        )
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels):
+        raise AnsibleFilterError(
+            f"{name}.postgres_startup.host must be a literal IP address or DNS hostname "
+            "without systemd specifiers, variable expansion, or whitespace"
+        )
+    return host
+
+
+def _postgres_startup(value: Any, *, name: str, execution_mode: str) -> dict[str, Any]:
+    if value is None or (isinstance(value, Mapping) and not value):
+        return {}
+    startup = _as_mapping(value, name=f"{name}.postgres_startup")
+    if set(startup) != {"host", "port"}:
+        raise AnsibleFilterError(f"{name}.postgres_startup must contain exactly host and port")
+    host = _postgres_startup_host(startup["host"], name=name)
+    port = _integer(startup["port"], name=f"{name}.postgres_startup.port")
+    if not 1 <= port <= 65535:
+        raise AnsibleFilterError(f"{name}.postgres_startup.port must be an integer from 1 through 65535")
+    if execution_mode != "rootless":
+        raise AnsibleFilterError(f"{name}.postgres_startup requires rootless Podman execution")
+    return {"host": host, "port": port}
 
 
 def _systemd(value: Any, *, name: str) -> dict[str, Any]:
@@ -1369,7 +1451,7 @@ def _named_networks(value: Any, *, name: str) -> dict[str, Any] | None:
     item_name = f"{name}.{declared_name}"
     logical_name = _resource_name(declared_name, name=f"{name} key")
     options = _as_mapping(raw_options, name=item_name)
-    unsupported = set(options) - {"driver", "external", "name", "enable_ipv6"}
+    unsupported = set(options) - {"driver", "external", "name", "enable_ipv6", "bridge_interface"}
     if unsupported:
         raise AnsibleFilterError(f"{item_name} contains unsupported fields: {', '.join(sorted(unsupported))}")
 
@@ -1389,11 +1471,22 @@ def _named_networks(value: Any, *, name: str) -> dict[str, Any] | None:
         if external or result.get("driver", "bridge") != "bridge":
             raise AnsibleFilterError(f"{item_name}.enable_ipv6 requires a managed bridge network")
         result["enable_ipv6"] = options["enable_ipv6"]
+    if "bridge_interface" in options:
+        interface = options["bridge_interface"]
+        if external or result.get("driver", "bridge") != "bridge":
+            raise AnsibleFilterError(f"{item_name}.bridge_interface requires a managed bridge network")
+        if not isinstance(interface, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", interface) or interface == "lo":
+            raise AnsibleFilterError(f"{item_name}.bridge_interface must be a non-loopback Linux interface name")
+        result["bridge_interface"] = interface
     return result
 
 
 def podman_service_normalize(
-    cfg: Mapping[str, Any], name: str, appdata_root: str = "", host_zfs_paths: list[dict[str, str]] | None = None
+    cfg: Mapping[str, Any],
+    name: str,
+    appdata_root: str = "",
+    host_zfs_paths: list[dict[str, str]] | None = None,
+    postgres_startup: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Normalize one effective service into the Podman Quadlet model.
 
@@ -1412,6 +1505,8 @@ def podman_service_normalize(
             omitted.
         appdata_root: Managed inventory appdata root on the destination host.
         host_zfs_paths: Host-owned exact mount guards for that destination.
+        postgres_startup: Resolved PostgreSQL startup readiness target for
+            rootless execution, or an empty mapping when readiness is disabled.
 
     Returns:
         A newly allocated mapping consumed by Podman preparation and Quadlet
@@ -1502,6 +1597,9 @@ def podman_service_normalize(
         ):
             raise AnsibleFilterError(f"{name}.host_listeners requires a nonempty mapping on rootful host networking")
         container["host_listeners"] = True
+
+    if "pids_limit" in cfg:
+        container["pids_limit"] = _pids_limit(cfg["pids_limit"], name=f"{name}.pids_limit")
 
     if "shm_size" in cfg:
         container["shm_size"] = _shm_size(cfg["shm_size"], name=f"{name}.shm_size")
@@ -1608,6 +1706,11 @@ def podman_service_normalize(
         appdata_paths.update(appdata_binds)
         appdata_paths.update(path for path in env_files if _below(path, guarded_appdata))
     postgres = _as_mapping(cfg["postgres"], name=f"{name}.postgres") if "postgres" in cfg else {}
+    normalized_postgres_startup = _postgres_startup(
+        postgres_startup,
+        name=name,
+        execution_mode=deploy["execution"]["mode"],
+    )
     traefik = _as_mapping(cfg["traefik"], name=f"{name}.traefik") if "traefik" in cfg else {}
 
     _validate_rootless_subset(
@@ -1644,6 +1747,7 @@ def podman_service_normalize(
         "network": network,
         "volumes": volumes,
         "postgres": postgres,
+        "postgres_startup": normalized_postgres_startup,
         "traefik": traefik,
     }
 
@@ -1665,6 +1769,7 @@ class FilterModule:
         """
         return {
             "podman_service_normalize": podman_service_normalize,
+            "podman_postgres_startup_target": podman_postgres_startup_target,
             "podman_env_file_key": podman_env_file_key,
             "podman_env_file_value": podman_env_file_value,
             "podman_quadlet_argv": podman_quadlet_argv,

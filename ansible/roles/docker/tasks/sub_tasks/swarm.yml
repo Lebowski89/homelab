@@ -14,7 +14,7 @@
   ansible.builtin.assert:
     that:
       - docker_swarm_primary_manager is defined
-      - docker_swarm_primary_manager in groups['tags_swarm_manager']
+      - docker_swarm_primary_manager in groups.get('tags_swarm_manager', [])
     fail_msg: "docker_swarm_primary_manager must be defined and be a member of tags_swarm_manager."
   tags: [docker_swarm_init, docker_swarm_join, docker_swarm_network, docker_swarm_labels]
 

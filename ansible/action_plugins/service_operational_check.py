@@ -229,7 +229,13 @@ class ActionModule(ActionBase):
                         )
                         require(not rows.get("skipped_paths"), "fresh storage inspection was incomplete")
                         empty = empty and rows.get("matched") == 0
-                    evidence["ownership_transition"] = empty
+                    # Restored-data services must not treat an absent or empty bind
+                    # root as a genuinely fresh store: the first-cutover
+                    # acknowledgement remains required until managed execution is proven.
+                    if (metadata.get("operational_requirements") or {}).get("restored_data") is True:
+                        evidence["ownership_transition"] = False
+                    else:
+                        evidence["ownership_transition"] = empty
             elif self._task.args["phase"] == "protection":
                 self.protection(metadata, self._task.args["inventory_host"])
                 evidence = {}
@@ -469,12 +475,13 @@ class ActionModule(ActionBase):
             "observed endpoint host does not carry its verified inventory address",
         )
         if "worker_backends" in scopes:
-            workers = [self.variables["services_storage_host"], self.variables["services_plex_host"]]
+            legacy_worker = self.variables["services_legacy_worker_host"]
+            workers = [entry for entry in (legacy_worker, self.variables["services_plex_host"]) if entry]
             plan = WORKER.build_plan(
                 {metadata["name"]: metadata}, workers, hosts[controller]["local_ip"], lambda value: value, self.variables["groups"]
             )
             unraid = self.module("ansible.builtin.stat", {"path": "/etc/unraid-version", "follow": False})["stat"].get("exists", False)
-            require(not unraid or host == self.variables["services_storage_host"], "Unraid persistence requires the storage inventory host")
+            require(not unraid or host == legacy_worker, "Unraid persistence requires the legacy worker inventory host")
             root = "/boot/config/skynet-worker-backend-firewall" if unraid else "/etc/skynet-worker-backend-firewall"
             flash_device = self.unraid_flash_device() if unraid else None
             policy = json.loads(self.read(root + "/policy.json", flash_device=flash_device))

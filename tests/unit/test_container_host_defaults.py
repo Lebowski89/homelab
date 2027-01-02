@@ -15,6 +15,11 @@ from ansible.errors import AnsibleFilterError
 from jinja2 import StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
+from scripts.ci.check_repo_policy_guards import (
+    find_opencloud_host_field_violations,
+    find_removed_container_host_field_violations,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FILTER_PATH = REPO_ROOT / "ansible/filter_plugins/container_host.py"
 CATALOG_PATH = REPO_ROOT / "ansible/filter_plugins/service_catalog.py"
@@ -177,7 +182,9 @@ def test_netbox_inventory_preserves_unrelated_connection_grouping_and_priority_c
     compose = inventory["compose"]
 
     assert compose["ansible_host"] == ("custom_fields['tailscale_ip'] | default(primary_ip4.address | regex_replace('/.*', ''), true)")
-    assert compose["ansible_user"] == "custom_fields['ansible_user'] | default('mgt', true)"
+    assert compose["ansible_user"] == "custom_fields['ansible_user'] | default('rocky', true)"
+    assert render_expression(compose["ansible_user"], custom_fields={}) == "rocky"
+    assert render_expression(compose["ansible_user"], custom_fields={"ansible_user": "workstation-user"}) == "workstation-user"
     assert compose["ansible_port"] == "custom_fields['ssh_port'] | default('22', true)"
     assert compose["local_ip"] == "primary_ip4.address | regex_replace('/.*', '')"
     assert compose["keepalived_priority_dns_vip_a"] == ("custom_fields['keepalived_priority_dns_vip_a'] | default(omit, true)")
@@ -202,7 +209,9 @@ def test_playbook_normalizes_host_defaults_before_materializing_container_servic
     assert play["pre_tasks"].index(host_contract) < play["pre_tasks"].index(include)
     assert play["pre_tasks"].index(include) == play["pre_tasks"].index(host_contract) + 1
     assert play["pre_tasks"].index(load_services) < play["pre_tasks"].index(host_contract)
-    assert include["when"] == host_contract["when"]
+    assert include["when"] == "not (service_catalog_native_only | default(false))"
+    assert host_contract["when"].startswith(include["when"])
+    assert "opentofu_pve_user" in host_contract["when"]
     assert "service_catalog_native_only" in include["when"]
 
 
@@ -501,20 +510,7 @@ def test_real_arr_targets_use_canonical_host_values_and_preserve_inheritance(ser
 
 @pytest.mark.integration
 def test_removed_container_host_field_names_are_absent_from_tracked_repository():
-    tracked = subprocess.run(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
-    references = {
-        path
-        for path in tracked
-        if (REPO_ROOT / path).is_file() and any(name in (REPO_ROOT / path).read_text(errors="ignore") for name in REMOVED_FIELD_NAMES)
-    }
-
-    assert references == set()
+    assert find_removed_container_host_field_violations(REPO_ROOT) == ()
 
 
 def test_service_common_operational_code_has_no_runtime_or_legacy_host_variables():
@@ -539,22 +535,4 @@ def test_podman_operational_code_has_no_legacy_container_host_dependency():
 
 @pytest.mark.integration
 def test_opencloud_specific_host_custom_fields_are_not_reintroduced():
-    forbidden = ("docker_" + "host_" + "opencloud_", "container_host_" + "opencloud_")
-    tracked = subprocess.run(
-        ["git", "ls-files"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
-    offenders = []
-
-    for relative_path in tracked:
-        path = REPO_ROOT / relative_path
-        if not path.is_file():
-            continue
-        source = path.read_text(errors="ignore")
-        if any(marker in source for marker in forbidden):
-            offenders.append(relative_path)
-
-    assert offenders == []
+    assert find_opencloud_host_field_violations(REPO_ROOT) == ()

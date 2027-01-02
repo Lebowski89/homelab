@@ -27,7 +27,7 @@
 | Name | Description |
 |------|-------------|
 | <a name="output_cloudflare_zone"></a> [cloudflare\_zone](#output\_cloudflare\_zone) | Normalized public Cloudflare DNS zone used by dependent OpenTofu roots. |
-| <a name="output_dns_ips"></a> [dns\_ips](#output\_dns\_ips) | DNS node and DNS VIP IPv4 addresses without CIDR suffix. |
+| <a name="output_dns_ips"></a> [dns\_ips](#output\_dns\_ips) | DNS node and DNS VIP IPv4 addresses without CIDR suffix. dns01 follows the service\_controller-tagged host. |
 | <a name="output_host_dns_names"></a> [host\_dns\_names](#output\_host\_dns\_names) | DNS names assigned to managed hosts. |
 | <a name="output_host_primary_cidrs"></a> [host\_primary\_cidrs](#output\_host\_primary\_cidrs) | Primary management IPv4 addresses for managed hosts, including CIDR suffix. |
 | <a name="output_host_primary_ipv4"></a> [host\_primary\_ipv4](#output\_host\_primary\_ipv4) | Primary management IPv4 addresses for managed hosts, without CIDR suffix. |

@@ -90,7 +90,10 @@ homepage:
       driver: bridge
       external: false
   ports:
-    - host_ip: "{{ local_ip }}"
+    backend:
+      exposure: private
+      callers: [traefik]
+      host_ip: "{{ local_ip }}"
       published: 13000
       target: 3000
       protocol: tcp
@@ -143,11 +146,13 @@ homepage:
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/homepage"
       target: /app/config
       read_only: false
+      selinux: private
     images:
       type: bind
       source: "{{ hostvars[services_controller_host].container_host_appdata_root }}/homepage/images"
       target: /app/public/images
       read_only: true
+      selinux: private
   ################################
   # INTEGRATIONS
   ################################
@@ -160,12 +165,15 @@ homepage:
   ################################
   # RUNTIME/LIFECYCLE
   ################################
+  operational_requirements:
+    ownership_transition: true
   deploy:
     type: container
     hosts: "{{ services_controller_host }}"
     execution:
       mode: rootless
       host_user: podman-homepage
+      host_id: 24143
       userns:
         mode: keep-id
         uid: "{{ hostvars[services_controller_host].container_host_puid }}"

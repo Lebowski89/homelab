@@ -14,6 +14,40 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def strict_bool(value, name):
+    """Normalize the shared strict boolean contract without truthy strings."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if value in {0, 1}:
+            return bool(value)
+        raise ValueError(f"{name} must be a boolean or integer 0/1, got {value!r}")
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "yes", "on", "1"}:
+            return True
+        if normalized in {"false", "no", "off", "0"}:
+            return False
+    raise ValueError(f"{name} must be a strict boolean value, got {value!r}")
+
+
+def postgres_flags(postgres, name):
+    """Validate PostgreSQL config shape and return normalized enable/client."""
+    require(isinstance(postgres, Mapping), f"{name}: PostgreSQL declaration must be a mapping")
+    enabled = strict_bool(postgres.get("enable", False), f"{name}: PostgreSQL enable")
+    client = strict_bool(postgres.get("client", False), f"{name}: PostgreSQL client")
+    return enabled, client
+
+
+def postgres_destination_matches(postgres, controller, provider_host, provider_port, provider_ip):
+    """Match a declared PostgreSQL destination to a concrete publication."""
+    if provider_port != postgres.get("port", 5432):
+        return False
+    if "host" in postgres:
+        return postgres["host"] == provider_ip
+    return postgres.get("host_inventory", controller) == provider_host
+
+
 def ingress_sources(value):
     ingress = value.get("ingress", [])
     require(isinstance(ingress, list), "publication ingress must be a list of interface/CIDR sources")
@@ -47,7 +81,7 @@ def ingress_sources(value):
     return result
 
 
-def publication(value):
+def publication(value, *, allow_ingress_only=False):
     require(isinstance(value, dict), "publication must be a mapping")
     exposure = value.get("exposure")
     require(exposure in {"public", "private"}, "each publication needs exposure: public or private")
@@ -57,11 +91,11 @@ def publication(value):
         "publication callers must be logical service identities",
     )
     require(len(callers) == len(set(callers)), "publication callers must be unique")
+    ingress = ingress_sources(value)
     require(
-        bool(callers) if exposure == "private" else not callers,
+        bool(callers or (allow_ingress_only and ingress)) if exposure == "private" else not callers,
         "private publications need callers; public publications cannot have callers",
     )
-    ingress = ingress_sources(value)
     require(exposure == "private" or not ingress, "publication ingress requires private exposure")
     for key in ["published", "target"]:
         require(
@@ -69,9 +103,36 @@ def publication(value):
             "publication needs explicit numeric host and container ports",
         )
     if exposure == "private":
-        require(value.get("protocol", "tcp") == "tcp", "private UDP publications are unsupported by the current firewall profiles")
+        require(
+            value.get("protocol", "tcp") == "tcp" or (value.get("protocol") == "udp" and allow_ingress_only and ingress and not callers),
+            "private UDP publications require ingress-only access on a managed local rootful Podman bridge",
+        )
         require(value.get("mode", "host") == "host", "private Swarm ingress/routing-mesh publications are unsupported; use host mode")
     return exposure, callers, ingress
+
+
+def publication_bridge(cfg):
+    """Select the single dedicated bridge for ingress-only publications."""
+    networks = cfg.get("named_networks") or {}
+    if len(networks) != 1:
+        return None
+    logical_name, definition = next(iter(networks.items()))
+    if "bridge_interface" not in definition:
+        return None
+    execution = cfg.get("deploy", {}).get("execution", {}).get("mode", "rootful")
+    name = definition.get("name", logical_name)
+    interface = definition["bridge_interface"]
+    require(
+        cfg.get("runtime") == "podman"
+        and execution == "rootful"
+        and cfg.get("network_mode") is None
+        and definition.get("driver", "bridge") == "bridge"
+        and definition.get("external", False) is False,
+        "ingress-only publications need a dedicated managed rootful Podman bridge",
+    )
+    require(isinstance(name, str) and NAME.fullmatch(name), "invalid publication bridge network name")
+    require(isinstance(interface, str) and INTERFACE.fullmatch(interface) and interface != "lo", "invalid publication bridge interface")
+    return {"name": name, "interface": interface}
 
 
 def local_callers(hostvars, host):
@@ -235,6 +296,23 @@ def plan(
         if host in hostvars and hostvars[host].get("service_firewall_local_identity", False) is True
     }
     require(selected in records, "selected service is disabled")
+
+    def postgres_publication(record, label, port):
+        require(
+            label == "postgres" and port.get("exposure") == "private" and record["hosts"] == [controller] and not port.get("ingress"),
+            "postgres_clients requires a private controller postgres publication without remote ingress",
+        )
+        return [
+            endpoint
+            for endpoint in provider_endpoints or []
+            if f"{record['service']}/postgres" in endpoint["ids"]
+            and endpoint["service"] == record["service"]
+            and endpoint["host"] == controller
+            and endpoint["port"] == port.get("published")
+            and endpoint["destination"] == port.get("target")
+            and endpoint.get("purpose") == "declared PostgreSQL applications and recovery"
+        ]
+
     aliases = {}
     for name, record in records.items():
         aliases.setdefault(record["service"], []).append(name)
@@ -272,9 +350,24 @@ def plan(
                 previous = accounts.setdefault((host, account), record["service"])
                 require(previous == record["service"], "a rootless account is shared by different services")
     cfg = catalog[selected]
+    pg_config = cfg.get("postgres", {})
+    pg_enabled, pg_client = postgres_flags(pg_config, selected)
+    pg_controller_local = (
+        pg_config.get("host") == hostvars[controller]["local_ip"]
+        if "host" in pg_config
+        else pg_config.get("host_inventory", controller) == controller
+    )
     ports = cfg.get("ports", {})
     ports = dict(enumerate(ports)) if isinstance(ports, list) else ports
     managed = legacy_endpoints is not None or (bool(ports) and any("exposure" in p or "callers" in p for p in ports.values()))
+    bridge = publication_bridge(cfg)
+    if bridge:
+        require(
+            len(selected_record["hosts"]) == 1 and selected_record["hosts"][0] in identity_hosts,
+            "ingress-only publications require a local identity profile",
+        )
+        selected_record["publication_bridge"] = bridge
+    allow_ingress_only = bridge is not None
     egress = egress_records(selected, cfg, selected_record["service"], hostvars, groups)
     for name, entry in catalog.items():
         if name not in records:
@@ -301,15 +394,28 @@ def plan(
     if managed and legacy_endpoints is None:
         require(isinstance(cfg.get("image"), str) and bool(cfg["image"].strip()), "selected service requires an explicit image")
         seen = {}
-        for value in ports.values():
-            publication(value)
+        for label, value in ports.items():
+            if value.get("callers") == "postgres_clients":
+                matches = postgres_publication(selected_record, label, value)
+                require(len(matches) == 1, "postgres_clients requires the exact planned PostgreSQL provider")
+                publication(value | {"callers": matches[0]["callers"]})
+            else:
+                exposure, callers, ingress = publication(value, allow_ingress_only=allow_ingress_only)
+                if bridge:
+                    require(
+                        exposure == "private" and not callers and ingress,
+                        "all publications on a dedicated ingress bridge must use private ingress without local callers",
+                    )
             key = (value.get("protocol", "tcp"), value["published"])
             require(key not in seen, "duplicate publication aliases must be consolidated before automatic management")
             seen[key] = True
     for label, port in ports.items():
         if not managed or legacy_endpoints is not None:
             continue
-        exposure, callers, ingress = publication(port)
+        if port.get("callers") == "postgres_clients":
+            endpoints.extend(deepcopy(postgres_publication(selected_record, label, port)))
+            continue
+        exposure, callers, ingress = publication(port, allow_ingress_only=allow_ingress_only)
         if exposure == "public":
             continue
         caller_keys = sorted(resolve(name) for name in callers)
@@ -347,6 +453,10 @@ def plan(
             }
             if ingress:
                 endpoint["ingress"] = deepcopy(ingress)
+            if port.get("protocol") == "udp":
+                endpoint["protocol"] = "udp"
+            if bridge:
+                endpoint["bridge"] = bridge["interface"]
             endpoints.append(endpoint)
     require(
         legacy_endpoints is not None or not managed or all("exposure" in port for port in ports.values()),
@@ -392,14 +502,19 @@ def plan(
             values = entry.get("ports", {})
             values = list(values.values()) if isinstance(values, dict) else values
             explicit = any("exposure" in value or "callers" in value for value in values)
-            if explicit and not any(selected == resolve_known_caller(caller) for value in values for caller in value.get("callers", [])):
-                continue
             if explicit:
                 available = []
                 provider_ports = entry.get("ports", {})
                 provider_ports = dict(enumerate(provider_ports)) if isinstance(provider_ports, list) else provider_ports
                 for label, value in provider_ports.items():
                     if not isinstance(value, Mapping) or ("exposure" not in value and "callers" not in value):
+                        continue
+                    if value.get("callers") == "postgres_clients":
+                        available.extend(postgres_publication(record, label, value))
+                        continue
+                    if not isinstance(value.get("callers"), list) or not any(
+                        selected == resolve_known_caller(caller) for caller in value["callers"]
+                    ):
                         continue
                     exposure, declared_callers, ingress = publication(value)
                     if exposure != "private":
@@ -427,16 +542,13 @@ def plan(
             wanted = []
             for endpoint in available:
                 if selected_record["service"] in endpoint["callers"]:
-                    if not explicit and any(value.endswith("/postgres") for value in endpoint["ids"]):
-                        pg = cfg.get("postgres", {})
-                        if selected_record["hosts"] != [controller] or not pg.get("enable", False):
+                    if (not explicit or endpoint.get("purpose") == "declared PostgreSQL applications and recovery") and any(
+                        value.endswith("/postgres") for value in endpoint["ids"]
+                    ):
+                        if selected_record["hosts"] != [controller] or not (pg_enabled or pg_client):
                             continue  # Retain verified worker-local/elsewhere contracts.
-                        destination_host = pg.get("host_inventory", controller)
-                        if endpoint["port"] != pg.get("port", 5432) or (
-                            pg.get("host") != hostvars[endpoint["host"]]["local_ip"]
-                            if "host" in pg
-                            else destination_host != endpoint["host"]
-                        ):
+                        provider_ip = hostvars[endpoint["host"]]["local_ip"] if "host" in pg_config else None
+                        if not postgres_destination_matches(pg_config, controller, endpoint["host"], endpoint["port"], provider_ip):
                             continue
                     provider_host = endpoint["host"]
                     caller_host = provider_host if provider_host in identity_hosts else controller
@@ -448,15 +560,10 @@ def plan(
                     wanted.append(deepcopy(endpoint) | {"callers": [selected_record["service"]]})
             if wanted:
                 providers.append({"runtime": record, "endpoints": wanted})
-        pg = cfg.get("postgres", {})
-        if (
-            pg.get("enable", False)
-            and selected_record["hosts"] == [controller]
-            and (pg.get("host") == hostvars[controller]["local_ip"] if "host" in pg else pg.get("host_inventory", controller) == controller)
-        ):
+        if (pg_enabled or pg_client) and selected_record["hosts"] == [controller] and pg_controller_local:
             require(
                 any(
-                    e["port"] == pg.get("port", 5432) and any(i.endswith("/postgres") for i in e["ids"])
+                    e["port"] == pg_config.get("port", 5432) and any(i.endswith("/postgres") for i in e["ids"])
                     for p in providers
                     for e in p["endpoints"]
                 ),
@@ -464,6 +571,19 @@ def plan(
             )
         managed = managed or bool(providers)
     managed = managed or bool(egress)
+    # A controller-local service has no publications or other firewall work to
+    # stage here, but its previous provider grant may still need withdrawal.
+    access_only = False
+    if (
+        not ports
+        and not endpoints
+        and not egress
+        and not providers
+        and cfg.get("network_mode") != "host"
+        and selected_record["hosts"] == [controller]
+    ):
+        managed = True
+        access_only = True
     access_hosts = {e["host"] for provider in providers for e in provider["endpoints"]}
     local_identity = len(selected_record["hosts"]) == 1 and selected_record["hosts"][0] in identity_hosts
     probe_host = selected_record["hosts"][0] if local_identity else controller
@@ -486,7 +606,7 @@ def plan(
             return {"binding": deepcopy(local_entries[name]), "legacy": False, "name": name}
         return {"binding": None, "legacy": True, "name": name}
 
-    return {
+    result = {
         "providers": providers,
         "access_hosts": sorted(access_hosts),
         "managed": managed,
@@ -502,3 +622,6 @@ def plan(
         "profile": {h: "mgt" if h in identity_hosts else "workers" for h in set(selected_record["hosts"]) | access_hosts},
         "metadata": deepcopy(cfg),
     }
+    if access_only:
+        result["access_only"] = True
+    return result

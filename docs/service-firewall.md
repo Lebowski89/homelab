@@ -5,6 +5,15 @@ Normal service operations use `skynet deploy <service>`, `skynet update <service
 `exposure: public` or `exposure: private` beside their port numbers. Private
 publications also list logical `callers`; targets use `service:target`.
 
+A LAN-only rootful Podman service can instead declare `ingress` sources on a
+single dedicated managed bridge with a named `bridge_interface`. Every port on
+that bridge must have private exposure and an interface/CIDR allowlist. This
+supports TCP and UDP such as UniFi inform, management, STUN and adoption. The
+mgt profile checks original destination tuples after DNAT and drops direct
+routing and host-local connections to the bridge. It checks that the running
+container uses only that network. Device communication and UDP discovery still
+require positive checks from the trusted LAN and a denial check from outside it.
+
 For declaration-backed services, the dispatcher checks inventory, collisions,
 current protection and storage before secret preflight. The runtime adapter
 prepares its account, asks this role to stage the current policy union, then
@@ -63,9 +72,11 @@ has two explicit profiles, not interchangeable identity models:
 | Profile | Protection | Supported operations |
 | --- | --- | --- |
 | `mgt` | Exact local account/cgroup and container identities; authorised controller/recovery contexts | install, check, observe, remove |
-| `workers` | Verified exact remote mgt sources, protecting declared worker publications | install, check, remove |
+| `workers` | Verified exact remote controller sources, protecting declared worker publications | install, check, remove |
 
-These profiles belong on separate inventory hosts. Each reconciler owns
+The `mgt` profile name is a retained Rocky compatibility name for the current
+controller firewall; it does not identify the retired source VM. These profiles
+belong on separate inventory hosts. Each reconciler owns
 first-position hooks; installing both on one host does not converge. Single-VM
 acceptance tests install and remove the profiles in sequence.
 
@@ -222,10 +233,31 @@ do not delete its policy record or manually clear containment flags.
 The same operation also reconciles the selected client's access to existing
 providers. PostgreSQL clients use the existing `postgres.enable`, host/inventory
 and port contract; its default is the controller's protected PostgreSQL
-publication. Other integrations use the provider publication's logical `callers`
-list, including `service:target` for split targets. Only the selected client is
-added, even if the provider declares other clients. No permission is inferred
-from a successful connection or from application environment values.
+publication. Access-only inspection clients (such as Adminer) may declare
+`postgres: {enable: false, client: true}` to contribute only their exact
+protected provider caller identity without database preparation, credentials or
+additional PostgreSQL privileges. Disabling `client`, removing the entire
+`postgres` declaration, or changing its destination keeps a managed cleanup
+plan on the next redeploy or removal, so previously owned caller entries are
+withdrawn even for clients without their own publications. This applies to
+ordinary container services placed on the controller; the controller-local
+access-only reconciliation also runs when no firewall publication remains, and
+changing a controller-local service's PostgreSQL destination still cleans up a
+previously owned controller-local grant. Services outside the controller
+boundary or using external PostgreSQL destinations do not acquire automatic
+protected controller provider access under this contract; they retain their
+explicit database lifecycle. Automatic withdrawal requires the service identity
+to remain discoverable in the catalogue and on the controller through
+deploy/update/recreate/remove; deleting the entire service entry or moving it
+off the controller is an explicit lifecycle change, not an automatic withdrawal
+path. Other integrations use the provider
+publication's logical `callers` list, including `service:target` for split
+targets. Only the selected client is added, even if the provider declares other
+clients. The private controller PostgreSQL publication declares
+`callers: postgres_clients` to use the same catalogue-derived database clients
+(including access-only clients) and established controller and recovery
+identities. No permission is inferred from a successful connection or from
+application environment values.
 
 Before application preparation can connect, the role prepares the client's
 stable dedicated account, audits the existing provider policy and verifies the
@@ -408,6 +440,11 @@ must permit the exact intended path; `StrictForwardPorts`, SELinux enforcing and
 firewalld permissions remain unchanged. Qualified caller handshakes and counters
 must still succeed before application lifecycle completion. Native listener ACLs,
 host-network principals remain unsupported as callers.
+
+On Rocky, `ansible/znc-lan-firewall.yml` reconciles the base firewalld
+allowance for the ZNC IRC listener. It uses the same trusted LAN source as
+the ZNC catalogue. The service lifecycle manages the Traefik and Autobrr
+caller identities and protects the listener on other network paths.
 
 ### Rootful Podman host listeners
 

@@ -24,23 +24,34 @@ def load(path, name):
     return module
 
 
-FIXTURE = load("tests/unit/test_mgt_podman_migration.py", "maintenance_real_catalog")
+FIXTURE = load("tests/unit/test_controller_podman_contract.py", "maintenance_real_catalog")
 CHECK = load("ansible/action_plugins/service_operational_check.py", "maintenance_action")
 COMMON = FIXTURE.COMMON
+LEGACY_SWARM_LABELS = yaml.safe_load((ROOT / "tests/fixtures/legacy_swarm_host_labels.yml").read_text())
 
 
-def metadata(name):
-    cfg = FIXTURE.resolve(FIXTURE.CATALOG.service_catalog_merge_target(FIXTURE.catalog()[name], None), FIXTURE.context())
+def metadata(name, definition=None):
+    definition = FIXTURE.catalog()[name] if definition is None else definition
+    cfg = FIXTURE.resolve(FIXTURE.CATALOG.service_catalog_merge_target(definition, None), FIXTURE.context())
     cfg = FIXTURE.CATALOG.service_catalog_resolve_placement(cfg, FIXTURE.context()["groups"])
-    hostvars = {
-        host: {"docker_swarm_node_labels": yaml.safe_load((ROOT / f"ansible/host_vars/{host}.yml").read_text())["docker_swarm_node_labels"]}
-        for host in ["mgt", "unraid"]
-    }
+    hostvars = {host: {"docker_swarm_node_labels": LEGACY_SWARM_LABELS[host]["docker_swarm_node_labels"]} for host in ["mgt", "unraid"]}
     return COMMON.service_common_requirements_metadata(CHECK.DOCKER.docker_services_resolve_constraints(cfg, hostvars), name)
 
 
 def worker_fixture():
-    cfg = metadata("syncthing")
+    # The retired Swarm shape still needs maintenance coverage for Docker callers.
+    cfg = metadata(
+        "worker-ui",
+        {
+            "name": "worker-ui",
+            "runtime": "docker",
+            "stack": "worker-ui",
+            "deploy": {"type": "swarm", "mode": "replicated", "replicas": 1, "hosts": "{{ services_storage_host }}"},
+            "ports": {"web_backend": {"published": 22618, "target": 8384, "mode": "host"}},
+            "traefik": {"backend_mode": "host", "backend_host_inventory": "{{ services_storage_host }}"},
+            "operational_requirements": {"acl": ["worker_backends"]},
+        },
+    )
     variables = FIXTURE.context()
     policy = {
         "schema": 1,
@@ -53,8 +64,8 @@ def worker_fixture():
     }
     observed = {
         "Spec": {
-            "Name": "syncthing_syncthing",
-            "Labels": {"com.docker.stack.namespace": "syncthing"},
+            "Name": "worker-ui_worker-ui",
+            "Labels": {"com.docker.stack.namespace": "worker-ui"},
             "TaskTemplate": {"Placement": {"Constraints": cfg["deploy"]["constraints"]}},
         },
         "ports": [
@@ -70,7 +81,7 @@ def worker_fixture():
     return cfg, variables, policy, observed
 
 
-def test_real_syncthing_endpoint_and_placement_changes_require_explicit_reconciliation(monkeypatch):
+def test_swarm_endpoint_and_placement_changes_require_explicit_reconciliation(monkeypatch):
     cfg, variables, policy, observed = worker_fixture()
     assert CHECK.docker_contract(cfg, observed)["managed"]
     # Inspect a raw catalogue declaration against the existing service's predicate.
@@ -80,16 +91,14 @@ def test_real_syncthing_endpoint_and_placement_changes_require_explicit_reconcil
 
     raw = deepcopy(cfg)
     del raw["deploy"]["constraints"]
-    variables["hostvars"]["unraid"]["docker_swarm_node_labels"] = yaml.safe_load((ROOT / "ansible/host_vars/unraid.yml").read_text())[
-        "docker_swarm_node_labels"
-    ]
+    variables["hostvars"]["unraid"]["docker_swarm_node_labels"] = LEGACY_SWARM_LABELS["unraid"]["docker_swarm_node_labels"]
     monkeypatch.setattr(ActionBase, "run", lambda *args: {})
     action = object.__new__(CHECK.ActionModule)
     action._task = SimpleNamespace(check_mode=False, args={"phase": "runtime", "metadata": raw})
     action.runtime = lambda metadata, check_ports: CHECK.docker_contract(metadata, observed, check_ports)
     assert action.run(task_vars=variables)["managed"]
     plan = CHECK.WORKER.build_plan(
-        {"syncthing": cfg}, ["unraid", "plex"], variables["hostvars"]["mgt"]["local_ip"], lambda value: value, FIXTURE.context()["groups"]
+        {"worker-ui": cfg}, ["unraid", "plex"], variables["hostvars"]["mgt"]["local_ip"], lambda value: value, FIXTURE.context()["groups"]
     )
     CHECK.worker_contract(policy, plan, "unraid", policy["inventory_address"], policy["sources"])
     for field in ["published", "target"]:
@@ -299,10 +308,12 @@ class ActionModule(m.ActionModule):
                 }}
         raise AssertionError("Unexpected remote operation: " + module_name)
 """)
-    variables = {k: variables[k] for k in ["services_controller_host", "services_storage_host", "services_plex_host"]}
+    variables = {
+        k: variables[k] for k in ["services_controller_host", "services_storage_host", "services_legacy_worker_host", "services_plex_host"]
+    }
     variables.update(
         service_common_service=cfg,
-        service_common_name="syncthing",
+        service_common_name="worker-ui",
         service_common_action="recreate",
         service_common_controller_host="mgt",
         # This fixture audits runtime/firewall state; operator entry has its own fixture.

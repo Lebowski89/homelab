@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Import optional daily-use Rocky ZFS pools and mount reviewed datasets
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service systemd-udevd.service systemd-udev-trigger.service {{ system_storage_boot_unit_name }}
+Wants=systemd-modules-load.service
+{% if system_storage_optional_boot_before_units | default([]) | length > 0 %}
+Before={{ system_storage_optional_boot_before_units | unique | sort | join(' ') }}
+{% endif %}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart={{ system_storage_boot_helper_path }} {{ system_storage_optional_boot_config_path }}
+TimeoutStartSec=90

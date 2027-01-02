@@ -314,6 +314,7 @@ Check mode creates nothing.
 | `named_networks.<key>.external` | Strict Boolean-like | No | Docker `true`; Podman `false` | Both | `docker_services` / `podman_services` | External resources are attached but not owned. Live Podman deploy/update/recreate/bootstrap first requires the exact network in the Podman network store. |
 | `named_networks.<key>.driver` | String | No | Runtime-native | Both | `docker_services` / `podman_services` | Docker passes it to Compose. Podman accepts `bridge`, `ipvlan`, or `macvlan` and rejects it on an external network. |
 | `named_networks.<key>.enable_ipv6` | Strict Boolean | No | Runtime default | Podman | `podman_services` | Renders Quadlet `IPv6=true/false` only for a managed bridge. External networks/non-bridge drivers are rejected. Docker rejects this currently Podman-only option instead of silently dropping it. |
+| `named_networks.<key>.bridge_interface` | Interface-name string | No | Podman default | Podman | `podman_services` / `service_firewall` | Fixes a managed rootful bridge's Linux interface name (up to 15 non-loopback name characters) through Quadlet `Options=com.docker.network.bridge.name=...`. External and non-bridge networks are rejected. Required for dedicated ingress-only private TCP/UDP publications, with collision/ownership checks before lifecycle changes. Docker rejects this Podman-only option. |
 | `networks` | List | No | Keys of `named_networks`, else `[docker_network]` | Docker | `docker_services` | Legacy direct Compose attachment list. Prefer `named_networks`. |
 | `network_mode` | String | No | Omitted | Both | `docker_services` / `podman_services` | Docker Compose network mode. Rootful Podman accepts `host` (without published ports) or `container:<managed-container-name>` and renders `Network=<name>.container`; it cannot be combined with `named_networks`. A same-host managed Podman match creates a catalog lifecycle dependency. Rootless Podman also accepts explicit direct `pasta`; it rejects `host` and `container:<name>`. Explicit `network_mode` cannot be combined with `named_networks`. |
 | `depends_on` | String or list | No | `[]` | Docker | `docker_services` | Compose start ordering, not a health guarantee. |
@@ -448,6 +449,7 @@ application data. Bind source existence should be declared through `paths`.
 | `no_new_privileges` | Strict Boolean-like | No | Docker omitted/false; Podman `true` | Both | `docker_services` / `podman_services` | Docker accepts true only for standalone; Podman defaults to `NoNewPrivileges=true`. |
 | `read_only` | Strict Boolean-like | No | `false` | Podman | `podman_services` | Read-only container root filesystem. |
 | `sysctls` | Mapping | No | `{}` | Docker | `docker_services` | Compose sysctl mapping. |
+| `pids_limit` | Positive integer | No | Runtime default | Podman | `podman_services` | Rootful Podman renders `PidsLimit=` to bound the container task/thread count; rootless Podman rejects it. |
 | `shm_size` | Positive size | No | Runtime-native | Both | `docker_services` / `podman_services` | Docker Compose `/dev/shm` size. Rootful Podman renders `ShmSize=`; rootless Podman rejects it. |
 | `shm_tmpfs_size` | Positive integer bytes | No | Omitted | Docker | `docker_services` | Adds a sized `/dev/shm` tmpfs volume. |
 
@@ -504,19 +506,51 @@ targets an inventory-derived or explicit host address.
 
 | Option | Type | Required | Default | Runtime | Owner | Description |
 | ------ | ---- | -------- | ------- | ------- | ----- | ----------- |
-| `postgres` | Mapping | No | `{}` | Both | `service_common` | Runtime-neutral database preparation; unknown nested fields are rejected. |
-| `postgres.enable` | Strict Boolean-like | No | `false` | Both | `service_common` | Enables reconciliation. |
+| `postgres` | Mapping | No | `{}` | Both | `service_common` | Runtime-neutral database preparation and protected provider access; unknown nested fields are rejected. |
+| `postgres.enable` | Strict Boolean-like | No | `false` | Both | `service_common` | Enables database reconciliation (and protected provider client access). |
+| `postgres.client` | Strict Boolean-like | No | `false` | Both | `service_common` | Enables protected PostgreSQL provider client access without database or credential preparation. |
 | `postgres.databases` | Non-empty string or list of strings | Conditional | `[]` | Both | `service_common` | Required when enabled; every database is ensured present. |
 | `postgres.port` | Integer | No | `5432` | Both | `service_common` | `1..65535`; booleans and numeric strings are rejected. |
 | `postgres.user_var` | Identifier string | No | `postgres_user` | Both | `service_common` | Current-service Infisical login-user variable. |
 | `postgres.password_var` | Identifier string | No | `postgres_pass` | Both | `service_common` | Current-service Infisical login-password variable. |
 | `postgres.host` | Non-empty string | No | None | Both | `service_common` | Explicit address; mutually exclusive with `host_inventory`. |
 | `postgres.host_inventory` | Inventory hostname | No | Controller host | Both | `service_common` | Resolves `local_ip` from exactly this host; mutually exclusive with `host`. |
+| `postgres.startup_readiness` | Strict Boolean-like | No | `false` (`postgres.enable` implicitly for rootless Podman) | Both | `service_common` | Adds the bounded rootless Podman startup protocol guard for the resolved provider endpoint; supported by the Podman adapter only. Rootful Podman and Docker declarations keep their existing behavior. |
 
 Enabled definitions must declare both credential variables in their effective
 `infisical.secrets_map`. Live deploy/update/recreate/bootstrap ensures databases
 on the controller with hidden credentials. Check mode validates the complete
-plan without lookup or database connection.
+plan without lookup or database connection. Access-only inspection clients may
+set `client: true` with `enable: false`; this contributes only their exact
+protected provider caller identity and does not require database credentials,
+create databases or grant PostgreSQL privileges. Disabling or removing that
+client declaration withdraws only its previously owned provider caller entry on
+the next managed reconciliation; provider-owned shared grants are preserved.
+Removing the entire `postgres` mapping from a controller-local service keeps
+the same controller access-cleanup plan, including when no firewall publication
+remains. Services outside the controller boundary or using external PostgreSQL
+destinations keep their explicit database lifecycle and do not acquire
+automatic protected controller provider grants; deleting the service entry
+itself is not an automatic withdrawal path.
+
+Rootless Podman services with startup readiness enabled (explicitly, or
+implicitly from `postgres.enable: true` for rootless execution only) render a
+bounded `/usr/local/bin/skynet-require-postgres <host> <port>` `ExecStartPre`
+guard after their existing storage guards. Rootful Podman and Docker behavior
+is unchanged. The resolved host must be a literal IP address or DNS hostname;
+systemd specifiers and variable-expansion characters are rejected and escaped
+in the rendered unit. It runs inside each service's own
+rootless user manager and waits for an actual PostgreSQL protocol response
+through the managed provider, not merely an open TCP port. The guard uses a
+60-second deadline with exponential backoff and no initial fixed delay; an
+unavailable provider fails closed and systemd's restart policy retries the
+unit. It sends a credential-free PostgreSQL startup probe and does not change
+provider firewall identities, HBA rules, or application credentials. Backend
+ErrorResponse SQLSTATE classes 08, 53, 57 (including 57P03
+`cannot_connect_now`) and 58 are treated as temporary not-ready responses and
+retried until the deadline. Explicit `startup_readiness: true` supports
+provider-backed bootstrap declarations such as Infisical that keep database
+reconciliation disabled.
 
 ## Deployment and placement
 
@@ -959,10 +993,12 @@ NetBox/Infisical roles check every definition before stopping the first consumer
 operational_requirements:
   acl: [mgt_backends]
   ownership_transition: true
+  restored_data: true
 ```
 
-Only `acl` (a list of supported scope names) and `ownership_transition` (a strict
-boolean, default false) are accepted. Requirements inherit through the ordinary
+Only `acl` (a list of supported scope names), `ownership_transition` (a strict
+boolean, default false) and `restored_data` (a strict boolean, default false) are
+accepted. `restored_data` requires `ownership_transition: true`. Requirements inherit through the ordinary
 recursive base-plus-target merge: ACL lists append without exact duplicates;
 an empty target list does not clear inherited scopes. Put requirements on the
 effective mgt/worker target when their callers differ. Acknowledgements are
@@ -981,6 +1017,12 @@ first cutover or an unproved/changed ownership mapping or bind contract, after
 consistent backups, old-writer shutdown and verified per-path UID/GID/ACL
 translation. Managed, unchanged stores reuse the adapter's owned execution and
 account metadata plus the matching generated Quadlet contract.
+
+`restored_data: true` declares that a migrated service carries restored data or
+identity. It prevents an absent or empty writable bind root from satisfying
+ownership evidence as a genuinely fresh store; the per-service acknowledgement
+remains required until managed, unchanged execution is recorded. It does not
+claim that the restored files or application identity have been validated.
 
 Routine operations on managed services audit the selected endpoint against the
 current installed policy, declared placement/ports/callers, both kernel families
@@ -1004,11 +1046,17 @@ configure policy or prove its existence. See [maintenance lifecycle details](../
 
 - Ordinary service selectors (`traefik`, `loki`, `prometheus`, `haproxy`, `alloy`,
   etc.) and established category selectors remain. A base name selects its
-  targets; use a target selector when splitting workers from mgt.
+  enabled targets; use an exact target selector for scoped maintenance.
 - `haproxy-workers`, `alloy-workers`, `docker-workers`, `mgt-haproxy` and
-  `mgt-collector` distinguish the permanent worker/mgt targets. The first two
-  worker stacks retain their identities and placement exclusions. These
-  selectors remain useful after migration.
+  `mgt-collector` distinguish worker/mgt targets. The Alloy and HAProxy worker
+  targets are disabled in production, so their worker selectors are not
+  routine deploy/update instructions. Retained declarations and placement
+  exclusions support deliberate rollback enablement only. Explicit `remove`
+  with `alloy:workers` or `haproxy:workers` remains supported without enabling
+  them, using the retained source Swarm manager's reviewed inventory/controller
+  context. Before a rollback starts HAProxy workers, restore and verify their
+  metrics firewall coverage as described in
+  [worker backend policy](../../../../docs/worker-backend-firewall.md#scope-and-ownership).
 - The completed mgt migration retired `mgt-migration`, `mgt-apps`,
   `mgt-monitoring`, `mgt-auth`, `mgt-ingress`, `mgt-dns`, `mgt-unifi`,
   `mgt-receivers`, `mgt-web-utilities` and `worker-backends`. They no longer

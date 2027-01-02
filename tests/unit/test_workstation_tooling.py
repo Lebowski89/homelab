@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,6 +21,12 @@ from jinja2 import Environment, StrictUndefined
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "ansible/roles/workstation"
 ANSIBLE = str(Path(sys.executable).with_name("ansible-playbook"))
+_FIXTURE_SPEC = importlib.util.spec_from_file_location(
+    "workstation_collection_bundle_fixture", ROOT / "tests/fixtures/ansible/collection_bundle_fixture.py"
+)
+BUNDLE_FIXTURE = importlib.util.module_from_spec(_FIXTURE_SPEC)
+assert _FIXTURE_SPEC.loader is not None
+_FIXTURE_SPEC.loader.exec_module(BUNDLE_FIXTURE)
 
 
 @pytest.mark.integration
@@ -93,6 +101,8 @@ def test_opentofu_cache_provisions_only_owned_cache_and_config_fragment(tmp_path
         existing_xdg.write_text(existing_content)
     if config_layout == "legacy-with-xdg":
         legacy.mkdir(mode=0o750)
+        # mkdir applies the process umask; establish the fixture's intended mode explicitly.
+        legacy.chmod(0o750)
     operator_env = {"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)}
     facts = {"effective_user_id": os.getuid(), "env": operator_env}
     if config_layout == "fallback":
@@ -156,89 +166,58 @@ def test_opentofu_cache_provisions_only_owned_cache_and_config_fragment(tmp_path
     assert foreign.read_text() == "disable_checkpoint = true\n"
 
 
+def _workstation_bundle_repository(tmp_path, fixture):
+    repository = tmp_path / "checkout"
+    ansible_path = repository / "ansible"
+    ansible_path.mkdir(parents=True)
+    shutil.copyfile(fixture["requirements"], ansible_path / "requirements.yml")
+    shutil.copyfile(fixture["lock"], ansible_path / "requirements.lock.yml")
+    scripts = repository / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(ROOT / "scripts/ansible_collections.py", scripts / "ansible_collections.py")
+    bundle_dir = tmp_path / "retained-bundles"
+    bundle_dir.mkdir()
+    shutil.copyfile(fixture["bundle"], bundle_dir / fixture["bundle"].name)
+    venv = tmp_path / "venv/bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    (venv / "python").chmod(0o755)
+    (venv / "ansible-galaxy").write_text(f'#!/bin/sh\nexec {shlex.quote(str(Path(sys.executable).with_name("ansible-galaxy")))} "$@"\n')
+    (venv / "ansible-galaxy").chmod(0o755)
+    return repository, ansible_path, bundle_dir, venv.parent
+
+
 @pytest.mark.integration
-@pytest.mark.parametrize("previous_directory", [".ansible/collections", ".local/share/homelab/collections"])
-def test_collection_skip_explains_existing_install_location(tmp_path, monkeypatch, previous_directory):
-    galaxy = str(Path(sys.executable).with_name("ansible-galaxy"))
-    home = tmp_path / "managed-user"
-    old_path = home / previous_directory
-    destination = tmp_path / "checkout/ansible/collections"
-    config = tmp_path / "galaxy.cfg"
-    config.write_text("[defaults]\n")
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("ANSIBLE_CONFIG", str(config))
-    monkeypatch.setenv("ANSIBLE_COLLECTIONS_PATH", str(old_path))
-    monkeypatch.setenv("ANSIBLE_COLLECTIONS_SCAN_SYS_PATH", "false")
-    monkeypatch.setenv("ANSIBLE_LOCAL_TEMP", str(tmp_path / "local"))
-    source = tmp_path / "source"
-    source.mkdir()
-    actions = source / "plugins/action"
-    actions.mkdir(parents=True)
-    (actions / "probe.py").write_text(
-        "from ansible.plugins.action import ActionBase\n"
-        "class ActionModule(ActionBase):\n"
-        "    def run(self, tmp=None, task_vars=None):\n"
-        "        return {'changed': False, 'resolved': True}\n"
+def test_collection_bundle_installs_verified_set_and_explains_missing_bundle(tmp_path, monkeypatch):
+    fixture = BUNDLE_FIXTURE.build_fixture_bundle(
+        tmp_path,
+        pins={"workstation_fixture.relocation": "1.0.0"},
+        repos={"workstation_fixture.relocation": {"versions": ["1.0.0"], "action_plugin": True}},
     )
-    (source / "README.md").write_text("Synthetic offline collection fixture.\n")
-    (source / "galaxy.yml").write_text(
-        yaml.safe_dump(
-            {
-                "namespace": "workstation_fixture",
-                "name": "relocation",
-                "version": "1.0.0",
-                "readme": "README.md",
-                "authors": ["NONPRODUCTION fixture"],
-                "license": ["MIT"],
-                "dependencies": {},
-            }
-        )
-    )
-    subprocess.run([galaxy, "collection", "build", str(source), "--output-path", str(tmp_path)], capture_output=True, text=True, check=True)
-    artifact = tmp_path / "workstation_fixture-relocation-1.0.0.tar.gz"
-    subprocess.run(
-        [galaxy, "collection", "install", str(artifact), "-p", str(old_path), "--offline"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    old_manifest = old_path / "ansible_collections/workstation_fixture/relocation/MANIFEST.json"
-    original = old_manifest.read_bytes(), old_manifest.stat().st_mtime_ns
-    requirements = destination.parent / "requirements.yml"
-    requirements.parent.mkdir(parents=True)
-    requirements.write_text(yaml.safe_dump({"collections": [{"name": str(artifact), "type": "file", "version": "1.0.0"}]}))
-    # The real role runs Galaxy, forced offline by this fixture-only executable.
-    venv = tmp_path / "fixture-venv"
-    executable = venv / "bin/ansible-galaxy"
-    executable.parent.mkdir(parents=True)
-    executable.write_text(
-        f"#!{sys.executable}\nimport os, sys\nargs = sys.argv[1:]\n"
-        "if args[:2] == ['collection', 'install']:\n    args.append('--offline')\n"
-        f"os.execv({galaxy!r}, [{galaxy!r}, *args])\n"
-    )
-    executable.chmod(0o755)
+    repository, ansible_path, bundle_dir, venv = _workstation_bundle_repository(tmp_path, fixture)
+    destination = tmp_path / "installed-collections"
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:9")
     variables = {
-        "workstation_ansible_path": str(requirements.parent),
+        "workstation_repository_path": str(repository),
+        "workstation_ansible_path": str(ansible_path),
         "workstation_ansible_venv_path": str(venv),
         "workstation_ansible_collections_path": str(destination),
+        "workstation_ansible_collection_bundles_path": str(bundle_dir),
     }
     tasks = [{"ansible.builtin.import_tasks": str(ROLE / "tasks/tools/ansible_collections.yml")}]
-    result = run_tasks(tmp_path, tasks, variables)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "changed=0" in result.stdout
-    assert not list((destination / "ansible_collections").iterdir())
-    assert "already installed" in result.stdout
-    assert str(old_path / "ansible_collections") in result.stdout
-    assert "workstation_fixture.relocation" in result.stdout
-    assert "1.0.0" in result.stdout
+    first = run_tasks(tmp_path, tasks, variables)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "changed=1" in first.stdout
+    manifest = json.loads((destination / "ansible_collections/workstation_fixture/relocation/MANIFEST.json").read_text())
+    assert manifest["collection_info"]["version"] == "1.0.0"
     second = run_tasks(tmp_path, tasks, variables)
     assert second.returncode == 0, second.stdout + second.stderr
     assert "changed=0" in second.stdout
-    assert not list((destination / "ansible_collections").iterdir())
 
     variables.update(
-        workstation_user_home=str(home),
-        workstation_repository_path=str(destination.parents[1]),
+        workstation_user_home=str(tmp_path / "managed-user"),
         workstation_ansible_log_path=str(tmp_path / "wrapper.log"),
         workstation_become_pass_file=str(tmp_path / "absent-become"),
         workstation_vault_pass_file=str(tmp_path / "absent-vault"),
@@ -262,14 +241,14 @@ def test_collection_skip_explains_existing_install_location(tmp_path, monkeypatc
             ]
         )
     )
-    # Neither inherited overrides nor the checkout's relative collections path
-    # may mask a broken wrapper default. HOME also differs from the managed user.
+    config = tmp_path / "ansible.cfg"
+    config.write_text("[defaults]\n")
     execution_home = tmp_path / "execution-home"
     execution_home.mkdir()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("ANSIBLE_")}
     environment.update(
         HOME=str(execution_home),
-        REPO_ROOT=variables["workstation_repository_path"],
+        REPO_ROOT=str(repository),
         PLAYBOOK=str(play),
         INVENTORY="localhost,",
         BECOME_PASS_FILE=variables["workstation_become_pass_file"],
@@ -284,7 +263,13 @@ def test_collection_skip_explains_existing_install_location(tmp_path, monkeypatc
     )
     assert resolved.returncode == 0, resolved.stdout + resolved.stderr
     assert "ok=2" in resolved.stdout
-    assert (old_manifest.read_bytes(), old_manifest.stat().st_mtime_ns) == original
+
+    (bundle_dir / fixture["bundle"].name).unlink()
+    missing = run_tasks(tmp_path, tasks, variables)
+    assert missing.returncode != 0
+    output = missing.stdout + missing.stderr
+    assert fixture["lock_document"]["bundle"]["asset"] in output
+    assert "refresh/recovery procedure" in output or "refresh" in output
 
 
 @pytest.mark.integration
@@ -449,10 +434,8 @@ def test_bootstrap_entry_points_cannot_select_the_execution_machine():
         for task in play["tasks"]:
             tags = set(task["tags"]) - {"never"}
             assert tags <= set(task["ansible.builtin.include_role"]["apply"]["tags"])
-    mgt = yaml.safe_load((ROOT / "ansible/host_vars/mgt.yml").read_text())
-    assert mgt["docker_user"] == "mgt"
-    assert mgt["podman_install_enable"] is True
-    assert mgt["ansible_python_interpreter"] == "/opt/ansible/ansible-venv/bin/python"
+    assert not (ROOT / "ansible/host_vars/mgt.yml").exists()
+    assert not (ROOT / "ansible/host_vars/unraid.yml").exists()
 
 
 def test_workstation_dynamic_includes_propagate_selection_without_unrelated_components():

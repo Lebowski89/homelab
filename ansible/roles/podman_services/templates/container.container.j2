@@ -96,6 +96,9 @@ NoNewPrivileges=true
 {% if podman_service.container.read_only | default(false) %}
 ReadOnly=true
 {% endif %}
+{% if podman_service.container.pids_limit is defined %}
+PidsLimit={{ podman_service.container.pids_limit }}
+{% endif %}
 {% if podman_service.container.shm_size is defined %}
 ShmSize={{ podman_service.container.shm_size }}
 {% endif %}
@@ -126,6 +129,9 @@ ExecStartPre=/usr/local/bin/skynet-require-nfs {{ storage.nfs_export }} {{ stora
 {% for mount in podman_service.container.mounts | default([]) if mount.source == storage.mountpoint or mount.source.startswith(storage.mountpoint ~ '/') %}
 ExecStartPre=/usr/local/bin/skynet-require-zfs {{ storage.dataset }} {{ storage.mountpoint }} {{ mount.source }} --bind
 {% endfor %}
+{% endif %}
+{% if (podman_service.postgres_startup | default({})).host is defined %}
+ExecStartPre=/usr/local/bin/skynet-require-postgres {{ podman_service.postgres_startup.host | replace('%', '%%') | replace('$', '$$') }} {{ podman_service.postgres_startup.port }}
 {% endif %}
 Restart={{ container_systemd.restart | default('on-failure') }}
 RestartSec={{ container_systemd.restart_sec | default('15s') }}
