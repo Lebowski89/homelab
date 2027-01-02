@@ -8,7 +8,7 @@ recyclarr:
   runtime: podman
   tags: [arrs, recyclarr]
   name: recyclarr
-  image: ghcr.io/recyclarr/recyclarr:8.8.0@sha256:b1fbb929ba718fdbdac2c1fc25b32b0ae916d7a5a0892c2068c9bfae6f1a9209
+  image: ghcr.io/recyclarr/recyclarr:9.5.0@sha256:c792ffbd6c5c94dffa383bb057a05e9bee41be02dd4c6f060a5eaefa3f8468da
   user: >-
     1000:1000
   ################################
