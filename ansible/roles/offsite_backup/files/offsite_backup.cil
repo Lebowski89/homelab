@@ -33,6 +33,10 @@
   offsite_backup_staging_t
 ))
 
+;; systemd units and transient actions request system_u:system_r:<domain>:s0.
+(roletype system_r offsite_backup_worker_t)
+(roletype system_r offsite_backup_probe_t)
+
 ;; systemd transitions into the reviewed domains and executes the generated
 ;; launch entry points.  The generated executable is labelled code_t; no
 ;; domain may transition into a peer domain through execution.
@@ -76,8 +80,8 @@
 (allow offsite_backup_worker_t proc_t (lnk_file (read getattr open)))
 (allow offsite_backup_worker_t sysfs_t (dir (search getattr open read)))
 (allow offsite_backup_worker_t sysfs_t (file (read getattr open)))
-(allow offsite_backup_worker_t selinuxfs_t (dir (search getattr open read)))
-(allow offsite_backup_worker_t selinuxfs_t (file (read getattr open)))
+(allow offsite_backup_worker_t security_t (dir (search getattr)))
+(allow offsite_backup_worker_t security_t (file (read getattr open)))
 (allow offsite_backup_worker_t lib_t (dir (search getattr open read)))
 (allow offsite_backup_worker_t lib_t (file (execute execute_no_trans entrypoint getattr open read map)))
 (allow offsite_backup_worker_t ld_so_t (file (execute execute_no_trans entrypoint getattr open read map)))
@@ -132,8 +136,8 @@
 (allow offsite_backup_probe_t proc_t (lnk_file (read getattr open)))
 (allow offsite_backup_probe_t sysfs_t (dir (search getattr open read)))
 (allow offsite_backup_probe_t sysfs_t (file (read getattr open)))
-(allow offsite_backup_probe_t selinuxfs_t (dir (search getattr open read)))
-(allow offsite_backup_probe_t selinuxfs_t (file (read getattr open)))
+(allow offsite_backup_probe_t security_t (dir (search getattr)))
+(allow offsite_backup_probe_t security_t (file (read getattr open)))
 (allow offsite_backup_probe_t lib_t (dir (search getattr open read)))
 (allow offsite_backup_probe_t lib_t (file (execute execute_no_trans entrypoint getattr open read map)))
 (allow offsite_backup_probe_t ld_so_t (file (execute execute_no_trans entrypoint getattr open read map)))

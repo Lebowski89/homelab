@@ -334,6 +334,18 @@ action as well as a controller operation, so recovery uses the same minimal
 root and SELinux domain as backup/check instead of an unsandboxed
 `become_user` command.
 
+The repository CIL policy (`offsite_backup.cil`) uses Rocky targeted-policy
+`security_t` for `/sys/fs/selinux`, with minimal directory
+`search`/`getattr` access and read-only file `read`/`getattr`/`open` access so
+the worker and probe can read `/sys/fs/selinux/enforce` and fail closed unless
+SELinux is enforcing. Both `offsite_backup_worker_t` and
+`offsite_backup_probe_t` are associated with the `system_r` role to match the
+`SELinuxContext=system_u:system_r:<domain>:s0` unit and transient-action
+contexts. Offline CIL compilation against a minimal access-vector model and
+structural type-inventory checks do not substitute for real `semodule -i`
+linking against the target Rocky policy and enforcing-mode acceptance on a
+disposable Rocky target.
+
 Thus the original snapshot mount, live writable dataset, aliases, unrelated
 mounts, and `/dev/zfs` are absent from the worker's private filesystem view.
 The worker cannot access or upload excluded paths even if a path is passed

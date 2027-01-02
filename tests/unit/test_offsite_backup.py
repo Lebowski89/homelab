@@ -6071,6 +6071,10 @@ def _isolated_ansible_environment(root):
     return environment
 
 
+def _normalized_output(result):
+    return " ".join((result.stdout + "\n" + result.stderr).split())
+
+
 def _run_local_tasks(tmp_path, tasks, variables):
     if not ANSIBLE_PLAYBOOK.is_file():
         pytest.skip("ansible-playbook is not available in the verification environment")
@@ -6336,7 +6340,7 @@ def test_setup_refuses_legacy_offsite_backup_before_any_mutation(tmp_path, insta
     if error:
         assert not mutation.exists(), result.stdout + result.stderr
         assert result.returncode != 0
-        assert error in result.stdout + result.stderr
+        assert error in _normalized_output(result)
         if installation == "legacy_alternate_paths":
             assert not executable.exists()
             assert not (config / "policy.json").exists()
@@ -7608,7 +7612,7 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
         invalid = dict(valid_vars, **overrides)
         result = run_playbook(invalid, f"invalid_vars_{index}")
         assert result.returncode != 0, result.stdout + result.stderr
-        combined = result.stdout + result.stderr
+        combined = _normalized_output(result)
         assert "Validate off-site backup" in combined
 
     tagged_invalid = dict(
@@ -7618,7 +7622,7 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
     )
     tagged_result = run_playbook(tagged_invalid, "tagged_invalid", tags="offsite_backup_setup")
     assert tagged_result.returncode != 0, tagged_result.stdout + tagged_result.stderr
-    assert "Validate off-site backup" in tagged_result.stdout + tagged_result.stderr
+    assert "Validate off-site backup" in _normalized_output(tagged_result)
 
 
 @pytest.mark.integration
@@ -7833,7 +7837,7 @@ def test_real_ansible_rclone_validation_rejects_real_newlines_and_accepts_single
             timeout=120,
             check=False,
         )
-        combined = result.stdout + result.stderr
+        combined = _normalized_output(result)
         if expected_success:
             assert result.returncode == 0, combined
         else:
@@ -8500,6 +8504,168 @@ def test_cil_policy_structure_is_balanced_scoped_and_free_of_invalid_constructs(
     assert "setype: offsite_backup_zfs_device_t" not in setup_source
 
 
+def test_cil_ast_uses_reviewed_rocky_types_bounded_security_access_and_system_r():
+    source = (ROLE / "files/offsite_backup.cil").read_text()
+
+    def strip_comments(text):
+        return "\n".join(line.split(";", 1)[0] for line in text.splitlines())
+
+    uncommented_source = strip_comments(source)
+    assert '"' not in uncommented_source
+
+    def tokenize(text):
+        return re.findall(r"\(|\)|[^\s()]+", text)
+
+    tokens = tokenize(uncommented_source)
+    position = 0
+
+    def parse_expression():
+        nonlocal position
+        assert position < len(tokens)
+        token = tokens[position]
+        position += 1
+        if token == "(":
+            items = []
+            while True:
+                assert position < len(tokens), "unbalanced CIL S-expression"
+                if tokens[position] == ")":
+                    position += 1
+                    return items
+                items.append(parse_expression())
+        assert token != ")", "unexpected closing parenthesis in CIL"
+        return token
+
+    expressions = []
+    while position < len(tokens):
+        expressions.append(parse_expression())
+    identifiers = set()
+
+    def collect_identifiers(node):
+        if isinstance(node, str):
+            identifiers.add(node)
+        else:
+            for child in node:
+                collect_identifiers(child)
+
+    collect_identifiers(expressions)
+    assert "selinuxfs_t" not in source
+    assert "selinuxfs_t" not in identifiers
+    assert "security_t" in identifiers
+
+    declared_types = {
+        expression[1] for expression in expressions if isinstance(expression, list) and len(expression) == 2 and expression[0] == "type"
+    }
+    declared_attributes = {
+        expression[1]
+        for expression in expressions
+        if isinstance(expression, list) and len(expression) == 2 and expression[0] == "typeattribute"
+    }
+    assert not declared_attributes
+    type_references = set()
+    referenced_attributes = set()
+    roletypes = set()
+    security_rules = {"offsite_backup_worker_t": {}, "offsite_backup_probe_t": {}}
+    security_class_grants = {"offsite_backup_worker_t": [], "offsite_backup_probe_t": []}
+
+    def add_permissions(target, class_name, permissions_node):
+        assert isinstance(permissions_node, list)
+        assert all(isinstance(permission, str) for permission in permissions_node)
+        target.setdefault(class_name, set()).update(permissions_node)
+
+    for expression in expressions:
+        assert isinstance(expression, list) and expression
+        head = expression[0]
+        assert isinstance(head, str)
+        if head in ("allow", "neverallow"):
+            assert len(expression) == 4
+            source_type, target_type, class_rule = expression[1], expression[2], expression[3]
+            assert isinstance(source_type, str) and isinstance(target_type, str)
+            if source_type != "self":
+                type_references.add(source_type)
+            if target_type != "self":
+                type_references.add(target_type)
+            assert isinstance(class_rule, list) and len(class_rule) == 2
+            class_name, permissions_node = class_rule
+            assert isinstance(class_name, str)
+            if source_type in security_rules:
+                if class_name == "security":
+                    security_class_grants[source_type].append((target_type, head))
+                if head == "allow" and target_type == "security_t":
+                    add_permissions(security_rules[source_type], class_name, permissions_node)
+        elif head == "typeattributeset":
+            assert len(expression) == 3
+            referenced_attributes.add(expression[1])
+
+            def collect_members(node):
+                if isinstance(node, str):
+                    if node not in {"and", "or", "not", "all"}:
+                        type_references.add(node)
+                else:
+                    for child in node:
+                        collect_members(child)
+
+            collect_members(expression[2])
+        elif head == "roletype":
+            assert len(expression) == 3
+            roletypes.add((expression[1], expression[2]))
+        elif head in ("type", "typeattribute"):
+            assert len(expression) == 2 and isinstance(expression[1], str)
+        else:
+            raise AssertionError(f"Unsupported top-level CIL statement: {head!r}")
+
+    reviewed_external_types = {
+        "bin_t",
+        "device_t",
+        "etc_t",
+        "init_t",
+        "ld_so_cache_t",
+        "ld_so_t",
+        "lib_t",
+        "null_device_t",
+        "proc_t",
+        "random_device_t",
+        "security_t",
+        "shadow_t",
+        "sysfs_t",
+        "tmp_t",
+        "usr_t",
+        "var_t",
+    }
+    assert "security_t" in reviewed_external_types
+    assert "selinuxfs_t" not in reviewed_external_types
+    external_types = (type_references - declared_types) - declared_attributes
+    assert external_types == reviewed_external_types
+    assert referenced_attributes == {"domain", "file_type"}
+    assert roletypes == {
+        ("system_r", "offsite_backup_worker_t"),
+        ("system_r", "offsite_backup_probe_t"),
+    }
+
+    defaults = yaml.safe_load(DEFAULTS.read_text())
+    worker_domain = defaults["offsite_backup_selinux_worker_domain"]
+    probe_domain = defaults["offsite_backup_selinux_probe_domain"]
+    assert (worker_domain, probe_domain) == ("offsite_backup_worker_t", "offsite_backup_probe_t")
+    service_source = SERVICE_TEMPLATE.read_text()
+    probe_service_source = (ROLE / "templates/offsite-backup-probe@.service.j2").read_text()
+    action_source = ACTION_TASKS.read_text()
+    assert service_source.count("SELinuxContext=") == 1
+    assert probe_service_source.count("SELinuxContext=") == 1
+    assert "SELinuxContext=system_u:system_r:{{ offsite_backup_selinux_worker_domain }}:s0" in service_source
+    assert "SELinuxContext=system_u:system_r:{{ offsite_backup_selinux_probe_domain }}:s0" in probe_service_source
+    transient_context = "'--property=SELinuxContext=system_u:system_r:' ~ offsite_backup_selinux_worker_domain ~ ':s0'"
+    assert action_source.count(transient_context) == action_source.count("SELinuxContext=")
+    assert action_source.count(transient_context) >= 1
+
+    for domain in (worker_domain, probe_domain):
+        rules = security_rules[domain]
+        assert set(rules) == {"dir", "file"}
+        assert "search" in rules["dir"]
+        assert rules["dir"] <= {"search", "getattr"}
+        assert not (rules["dir"] & {"open", "read", "write", "add_name", "create", "remove_name", "rmdir"})
+        assert rules["file"] == {"read", "getattr", "open"}
+        assert security_class_grants[domain] == []
+
+
 def test_cil_compiles_with_linux_access_vectors():
     try:
         compiler = ctypes.CDLL("libsepol.so.2")
@@ -8534,7 +8700,7 @@ def test_cil_compiles_with_linux_access_vectors():
         "etc_t",
         "proc_t",
         "sysfs_t",
-        "selinuxfs_t",
+        "security_t",
         "lib_t",
         "ld_so_t",
         "ld_so_cache_t",
@@ -8553,6 +8719,7 @@ def test_cil_compiles_with_linux_access_vectors():
             "(sid kernel)",
             "(sidorder (kernel))",
             "(role r)",
+            "(role system_r)",
             "(user u)",
             "(roletype r init_t)",
             "(userrole u r)",
@@ -8572,6 +8739,24 @@ def test_cil_compiles_with_linux_access_vectors():
         assert compiler.cil_compile(database) == 0
     finally:
         compiler.cil_db_destroy(ctypes.byref(database))
+    invalid_source = source.replace(b"security_t", b"selinuxfs_t")
+    assert invalid_source != source
+    invalid_database = ctypes.c_void_p()
+    compiler.cil_db_init(ctypes.byref(invalid_database))
+    try:
+        assert compiler.cil_add_file(invalid_database, b"linux-base.cil", base, len(base)) == 0
+        assert (
+            compiler.cil_add_file(
+                invalid_database,
+                b"offsite_backup.cil",
+                invalid_source,
+                len(invalid_source),
+            )
+            == 0
+        )
+        assert compiler.cil_compile(invalid_database) != 0
+    finally:
+        compiler.cil_db_destroy(ctypes.byref(invalid_database))
 
 
 def test_restore_bind_preflight_checks_the_host_parent_and_staging_roots(tmp_path, controller, monkeypatch):
