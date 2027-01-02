@@ -1,0 +1,133 @@
+---
+offsite_backup_manage: false
+offsite_backup_schedule_enabled: false
+offsite_backup_action: ""
+offsite_backup_confirm_init: false
+offsite_backup_backup_mode: "complete"
+offsite_backup_restore_snapshot_id: ""
+offsite_backup_restore_target_dir: ""
+offsite_backup_restore_expected_manifest: ""
+offsite_backup_restore_representative: false
+offsite_backup_resume_snapshot_guid: ""
+offsite_backup_resume_repository_id: ""
+offsite_backup_resume_selection_sha256: ""
+
+offsite_backup_user: "offsite-backup"
+offsite_backup_group: "offsite-backup"
+offsite_backup_script_path: "/usr/local/sbin/offsite-backup"
+offsite_backup_restic_path: "/usr/bin/restic"
+offsite_backup_rclone_path: "/usr/bin/rclone"
+offsite_backup_zpool_path: "/usr/sbin/zpool"
+offsite_backup_zfs_path: "/usr/sbin/zfs"
+offsite_backup_probe_user: "offsite-backup-probe"
+offsite_backup_probe_group: "offsite-backup-probe"
+offsite_backup_probe_script_path: "/usr/local/sbin/offsite-backup-probe"
+offsite_backup_probe_socket_dir: "/run/offsite-backup-probe"
+offsite_backup_probe_socket: "{{ offsite_backup_probe_socket_dir }}/probe.sock"
+offsite_backup_probe_uid: ""
+offsite_backup_worker_root_dir: "/var/lib/offsite-backup-root"
+offsite_backup_selinux_policy_path: "/etc/selinux/offsite_backup.cil"
+offsite_backup_selinux_worker_domain: "offsite_backup_worker_t"
+offsite_backup_selinux_probe_domain: "offsite_backup_probe_t"
+offsite_backup_selinux_listener_domain: "{{ offsite_backup_selinux_probe_domain }}"
+offsite_backup_probe_listener_uid: 0
+offsite_backup_policy_generation: ""
+offsite_backup_probe_socket_max_connections: 32
+offsite_backup_probe_socket_max_connections_per_source: 8
+offsite_backup_probe_socket_trigger_limit_interval: "30s"
+offsite_backup_probe_socket_trigger_limit_burst: 128
+
+offsite_backup_optional_readonly_binds:
+  - "-/etc/pki:/etc/pki:norbind"
+  - "-/etc/ssl:/etc/ssl:norbind"
+  - "-/etc/ca-certificates:/etc/ca-certificates:norbind"
+  - "-/etc/resolv.conf:/etc/resolv.conf:norbind"
+  - "-/etc/hosts:/etc/hosts:norbind"
+  - "-/etc/nsswitch.conf:/etc/nsswitch.conf:norbind"
+  - "-/etc/localtime:/etc/localtime:norbind"
+  - "-/etc/ld.so.cache:/etc/ld.so.cache:norbind"
+  - "-/sys/fs/selinux:/sys/fs/selinux:norbind"
+
+offsite_backup_config_dir: "/etc/offsite-backup"
+offsite_backup_lock_dir: "/var/lib/offsite-backup-lock"
+offsite_backup_lock_file: "{{ offsite_backup_lock_dir }}/operation.lock"
+offsite_backup_approval_dir: "{{ offsite_backup_config_dir }}/approvals"
+offsite_backup_state_dir: "/var/lib/offsite-backup"
+offsite_backup_cache_dir: "/var/cache/offsite-backup"
+offsite_backup_runtime_dir: "/run/offsite-backup"
+offsite_backup_rclone_dir: "{{ offsite_backup_state_dir }}/rclone"
+offsite_backup_rclone_config_file: "{{ offsite_backup_rclone_dir }}/rclone.conf"
+offsite_backup_rclone_reseed_config: false
+offsite_backup_rclone_remote_name: "gdrive-offsite"
+offsite_backup_rclone_drive_scope: "drive.file"
+offsite_backup_rclone_root_folder_id: ""
+
+offsite_backup_metrics_dir: "/var/lib/node_exporter/textfile_collector_offsite_backup"
+offsite_backup_metrics_file: "{{ offsite_backup_metrics_dir }}/offsite_backup.prom"
+
+offsite_backup_repository: ""
+offsite_backup_expected_repository_id: ""
+offsite_backup_snapshot_host: "offsite-backup"
+
+offsite_backup_source_pool: ""
+offsite_backup_source_pool_guid: ""
+offsite_backup_source_dataset: ""
+offsite_backup_source_mountpoint: ""
+offsite_backup_source_view_mode: "snapshot_view"
+offsite_backup_source_live_mountpoint: ""
+offsite_backup_source_pilot_staging_view: ""
+offsite_backup_source_complete_staging_view: ""
+offsite_backup_source_snapshot_name_pattern: "^offsite-backup-[0-9]{8}T[0-9]{6}Z$"
+offsite_backup_source_snapshot_max_start_age_seconds: 86400
+offsite_backup_source_snapshot_max_retention_age_seconds: 604800
+offsite_backup_source_capacity_check_interval_seconds: 900
+offsite_backup_source_max_pool_capacity_percent: 80
+offsite_backup_source_min_pool_free_bytes: 0
+
+offsite_backup_selection_source: "host_file"
+offsite_backup_selection_file: "{{ offsite_backup_config_dir }}/selection.json"
+offsite_backup_selection_local_file: ""
+offsite_backup_selection_secret:
+  path: ""
+  name: ""
+
+offsite_backup_pilot_selection_source: "host_file"
+offsite_backup_pilot_selection_file: "{{ offsite_backup_config_dir }}/pilot-selection.json"
+offsite_backup_pilot_selection_local_file: ""
+offsite_backup_pilot_selection_secret:
+  path: ""
+  name: ""
+
+offsite_backup_password_secret:
+  path: "/Restic/OffsiteBackup"
+  name: "REPOSITORY_PASSWORD"
+offsite_backup_rclone_client_id_secret:
+  path: "/Restic/OffsiteBackup"
+  name: "GDRIVE_CLIENT_ID"
+offsite_backup_rclone_client_secret_secret:
+  path: "/Restic/OffsiteBackup"
+  name: "GDRIVE_CLIENT_SECRET"
+offsite_backup_rclone_token_secret:
+  path: "/Restic/OffsiteBackup"
+  name: "GDRIVE_OAUTH_TOKEN"
+
+offsite_backup_retry_lock: "5m"
+offsite_backup_lock_wait_seconds: 30
+offsite_backup_probe_timeout_seconds: 60
+offsite_backup_probe_max_retries: 2
+offsite_backup_probe_retry_delay_seconds: 5
+offsite_backup_backup_timeout_seconds: 21600
+offsite_backup_check_timeout_seconds: 7200
+offsite_backup_restore_timeout_seconds: 7200
+offsite_backup_stop_timeout_seconds: 60
+offsite_backup_check_read_data_subset: "1%"
+offsite_backup_rclone_timeout: "60s"
+offsite_backup_rclone_contimeout: "30s"
+offsite_backup_rclone_retries: 3
+offsite_backup_rclone_low_level_retries: 5
+
+offsite_backup_unit_prefix: "offsite-backup"
+offsite_backup_schedules:
+  backup: "*-*-* 03:30:00"
+  check: "Sun *-*-* 06:30:00"
+offsite_backup_timer_randomized_delay_sec: "15m"

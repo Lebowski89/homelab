@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Confined metadata probe socket for encrypted off-site backups
+
+[Socket]
+ListenStream={{ offsite_backup_probe_socket }}
+SocketMode=0660
+SocketUser=root
+SocketGroup={{ offsite_backup_group }}
+DirectoryMode=0750
+Accept=yes
+Backlog={{ offsite_backup_probe_socket_max_connections }}
+MaxConnections={{ offsite_backup_probe_socket_max_connections }}
+MaxConnectionsPerSource={{ offsite_backup_probe_socket_max_connections_per_source }}
+TriggerLimitIntervalSec={{ offsite_backup_probe_socket_trigger_limit_interval }}
+TriggerLimitBurst={{ offsite_backup_probe_socket_trigger_limit_burst }}
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

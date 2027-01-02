@@ -1,0 +1,72 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Encrypted off-site Restic backup {{ offsite_backup_operation }}
+Wants=network-online.target
+After=network-online.target
+Requires={{ offsite_backup_unit_prefix }}-probe.socket
+After={{ offsite_backup_unit_prefix }}-probe.socket
+
+[Service]
+Type=oneshot
+KillMode=mixed
+User={{ offsite_backup_user }}
+Group={{ offsite_backup_group }}
+UMask=0077
+RuntimeDirectory=offsite-backup
+RuntimeDirectoryMode=0700
+CacheDirectory=offsite-backup
+CacheDirectoryMode=0700
+Environment=RESTIC_CACHE_DIR={{ offsite_backup_cache_dir }}
+Environment=OFFSITE_BACKUP_POLICY_GENERATION={{ offsite_backup_policy_generation }}
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateMounts=yes
+MountFlags=private
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+RootDirectory={{ offsite_backup_worker_root_dir }}
+MountAPIVFS=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+DevicePolicy=closed
+SELinuxContext=system_u:system_r:{{ offsite_backup_selinux_worker_domain }}:s0
+{% set offsite_backup_worker_readonly_bind_list = [
+  '/usr:/usr:norbind',
+  offsite_backup_config_dir ~ ':' ~ offsite_backup_config_dir ~ ':norbind',
+  offsite_backup_probe_socket_dir ~ ':' ~ offsite_backup_probe_socket_dir ~ ':norbind',
+] + offsite_backup_optional_readonly_binds %}
+{% if offsite_backup_operation == 'pilot-backup' %}
+{% set offsite_backup_worker_readonly_bind_list = offsite_backup_worker_readonly_bind_list + [offsite_backup_source_pilot_staging_view ~ ':' ~ offsite_backup_source_mountpoint ~ ':norbind'] %}
+{% elif offsite_backup_operation == 'backup' %}
+{% set offsite_backup_worker_readonly_bind_list = offsite_backup_worker_readonly_bind_list + [offsite_backup_source_complete_staging_view ~ ':' ~ offsite_backup_source_mountpoint ~ ':norbind'] %}
+{% endif %}
+{% set offsite_backup_worker_writable_bind_list = [] %}
+{% for offsite_backup_writable_path in [offsite_backup_lock_file, offsite_backup_state_dir, offsite_backup_cache_dir, offsite_backup_metrics_dir, offsite_backup_runtime_dir] %}
+{% set _ = offsite_backup_worker_writable_bind_list.append(offsite_backup_writable_path ~ ':' ~ offsite_backup_writable_path ~ ':norbind') %}
+{% endfor %}
+BindReadOnlyPaths={{ offsite_backup_worker_readonly_bind_list | join(' ') }}
+BindPaths={{ offsite_backup_worker_writable_bind_list | join(' ') }}
+{% set offsite_backup_inaccessible_paths = [
+  '-/etc/app-state-backup',
+  '-/etc/restic',
+  '-/var/backups',
+  '-/var/lib/app-state-backup',
+  '-/var/lib/postgres-logical-backup-remote'
+] + (['-' ~ offsite_backup_source_live_mountpoint] if offsite_backup_source_live_mountpoint | length > 0 else []) %}
+InaccessiblePaths={{ offsite_backup_inaccessible_paths | join(' ') }}
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec={{ (offsite_backup_backup_timeout_seconds if offsite_backup_operation in ['backup', 'pilot-backup'] else offsite_backup_check_timeout_seconds) + offsite_backup_stop_timeout_seconds + 300 }}s
+TimeoutStopSec={{ offsite_backup_stop_timeout_seconds }}s
+ExecStart={{ offsite_backup_config_dir }}/generations/{{ offsite_backup_policy_generation }}/bin/offsite-backup --config {{ offsite_backup_config_dir }}/current/policy.json {% if offsite_backup_operation == 'backup' %}backup --mode complete{% elif offsite_backup_operation == 'pilot-backup' %}backup --mode pilot{% else %}check{% endif %}

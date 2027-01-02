@@ -27,6 +27,16 @@ All agents must:
 * Treat generated files according to their established generator workflow.
 * Report uncertainty when repository evidence is incomplete or conflicting.
 
+### Repository-wide AI disclosure policy
+
+* `AI_DISCLOSURE.md` is a standing, repository-wide statement describing the project's general use of AI.
+* It is not a task diary, changelog, implementation record or per-PR attribution document.
+* Agents must not modify this file as part of routine implementation, review, testing, deployment or PR publication.
+* Task-specific AI attribution belongs in the established commit trailers and PR disclosure sections.
+* Development progress and validation evidence belong in the appropriate checkpoints, mutation journals and PR summaries.
+* Changes to `AI_DISCLOSURE.md` require explicit operator authorisation.
+* Before committing, agents must verify that no unauthorised changes to `AI_DISCLOSURE.md` are staged.
+
 ### CI monitoring and usage efficiency
 
 * Never continuously poll GitHub Actions or Forgejo CI workflows.

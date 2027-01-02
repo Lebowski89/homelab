@@ -1,0 +1,34 @@
+---
+- name: Validate off-site backup inputs before host changes
+  tags:
+    - offsite_backup
+    - offsite_backup_validate
+    - offsite_backup_setup
+    - offsite_backup_action
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Configure off-site backup host
+  when: offsite_backup_manage
+  ansible.builtin.include_tasks:
+    file: setup.yml
+    apply:
+      tags:
+        - offsite_backup
+        - offsite_backup_setup
+  tags:
+    - offsite_backup
+    - offsite_backup_setup
+
+- name: Run requested off-site backup action
+  when:
+    - offsite_backup_manage
+    - offsite_backup_action != ''
+  ansible.builtin.include_tasks:
+    file: action.yml
+    apply:
+      tags:
+        - offsite_backup
+        - offsite_backup_action
+  tags:
+    - offsite_backup
+    - offsite_backup_action

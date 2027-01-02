@@ -1,0 +1,7 @@
+---
+- name: Manage explicitly selected encrypted off-site Restic backup hosts
+  hosts: "{{ offsite_backup_hosts | default('offsite_backup_hosts') }}"
+  become: true
+  gather_facts: true
+  roles:
+    - offsite_backup
