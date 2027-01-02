@@ -872,12 +872,12 @@ _UNIT_DIRECTORY = Path("/etc/systemd/system")
 _UNIT_KEYS = {
     "Unit": "Description Wants After Requires CollectMode StartLimitIntervalSec StartLimitBurst",
     "Service": (
-        "Type User Group UMask RuntimeDirectory RuntimeDirectoryMode CacheDirectory CacheDirectoryMode Environment "
+        "Type KillMode User Group UMask RuntimeDirectory RuntimeDirectoryMode CacheDirectory CacheDirectoryMode Environment "
         "NoNewPrivileges CapabilityBoundingSet AmbientCapabilities PrivateTmp PrivateMounts MountFlags PrivateDevices "
         "ProtectProc ProcSubset RootDirectory MountAPIVFS ProtectSystem ProtectHome ProtectKernelTunables ProtectKernelModules "
         "ProtectControlGroups ProtectClock ProtectHostname RestrictSUIDSGID LockPersonality RestrictNamespaces RestrictRealtime "
         "DevicePolicy DeviceAllow SELinuxContext BindReadOnlyPaths BindPaths InaccessiblePaths Nice IOSchedulingClass "
-        "IOSchedulingPriority TimeoutStartSec ExecStart RestrictAddressFamilies ReadOnlyPaths SystemCallArchitectures "
+        "IOSchedulingPriority TimeoutStartSec TimeoutStopSec ExecStart RestrictAddressFamilies ReadOnlyPaths SystemCallArchitectures "
         "SystemCallFilter SystemCallErrorNumber StandardInput StandardOutput StandardError TasksMax MemoryMax"
     ),
     "Timer": "OnCalendar Persistent RandomizedDelaySec AccuracySec Unit",

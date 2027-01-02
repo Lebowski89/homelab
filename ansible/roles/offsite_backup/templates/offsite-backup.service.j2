@@ -8,6 +8,7 @@ After={{ offsite_backup_unit_prefix }}-probe.socket
 
 [Service]
 Type=oneshot
+KillMode=mixed
 User={{ offsite_backup_user }}
 Group={{ offsite_backup_group }}
 UMask=0077
@@ -66,5 +67,6 @@ InaccessiblePaths={{ offsite_backup_inaccessible_paths | join(' ') }}
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=6
-TimeoutStartSec={{ (offsite_backup_backup_timeout_seconds if offsite_backup_operation in ['backup', 'pilot-backup'] else offsite_backup_check_timeout_seconds) + 300 }}s
+TimeoutStartSec={{ (offsite_backup_backup_timeout_seconds if offsite_backup_operation in ['backup', 'pilot-backup'] else offsite_backup_check_timeout_seconds) + offsite_backup_stop_timeout_seconds + 300 }}s
+TimeoutStopSec={{ offsite_backup_stop_timeout_seconds }}s
 ExecStart={{ offsite_backup_config_dir }}/generations/{{ offsite_backup_policy_generation }}/bin/offsite-backup --config {{ offsite_backup_config_dir }}/current/policy.json {% if offsite_backup_operation == 'backup' %}backup --mode complete{% elif offsite_backup_operation == 'pilot-backup' %}backup --mode pilot{% else %}check{% endif %}

@@ -17,6 +17,8 @@
           '--property=User=' ~ offsite_backup_user,
           '--property=Group=' ~ offsite_backup_group,
           '--property=UMask=0077',
+          '--property=KillMode=mixed',
+          '--property=TimeoutStopSec=' ~ (offsite_backup_stop_timeout_seconds | int) ~ 's',
           '--property=NoNewPrivileges=yes',
           '--property=CapabilityBoundingSet=',
           '--property=AmbientCapabilities=',
@@ -68,7 +70,7 @@
           '--property=CacheDirectoryMode=0700',
           '--property=TimeoutStartSec='
           ~ (
-            ([offsite_backup_probe_timeout_seconds | int, 120] | max) + 300
+            ([offsite_backup_probe_timeout_seconds | int, 120] | max) + (offsite_backup_stop_timeout_seconds | int) + 300
           ) ~ 's',
           '--',
           offsite_backup_config_dir ~ '/generations/' ~ offsite_backup_policy_generation ~ '/bin/offsite-backup',
@@ -132,6 +134,8 @@
           '--property=User=' ~ offsite_backup_user,
           '--property=Group=' ~ offsite_backup_group,
           '--property=UMask=0077',
+          '--property=KillMode=mixed',
+          '--property=TimeoutStopSec=' ~ (offsite_backup_stop_timeout_seconds | int) ~ 's',
           '--property=NoNewPrivileges=yes',
           '--property=CapabilityBoundingSet=',
           '--property=AmbientCapabilities=',
@@ -197,7 +201,7 @@
           '--property=IOSchedulingClass=best-effort',
           '--property=IOSchedulingPriority=6',
           '--property=TimeoutStartSec='
-          ~ ((offsite_backup_backup_timeout_seconds | int) + 300) ~ 's',
+          ~ ((offsite_backup_backup_timeout_seconds | int) + (offsite_backup_stop_timeout_seconds | int) + 300) ~ 's',
           '--',
           offsite_backup_config_dir ~ '/generations/' ~ offsite_backup_policy_generation ~ '/bin/offsite-backup',
           '--config',
@@ -271,6 +275,8 @@
           '--property=User=' ~ offsite_backup_user,
           '--property=Group=' ~ offsite_backup_group,
           '--property=UMask=0077',
+          '--property=KillMode=mixed',
+          '--property=TimeoutStopSec=' ~ (offsite_backup_stop_timeout_seconds | int) ~ 's',
           '--property=NoNewPrivileges=yes',
           '--property=CapabilityBoundingSet=',
           '--property=AmbientCapabilities=',
@@ -332,7 +338,7 @@
           '--property=CacheDirectory=offsite-backup',
           '--property=CacheDirectoryMode=0700',
           '--property=TimeoutStartSec='
-          ~ ((offsite_backup_restore_timeout_seconds | int) + 300) ~ 's',
+          ~ ((offsite_backup_restore_timeout_seconds | int) + (offsite_backup_stop_timeout_seconds | int) + 300) ~ 's',
           '--',
           offsite_backup_config_dir ~ '/generations/' ~ offsite_backup_policy_generation ~ '/bin/offsite-backup',
           '--config',
@@ -368,6 +374,8 @@
           '--property=User=' ~ offsite_backup_user,
           '--property=Group=' ~ offsite_backup_group,
           '--property=UMask=0077',
+          '--property=KillMode=mixed',
+          '--property=TimeoutStopSec=' ~ (offsite_backup_stop_timeout_seconds | int) ~ 's',
           '--property=NoNewPrivileges=yes',
           '--property=CapabilityBoundingSet=',
           '--property=AmbientCapabilities=',
@@ -424,7 +432,7 @@
           '--property=CacheDirectory=offsite-backup',
           '--property=CacheDirectoryMode=0700',
           '--property=TimeoutStartSec='
-          ~ ((offsite_backup_restore_timeout_seconds | int) + 300) ~ 's',
+          ~ ((offsite_backup_restore_timeout_seconds | int) + (offsite_backup_stop_timeout_seconds | int) + 300) ~ 's',
           '--',
           offsite_backup_config_dir ~ '/generations/' ~ offsite_backup_policy_generation ~ '/bin/offsite-backup',
           '--config',

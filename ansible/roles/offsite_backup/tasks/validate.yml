@@ -26,6 +26,8 @@
       - 1 <= offsite_backup_check_timeout_seconds <= 604800
       - offsite_backup_restore_timeout_seconds is integer and offsite_backup_restore_timeout_seconds is not boolean
       - 1 <= offsite_backup_restore_timeout_seconds <= 604800
+      - offsite_backup_stop_timeout_seconds is integer and offsite_backup_stop_timeout_seconds is not boolean
+      - 45 <= offsite_backup_stop_timeout_seconds <= 300
       - offsite_backup_rclone_retries is integer and offsite_backup_rclone_retries is not boolean
       - 0 <= offsite_backup_rclone_retries <= 20
       - offsite_backup_rclone_low_level_retries is integer and offsite_backup_rclone_low_level_retries is not boolean

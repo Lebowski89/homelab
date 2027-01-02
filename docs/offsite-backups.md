@@ -683,28 +683,131 @@ retention or pruning.
 
 ### Graceful timeout shutdown and manual repository lock recovery
 
+All installed worker units (`backup`, `pilot-backup`, `check`) and all
+transient `systemd-run` worker units (`init`, resumed `backup`,
+`restore-verify`, `restore`) use `KillMode=mixed` and an explicit bounded
+`TimeoutStopSec=<offsite_backup_stop_timeout_seconds>s`
+(`offsite_backup_stop_timeout_seconds`, default 60, strictly bounded to
+45-300 seconds and strictly greater than the controller's 30-second graceful
+Restic stop plus 5-second descendant sweep window). Their `TimeoutStartSec`
+explicitly leaves headroom above the configured operation timeout plus the stop
+timeout and a 300-second outer margin so the controller always initiates its
+own bounded graceful shutdown before systemd terminates the unit.
+
 Commands start in a new session so Restic and its rclone child share an
 isolated process group. On a command timeout or `SIGTERM`, the controller sends
-`SIGTERM` to the active Restic child process only (leaving rclone alive for
-clean repository lock release), waits up to 30 seconds for Restic
-(`GRACEFUL_STOP_TIMEOUT_SECONDS`, strictly below the 300-second systemd
-`TimeoutStartSec` margin), then uses process-group `SIGKILL` if needed and
-bounds descendant cleanup to five seconds (`DESCENDANT_STOP_TIMEOUT_SECONDS`),
-closing inherited pipe descriptors so descendant transports cannot hang the
-controller. The same graceful stop is triggered when the bounded mid-backup
-pool-capacity/retention watchdog aborts an active backup. The timeout,
-watchdog, and `SIGTERM` paths traverse the same failure/finally persistence
-logic: they record `operation_failed=1` and `last_run_success=0`, clear
-`in_progress=0`, remove private ephemeral `paths-*` or `include-*` files, and
-release the host lock while preserving prior recovery success state.
+`SIGTERM` to the active Restic child process only (leaving rclone alive so
+Restic can flush and release its repository lock cleanly), waits up to 30
+seconds for Restic (`GRACEFUL_STOP_TIMEOUT_SECONDS`), then sends `SIGKILL` to
+the child process group and sweeps remaining descendants within five seconds
+(`DESCENDANT_STOP_TIMEOUT_SECONDS`), closing inherited pipe descriptors so
+descendant transports cannot hang the controller. If Restic exits cleanly but
+a descendant remains, the controller applies the same bounded descendant
+sweep. The same graceful stop is triggered when the bounded mid-backup
+pool-capacity/retention watchdog aborts an active backup.
 
-If a repository lock is left stale after an abnormal transport failure, lock
-recovery is **operator-only**. Before running any manual `restic unlock`,
-verify on every host sharing the repository that no backup, check, tag, or
-restore operation is running (`systemctl status` for the offsite backup units
-and confirm `/var/lib/offsite-backup-lock/operation.lock` is not held), then run `restic unlock`
-manually with the recovery credentials. The controller never runs
-`restic unlock`, `forget`, or `prune` automatically.
+`SIGTERM` handling is re-entrancy-safe. The first signal during active work
+raises `TerminationRequested` and aborts the active command or loop. Repeated
+signals arriving during graceful child stop, ephemeral file unlink,
+active-operation lease removal, or final recovery-state/metrics persistence are
+recorded without raising a second interrupting exception, so cleanup cannot be
+aborted and `in_progress` cannot remain set. The timeout, watchdog, and
+`SIGTERM` paths traverse the same failure/finally persistence logic: they
+record `operation_failed=1` and `last_run_success=0`, clear `in_progress=0`,
+remove private ephemeral `paths-*` or `include-*` files, remove the active
+operation lease, release the host lock, and preserve all previously verified
+recovery points while leaving the candidate unpromoted.
+
+Every locked operation (`init`, `backup`, `check`, `restore`,
+`restore_verify`) also has an explicit whole-operation monotonic deadline
+derived from the configured operation timeout. Child processes supervised by
+that operation receive a `not_after` deadline with
+`GRACEFUL_STOP_TIMEOUT_SECONDS + DESCENDANT_STOP_TIMEOUT_SECONDS` reserved for
+bounded shutdown before the whole-operation deadline can expire. The Package A
+source validity/retention deadline (`min(approval_expires_at,
+retention_expires)`) remains enforced alongside the operation deadline, with the
+same reserved shutdown window before source validity ends.
+
+### Package B cgroup cleanup, state reconciliation, and promotion recovery
+
+Before admitting any locked operation, the controller verifies under the
+host-local operation lock that no lingering same-UID process belongs to the
+current worker unit cgroup, to a previously recorded `active_operation.json`
+cgroup path, to any managed `<unit_prefix>-*.service` worker unit cgroup, or to
+the prior recorded `(pid, proc_starttime)` pair. This verification intentionally
+uses `/proc` entries visible to the worker and its own `/proc/self/cgroup`,
+`/proc/self/stat`, `/proc/<pid>/cgroup`, and `/proc/<pid>/stat` files under the
+existing `ProtectProc=invisible`, `ProcSubset=pid`, and
+`ProtectControlGroups=yes` constraints. It never requires `/sys/fs/cgroup` or
+`/proc/sys` (the boot ID is recorded only when readable and is never fatal when
+`ProcSubset=pid` hides `/proc/sys`). Any lingering process fails admission
+closed with `lingering_cgroup_processes` before state mutation or repository
+contact, including after controller death where Restic/rclone descendants
+survived in a worker cgroup.
+
+At the start of every locked operation the controller durably writes a private
+`0600` `state/active_operation.json` lease containing schema version, operation,
+run ID, controller PID and start time, normalized cgroup path, unit name,
+start timestamp, and optional readable boot ID; it removes the lease with a
+directory `fsync` on normal, failure, or graceful exit. After cgroup cleanup
+verification passes and only under the operation lock, stale `in_progress`
+entries and stale active-operation leases are reconciled: affected tracked
+operations are cleared to `in_progress=0`, marked `operation_failed=1` and
+`last_run_success=0`, while every prior verified backup/integrity/restore
+timestamp, verified snapshot record, and existing receipt is preserved. The
+same reconciliation removes orphaned controller-owned private temporary files
+strictly non-recursively and without following symlinks: `paths-*` and
+`include-*` in the runtime and state directories, hidden atomic temporary files
+for persistent state files, hidden receipt atomic temporary files, and hidden
+metric-file atomic temporary files. It never removes symlinks, directories,
+canonical state files, receipts, or metric files. Reconciled state and metrics
+are persisted atomically before the successor operation proceeds.
+
+After candidate verification and the final pre-promotion source/probe/approval
+check succeed, the controller durably writes a private `0600`
+`state/pending_promotion.json` record (with `fsync` and directory `fsync`)
+strictly before invoking `restic tag`. It contains the verified candidate,
+repository identity, mode/run/selection/source identity metadata, resolved
+paths, snapshot identifiers/creation data, resumption bindings, and promotion
+deadline. Only after promotion is confirmed by querying the promoted snapshot,
+the `0600` receipt is written atomically, and the recovery state is persisted
+does the controller unlink `pending_promotion.json` with a directory `fsync`.
+If `restic tag` or its acknowledgement fails, times out, or is interrupted by
+`SIGTERM`/crash/reboot, `pending_promotion.json` remains durably on disk.
+
+Before admitting a successor backup/check/restore/restore-verify operation, an
+existing `pending_promotion.json` must pass strict structure validation and
+repository-ID matching. A malformed/mismatched record or an unreachable or
+ambiguous remote repository fails closed with `promotion_recovery_failed`
+without deleting `pending_promotion.json` or altering prior verified recovery
+points. Otherwise the controller queries only `run:<run_id>` snapshots:
+
+- If exactly one promoted snapshot matches the expected mode/state/run/selection/
+  GUID tags, exact resolved paths, and (when present) `original == candidate_id`,
+  the controller deterministically finalizes local recovery by writing the
+  `0600` receipt, applying backup success for that mode, persisting state and
+  metrics, and removing `pending_promotion.json`. Other mode and verification
+  records are preserved.
+- If no promoted snapshot exists and only the unpromoted candidate (or no
+  snapshot) exists, the controller **never auto-promotes**. It clears the
+  pending record, records backup failure and `last_run_success=0`, sets
+  `partial_backup_detected=1` for complete runs or when an unpromoted candidate
+  exists, preserves all verified recovery points and receipts, and persists the
+  reconciled state and metrics.
+- Ambiguous remote state fails closed without mutating local state or removing
+  the pending record.
+
+Explicit `init` also refuses fail-closed when `pending_promotion.json` exists.
+An explicit operator-only lock recovery remains required after any abnormal
+transport failure: the controller never runs `restic unlock` automatically in
+any operation, reconciliation, signal-handler, or promotion-recovery path.
+Before running any manual `restic unlock`, verify on every host sharing the
+repository that no backup, check, tag, or restore operation is running
+(`systemctl status` for the offsite backup units and confirm
+`/var/lib/offsite-backup-lock/operation.lock` is not held and no lingering
+worker cgroup process remains), then run `restic unlock` manually with the
+recovery credentials. The controller never runs `restic unlock`, `forget`, or
+`prune` automatically.
 
 Restic backup exit code 3 (partial backup) is treated as failure: the
 controller records `partial_backup_detected=1`, does not promote the candidate,
@@ -925,9 +1028,13 @@ repository logic only; they do not prove live OpenZFS descriptor filesystem IDs,
 real SELinux policy compilation/enforcement, systemd namespace behavior,
 Google Drive OAuth/quota behavior, or production recovery.
 
-Package B (bounded shutdown/promotion recovery) and Package C (conservative
-durable upload accounting) from the revised security plan are deliberately not
-implemented in this phase. P2 commissioning and schedules remain disabled.
+Package B (bounded shutdown, cgroup/state reconciliation, and promotion
+recovery) is implemented and covered by repository-only offline tests, but it
+has **not** received live or disposable Rocky target acceptance
+until separately authorised rehearsal runs execute those controls. Package C
+(conservative durable upload byte accounting, upload rate limiting, cooldown,
+and provider error classification) and the `skynet` wrapper remain deliberately
+deferred. P2 commissioning and schedules remain disabled.
 
 ### 2. Outstanding separately authorised disposable rehearsal plan
 
@@ -1034,9 +1141,13 @@ timers disabled throughout.
   limits/per-source bounds/failed-instance collection, isolated restore parent
   and readable manifest binds, and consistent installed/transient policy on the
   target systemd build; confirm no automatic snapshot
-  creation/mount/import/export/destruction; verify graceful stop/SIGTERM state
-  cleanup and lock release for Package A regression bounds. Full Package B/C
-  shutdown and upload-budget acceptance remains deferred with those packages.
+  creation/mount/import/export/destruction; verify `KillMode=mixed`,
+  `TimeoutStopSec`, `TimeoutStartSec` headroom, bounded whole-operation
+  deadlines, repeated-`SIGTERM` cleanup, `/proc`-based cgroup cleanup
+  verification under `ProtectProc=invisible`/`ProcSubset=pid`/`ProtectControlGroups=yes`,
+  stale-state/temp reconciliation, `pending_promotion.json` crash recovery, and
+  operator-only lock recovery for Package B. Package C upload-budget acceptance
+  remains deferred with that package.
 - **Real Restic >= 0.18.0 through real `rclone serve restic --stdio`**:
   against disposable non-production storage, verify `rclone lsf --max-depth 1`
   empty-target gating, explicit `init --confirm-empty-target`, pilot and
@@ -1140,6 +1251,8 @@ filesystem IDs, compiled SELinux policy enforcement on the target Rocky host,
 real systemd minimal-root/mount-namespace behavior, live Google Drive OAuth
 refresh or quota semantics, Infisical availability, Proxmox/NetBox inventory,
 real optional ZFS boot timing, or production recovery. Package B shutdown/
-promotion recovery and Package C durable upload accounting are deferred. Treat
-those as live or disposable commissioning evidence requiring explicit
-authorisation and recorded operator acceptance.
+cgroup reconciliation/promotion recovery is covered only by repository-only
+tests here and still requires separately authorised disposable target
+acceptance; Package C durable upload accounting and the `skynet` wrapper remain
+deferred. Treat those as live or disposable commissioning evidence requiring
+explicit authorisation and recorded operator acceptance.

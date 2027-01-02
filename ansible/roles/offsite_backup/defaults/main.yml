@@ -119,6 +119,7 @@ offsite_backup_probe_retry_delay_seconds: 5
 offsite_backup_backup_timeout_seconds: 21600
 offsite_backup_check_timeout_seconds: 7200
 offsite_backup_restore_timeout_seconds: 7200
+offsite_backup_stop_timeout_seconds: 60
 offsite_backup_check_read_data_subset: "1%"
 offsite_backup_rclone_timeout: "60s"
 offsite_backup_rclone_contimeout: "30s"
