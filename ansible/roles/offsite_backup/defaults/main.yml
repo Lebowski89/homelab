@@ -19,10 +19,39 @@ offsite_backup_restic_path: "/usr/bin/restic"
 offsite_backup_rclone_path: "/usr/bin/rclone"
 offsite_backup_zpool_path: "/usr/sbin/zpool"
 offsite_backup_zfs_path: "/usr/sbin/zfs"
+offsite_backup_probe_user: "offsite-backup-probe"
+offsite_backup_probe_group: "offsite-backup-probe"
+offsite_backup_probe_script_path: "/usr/local/sbin/offsite-backup-probe"
+offsite_backup_probe_socket_dir: "/run/offsite-backup-probe"
+offsite_backup_probe_socket: "{{ offsite_backup_probe_socket_dir }}/probe.sock"
+offsite_backup_probe_uid: ""
+offsite_backup_worker_root_dir: "/var/lib/offsite-backup-root"
+offsite_backup_selinux_policy_path: "/etc/selinux/offsite_backup.cil"
+offsite_backup_selinux_worker_domain: "offsite_backup_worker_t"
+offsite_backup_selinux_probe_domain: "offsite_backup_probe_t"
+offsite_backup_selinux_listener_domain: "init_t"
+offsite_backup_probe_listener_uid: 0
+offsite_backup_policy_generation: ""
+offsite_backup_probe_socket_max_connections: 32
+offsite_backup_probe_socket_max_connections_per_source: 8
+offsite_backup_probe_socket_trigger_limit_interval: "30s"
+offsite_backup_probe_socket_trigger_limit_burst: 128
+
+offsite_backup_optional_readonly_binds:
+  - "-/etc/pki:/etc/pki:norbind"
+  - "-/etc/ssl:/etc/ssl:norbind"
+  - "-/etc/ca-certificates:/etc/ca-certificates:norbind"
+  - "-/etc/resolv.conf:/etc/resolv.conf:norbind"
+  - "-/etc/hosts:/etc/hosts:norbind"
+  - "-/etc/nsswitch.conf:/etc/nsswitch.conf:norbind"
+  - "-/etc/localtime:/etc/localtime:norbind"
+  - "-/etc/ld.so.cache:/etc/ld.so.cache:norbind"
+  - "-/sys/fs/selinux:/sys/fs/selinux:norbind"
 
 offsite_backup_config_dir: "/etc/offsite-backup"
 offsite_backup_lock_dir: "/var/lib/offsite-backup-lock"
 offsite_backup_lock_file: "{{ offsite_backup_lock_dir }}/operation.lock"
+offsite_backup_approval_dir: "{{ offsite_backup_config_dir }}/approvals"
 offsite_backup_state_dir: "/var/lib/offsite-backup"
 offsite_backup_cache_dir: "/var/cache/offsite-backup"
 offsite_backup_runtime_dir: "/run/offsite-backup"
@@ -46,6 +75,8 @@ offsite_backup_source_dataset: ""
 offsite_backup_source_mountpoint: ""
 offsite_backup_source_view_mode: "snapshot_view"
 offsite_backup_source_live_mountpoint: ""
+offsite_backup_source_pilot_staging_view: ""
+offsite_backup_source_complete_staging_view: ""
 offsite_backup_source_snapshot_name_pattern: "^offsite-backup-[0-9]{8}T[0-9]{6}Z$"
 offsite_backup_source_snapshot_max_start_age_seconds: 86400
 offsite_backup_source_snapshot_max_retention_age_seconds: 604800

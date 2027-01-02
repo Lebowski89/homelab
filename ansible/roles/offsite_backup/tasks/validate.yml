@@ -39,7 +39,7 @@
       - offsite_backup_source_snapshot_max_retention_age_seconds >= offsite_backup_source_snapshot_max_start_age_seconds
       - offsite_backup_source_capacity_check_interval_seconds is integer
       - offsite_backup_source_capacity_check_interval_seconds is not boolean
-      - 0 <= offsite_backup_source_capacity_check_interval_seconds <= 86400
+      - 1 <= offsite_backup_source_capacity_check_interval_seconds <= 86400
       - offsite_backup_source_max_pool_capacity_percent is integer and offsite_backup_source_max_pool_capacity_percent is not boolean
       - 1 <= offsite_backup_source_max_pool_capacity_percent <= 95
       - offsite_backup_source_min_pool_free_bytes is integer and offsite_backup_source_min_pool_free_bytes is not boolean
@@ -69,17 +69,25 @@
       - offsite_backup_group is string
       - offsite_backup_group is match('^[a-z_][a-z0-9_-]{0,31}\Z')
       - offsite_backup_group not in offsite_backup_forbidden_accounts
-    fail_msg: Off-site backup must use a dedicated non-privileged system account and group.
+      - offsite_backup_probe_user is string
+      - offsite_backup_probe_user is match('^[a-z_][a-z0-9_-]{0,31}\Z')
+      - offsite_backup_probe_user not in offsite_backup_forbidden_accounts
+      - offsite_backup_probe_group is string
+      - offsite_backup_probe_group is match('^[a-z_][a-z0-9_-]{0,31}\Z')
+      - offsite_backup_probe_group not in offsite_backup_forbidden_accounts
+      - offsite_backup_probe_user != offsite_backup_user
+      - offsite_backup_probe_group != offsite_backup_group
+    fail_msg: Off-site backup must use distinct dedicated non-privileged worker and metadata-probe accounts and groups.
 
 - name: Validate off-site backup enumerations and durations
   ansible.builtin.assert:
     that:
       - offsite_backup_action is string
-      - offsite_backup_action in ['', 'init', 'backup', 'check', 'restore-verify']
+      - offsite_backup_action in ['', 'init', 'backup', 'check', 'restore', 'restore-verify']
       - offsite_backup_backup_mode is string
       - offsite_backup_backup_mode in ['pilot', 'complete']
       - offsite_backup_source_view_mode is string
-      - offsite_backup_source_view_mode in ['snapshot_view', 'live_dataset']
+      - offsite_backup_source_view_mode == 'snapshot_view'
       - offsite_backup_selection_source is string
       - offsite_backup_selection_source in ['host_file', 'local_file', 'infisical']
       - offsite_backup_pilot_selection_source is string
@@ -229,7 +237,19 @@
           and not offsite_backup_restore_target_dir.startswith(offsite_backup_source_mountpoint ~ '/')
           and not offsite_backup_source_mountpoint.startswith(offsite_backup_restore_target_dir ~ '/')
         )
-    fail_msg: Off-site backup actions require management enablement, explicit confirmation, or valid restore-verification inputs.
+      - >-
+        not (offsite_backup_action == 'restore')
+        or (
+          offsite_backup_restore_snapshot_id is match('^[0-9a-f]{64}\Z')
+          and offsite_backup_restore_target_dir is string
+          and offsite_backup_restore_target_dir is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+          and offsite_backup_restore_target_dir.split('/') | intersect(['.', '..']) | length == 0
+          and offsite_backup_source_mountpoint is string
+          and offsite_backup_restore_target_dir != offsite_backup_source_mountpoint
+          and not offsite_backup_restore_target_dir.startswith(offsite_backup_source_mountpoint ~ '/')
+          and not offsite_backup_source_mountpoint.startswith(offsite_backup_restore_target_dir ~ '/')
+        )
+    fail_msg: Off-site backup actions require management enablement, explicit confirmation, or valid restore or restore-verification inputs.
 
 - name: Validate off-site backup managed paths and secrets
   when: offsite_backup_manage
@@ -260,6 +280,40 @@
       - offsite_backup_source_mountpoint is string
       - offsite_backup_source_mountpoint is match(offsite_backup_path_pattern)
       - offsite_backup_source_mountpoint.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_source_pilot_staging_view is string
+      - offsite_backup_source_pilot_staging_view is match(offsite_backup_path_pattern)
+      - offsite_backup_source_pilot_staging_view.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_source_complete_staging_view is string
+      - offsite_backup_source_complete_staging_view is match(offsite_backup_path_pattern)
+      - offsite_backup_source_complete_staging_view.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_source_pilot_staging_view != offsite_backup_source_complete_staging_view
+      - offsite_backup_approval_dir is string
+      - offsite_backup_approval_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_approval_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_approval_dir.startswith(offsite_backup_config_dir ~ '/')
+      - offsite_backup_probe_socket_dir is string
+      - offsite_backup_probe_socket_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_probe_socket_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_probe_socket is string
+      - offsite_backup_probe_socket is match(offsite_backup_path_pattern)
+      - offsite_backup_probe_socket.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_probe_socket | dirname == offsite_backup_probe_socket_dir
+      - offsite_backup_worker_root_dir is string
+      - offsite_backup_worker_root_dir is match(offsite_backup_path_pattern)
+      - offsite_backup_worker_root_dir.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_selinux_policy_path is string
+      - offsite_backup_selinux_policy_path is match(offsite_backup_path_pattern)
+      - offsite_backup_selinux_policy_path.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_selinux_worker_domain is string
+      - offsite_backup_selinux_worker_domain is match('^[A-Za-z0-9_.-]+\Z')
+      - offsite_backup_selinux_probe_domain is string
+      - offsite_backup_selinux_probe_domain is match('^[A-Za-z0-9_.-]+\Z')
+      - offsite_backup_selinux_listener_domain is string
+      - offsite_backup_selinux_listener_domain is match('^[A-Za-z0-9_.-]+\Z')
+      - offsite_backup_selinux_worker_domain != offsite_backup_selinux_probe_domain
+      - offsite_backup_selinux_listener_domain not in [offsite_backup_selinux_worker_domain, offsite_backup_selinux_probe_domain]
+      - offsite_backup_probe_listener_uid is integer and offsite_backup_probe_listener_uid is not boolean
+      - 0 <= offsite_backup_probe_listener_uid <= 4294967294
       - offsite_backup_repository is string
       - offsite_backup_repository is match(offsite_backup_repository_pattern)
       - "'..' not in offsite_backup_repository"
@@ -322,6 +376,10 @@
       - offsite_backup_script_path is string
       - offsite_backup_script_path is match(offsite_backup_path_pattern)
       - offsite_backup_script_path.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_probe_script_path is string
+      - offsite_backup_probe_script_path is match(offsite_backup_path_pattern)
+      - offsite_backup_probe_script_path.split('/') | intersect(['.', '..']) | length == 0
+      - offsite_backup_probe_script_path != offsite_backup_script_path
       - offsite_backup_restic_path is string
       - offsite_backup_restic_path is match(offsite_backup_path_pattern)
       - offsite_backup_restic_path.split('/') | intersect(['.', '..']) | length == 0
@@ -405,7 +463,7 @@
       - >-
         not (
           offsite_backup_schedule_enabled
-          or offsite_backup_action in ['backup', 'check', 'restore-verify']
+          or offsite_backup_action in ['backup', 'check', 'restore', 'restore-verify']
         )
         or offsite_backup_expected_repository_id is match('^[0-9a-f]{64}\Z')
       - >-
@@ -435,6 +493,46 @@
           and offsite_backup_pilot_selection_secret.name | default('') | trim | length > 0
         )
     fail_msg: Off-site backup source, repository, path, or selection configuration is invalid.
+
+- name: Validate off-site backup staging views and security paths do not overlap protected roots
+  when: offsite_backup_manage
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_staging_guard_pair[0] != offsite_backup_staging_guard_pair[1]
+      - >-
+        not offsite_backup_staging_guard_pair[0].startswith(offsite_backup_staging_guard_pair[1] ~ '/')
+      - >-
+        not offsite_backup_staging_guard_pair[1].startswith(offsite_backup_staging_guard_pair[0] ~ '/')
+    fail_msg: Approved staging views must be distinct and disjoint from source, managed, probe, and worker-root paths.
+  loop:
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_source_mountpoint }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_source_mountpoint }}"]
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_config_dir }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_config_dir }}"]
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_state_dir }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_state_dir }}"]
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_cache_dir }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_cache_dir }}"]
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_runtime_dir }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_runtime_dir }}"]
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_metrics_dir }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_metrics_dir }}"]
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_lock_dir }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_lock_dir }}"]
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_probe_socket_dir }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_probe_socket_dir }}"]
+    - ["{{ offsite_backup_source_pilot_staging_view }}", "{{ offsite_backup_worker_root_dir }}"]
+    - ["{{ offsite_backup_source_complete_staging_view }}", "{{ offsite_backup_worker_root_dir }}"]
+    - ["{{ offsite_backup_probe_socket_dir }}", "{{ offsite_backup_worker_root_dir }}"]
+    - ["{{ offsite_backup_probe_socket_dir }}", "{{ offsite_backup_source_mountpoint }}"]
+    - ["{{ offsite_backup_worker_root_dir }}", "{{ offsite_backup_source_mountpoint }}"]
+    - ["{{ offsite_backup_worker_root_dir }}", "{{ offsite_backup_config_dir }}"]
+    - ["{{ offsite_backup_worker_root_dir }}", "{{ offsite_backup_state_dir }}"]
+    - ["{{ offsite_backup_worker_root_dir }}", "{{ offsite_backup_cache_dir }}"]
+    - ["{{ offsite_backup_worker_root_dir }}", "{{ offsite_backup_runtime_dir }}"]
+  loop_control:
+    loop_var: offsite_backup_staging_guard_pair
+    label: offsite-backup-staging-guard-pair
 
 - name: Validate off-site backup managed roots do not overlap
   when: offsite_backup_manage
@@ -580,14 +678,18 @@
       - not offsite_backup_metrics_dir.startswith(offsite_backup_script_path ~ '/')
     fail_msg: Off-site backup controller script must not overlap the source mountpoint or managed directories.
 
-- name: Validate off-site backup restore verification boundaries
-  when: offsite_backup_action == 'restore-verify'
+- name: Validate off-site backup restore boundaries
+  when: offsite_backup_action in ['restore', 'restore-verify']
   ansible.builtin.assert:
     that:
       - offsite_backup_restore_expected_manifest is string
-      - offsite_backup_restore_expected_manifest | trim | length > 0
-      - offsite_backup_restore_expected_manifest is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
-      - offsite_backup_restore_expected_manifest.split('/') | intersect(['.', '..']) | length == 0
+      - >-
+        offsite_backup_action != 'restore-verify'
+        or (
+          offsite_backup_restore_expected_manifest | trim | length > 0
+          and offsite_backup_restore_expected_manifest is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+          and offsite_backup_restore_expected_manifest.split('/') | intersect(['.', '..']) | length == 0
+        )
       - offsite_backup_restore_target_dir != offsite_backup_source_mountpoint
       - not offsite_backup_restore_target_dir.startswith(offsite_backup_source_mountpoint ~ '/')
       - not offsite_backup_source_mountpoint.startswith(offsite_backup_restore_target_dir ~ '/')
@@ -622,4 +724,14 @@
           and not offsite_backup_restore_target_dir.startswith(offsite_backup_source_live_mountpoint ~ '/')
           and not offsite_backup_source_live_mountpoint.startswith(offsite_backup_restore_target_dir ~ '/')
         )
-    fail_msg: Off-site backup restore verification requires an owner-only manifest file and a target disjoint from all managed paths.
+    fail_msg: Off-site backup restore operations require a target disjoint from all managed paths and restore-verification requires an owner-only manifest file.
+
+- name: Validate enforcing SELinux confinement for managed off-site backups
+  when:
+    - offsite_backup_manage
+    - not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.selinux.status | default('') == 'enabled'
+      - ansible_facts.selinux.mode | default('') == 'enforcing'
+    fail_msg: Managed off-site backups require an enforcing SELinux host with the reviewed worker and metadata-probe domains.

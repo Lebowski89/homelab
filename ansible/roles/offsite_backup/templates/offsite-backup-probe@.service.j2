@@ -1,0 +1,47 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Confined metadata probe connection for encrypted off-site backups
+CollectMode=inactive-or-failed
+StartLimitIntervalSec=30s
+StartLimitBurst=16
+
+[Service]
+Type=oneshot
+User={{ offsite_backup_probe_user }}
+Group={{ offsite_backup_probe_group }}
+UMask=0077
+Environment=OFFSITE_BACKUP_POLICY_GENERATION={{ offsite_backup_policy_generation }}
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateMounts=yes
+MountFlags=private
+ProtectProc=invisible
+ProcSubset=pid
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+DevicePolicy=closed
+DeviceAllow=/dev/zfs rw
+SELinuxContext=system_u:system_r:{{ offsite_backup_selinux_probe_domain }}:s0
+ReadOnlyPaths=/etc/offsite-backup
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TasksMax=8
+MemoryMax=256M
+TimeoutStartSec=30s
+ExecStart={{ offsite_backup_config_dir }}/generations/{{ offsite_backup_policy_generation }}/bin/offsite-backup-probe --config {{ offsite_backup_config_dir }}/current/probe.json --socket-peer

@@ -6,28 +6,55 @@ import contextlib
 import dataclasses
 import fcntl
 import hashlib
+import importlib.util
 import json
 import logging
 import os
 import re
+import secrets
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
 MOUNTINFO_PATH = Path("/proc/self/mountinfo")
+SELF_PROC_ROOT = Path("/proc")
+PEER_PROC_ROOT = Path("/proc")
+MANAGED_CONFIG_PATH = Path("/etc/offsite-backup/current/policy.json")
+MANAGED_ROOT_UID = 0
+SELF_CGROUP_PATH = Path("/proc/self/cgroup")
+SELINUX_ENFORCE_PATH = Path("/sys/fs/selinux/enforce")
+SELF_SELINUX_CONTEXT_PATH = Path("/proc/self/attr/current")
+POLICY_GENERATION_ENV = "OFFSITE_BACKUP_POLICY_GENERATION"
 SCHEMA_VERSION = 1
 LOCK_RETRY_SECONDS = 0.25
 GRACEFUL_STOP_TIMEOUT_SECONDS = 30
 DESCENDANT_STOP_TIMEOUT_SECONDS = 5
 OPERATIONS = ("backup", "check", "restore_verify")
 FORBIDDEN_POOL_PREFIX = "phase1rocky"
+
+
+def _load_security_module():
+    module_path = Path(__file__).resolve().parent / "offsite_backup_security.py"
+    spec = importlib.util.spec_from_file_location("offsite_backup_security", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("offsite backup security contract module is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["offsite_backup_security"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+security = _load_security_module()
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _GUID = re.compile(r"[0-9]{1,20}")
@@ -41,7 +68,8 @@ _READ_DATA_SUBSET = re.compile(r"(?:[1-9][0-9]*%|[1-9][0-9]*/[1-9][0-9]*)")
 _SNAPSHOT_HOST = re.compile(r"[A-Za-z0-9_.-]+")
 _MANIFEST_DIGEST = re.compile(r"[0-9A-Fa-f]{64}")
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
-_SOURCE_VIEW_MODES = ("snapshot_view", "live_dataset")
+_SOURCE_VIEW_MODES = ("snapshot_view",)
+_SELINUX_DOMAIN = re.compile(r"[A-Za-z0-9_.-]+")
 _SOURCE_REQUIRED_KEYS = (
     "pool",
     "pool_guid",
@@ -49,6 +77,7 @@ _SOURCE_REQUIRED_KEYS = (
     "mountpoint",
     "view_mode",
     "live_mountpoint",
+    "staging_views",
     "snapshot_name_pattern",
     "snapshot_max_start_age_seconds",
     "snapshot_max_retention_age_seconds",
@@ -74,6 +103,14 @@ _REQUIRED_POLICY_KEYS = (
     "rclone_path",
     "zpool_path",
     "zfs_path",
+    "probe_socket",
+    "probe_uid",
+    "worker_uid",
+    "probe_listener_uid",
+    "approval_dir",
+    "selinux_worker_domain",
+    "selinux_probe_domain",
+    "selinux_listener_domain",
     "snapshot_host",
     "expected_repository_id",
     "source",
@@ -139,6 +176,12 @@ class SourceIdentitySnapshot:
     snapshot_creation: int | None
     snapshot_age_seconds: int | None
     snapshot_retention_exceeded: bool
+    staging_snapshot_name: str
+    staging_snapshot_guid: str
+    staging_filesystem_id: str
+    policy_generation: str
+    approval_scope: str
+    approval_expires_at: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -317,6 +360,7 @@ class SourceSettings:
     mountpoint: str
     view_mode: str
     live_mountpoint: str
+    staging_views: dict[str, str]
     snapshot_name_pattern: str
     snapshot_max_start_age_seconds: int
     snapshot_max_retention_age_seconds: int
@@ -362,14 +406,28 @@ def _validate_source(source: Any) -> SourceSettings:
         raise BackupError("invalid_policy", "source dataset declaration is invalid or forbidden")
     mountpoint = _canonical_path(source["mountpoint"], "source mountpoint")
     view_mode = source["view_mode"]
-    if not isinstance(view_mode, str) or view_mode not in _SOURCE_VIEW_MODES:
-        raise BackupError("invalid_policy", "source view_mode must be snapshot_view or live_dataset")
+    if not isinstance(view_mode, str) or view_mode != "snapshot_view":
+        raise BackupError("invalid_policy", "source view_mode must be snapshot_view; live_dataset is rejected")
     live_mountpoint_raw = source["live_mountpoint"]
     if not isinstance(live_mountpoint_raw, str):
         raise BackupError("invalid_policy", "source live_mountpoint must be a string")
     live_mountpoint = _canonical_path(live_mountpoint_raw, "source live_mountpoint") if live_mountpoint_raw else ""
     if live_mountpoint and _paths_overlap(live_mountpoint, mountpoint):
         raise BackupError("invalid_policy", "source live_mountpoint must not overlap source mountpoint")
+    raw_staging_views = source["staging_views"]
+    if not isinstance(raw_staging_views, dict) or set(raw_staging_views) != {"pilot", "complete"}:
+        raise BackupError("invalid_policy", "source staging_views must declare separate pilot and complete published views")
+    staging_views: dict[str, str] = {}
+    for scope_name in ("pilot", "complete"):
+        staging_view = _canonical_path(raw_staging_views[scope_name], f"source staging_views {scope_name}")
+        if _paths_overlap(staging_view, mountpoint):
+            raise BackupError("invalid_policy", "source staging views must not overlap the logical source mountpoint")
+        staged_target = str(Path(staging_view) / "selected")
+        if _paths_overlap(staged_target, mountpoint):
+            raise BackupError("invalid_policy", "source staging views must not overlap the logical source mountpoint")
+        staging_views[scope_name] = staging_view
+    if staging_views["pilot"] == staging_views["complete"]:
+        raise BackupError("invalid_policy", "pilot and complete staging views must be distinct")
     pattern = source["snapshot_name_pattern"]
     if not isinstance(pattern, str) or not pattern or len(pattern) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in pattern):
         raise BackupError("invalid_policy", "source snapshot_name_pattern is invalid")
@@ -387,7 +445,7 @@ def _validate_source(source: Any) -> SourceSettings:
             "invalid_policy",
             "source snapshot_max_retention_age_seconds must be at least snapshot_max_start_age_seconds",
         )
-    capacity_check_interval = _source_int(source, "capacity_check_interval_seconds", 0, 86400)
+    capacity_check_interval = _source_int(source, "capacity_check_interval_seconds", 1, 86400)
     max_pool_capacity = _source_int(source, "max_pool_capacity_percent", 1, 95)
     min_pool_free = _source_int(source, "min_pool_free_bytes", 0, 2**63 - 1)
     return SourceSettings(
@@ -397,6 +455,7 @@ def _validate_source(source: Any) -> SourceSettings:
         mountpoint=mountpoint,
         view_mode=view_mode,
         live_mountpoint=live_mountpoint,
+        staging_views=staging_views,
         snapshot_name_pattern=pattern,
         snapshot_max_start_age_seconds=max_start_age,
         snapshot_max_retention_age_seconds=max_retention_age,
@@ -451,8 +510,28 @@ def validate_policy(policy: Any) -> dict[str, Any]:
         "rclone_path",
         "zpool_path",
         "zfs_path",
+        "probe_socket",
+        "approval_dir",
     ):
         _canonical_path(policy[key], key)
+
+    if policy.get("policy_generation") not in (None, ""):
+        policy_generation = _require_string(policy, "policy_generation")
+        if not _HEX64.fullmatch(policy_generation):
+            raise BackupError("invalid_policy", "policy_generation must be 64 lowercase hexadecimal characters")
+    for key in ("probe_uid", "worker_uid"):
+        value = policy.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2**32 - 2:
+            raise BackupError("invalid_policy", f"{key} must be a non-root numeric UID")
+    if policy["probe_uid"] == policy["worker_uid"]:
+        raise BackupError("invalid_policy", "probe_uid and worker_uid must be distinct")
+    listener_uid = policy.get("probe_listener_uid")
+    if isinstance(listener_uid, bool) or not isinstance(listener_uid, int) or not 0 <= listener_uid <= 2**32 - 2:
+        raise BackupError("invalid_policy", "probe_listener_uid must be a numeric UID")
+    for key in ("selinux_worker_domain", "selinux_probe_domain", "selinux_listener_domain"):
+        value = _require_string(policy, key)
+        if not _SELINUX_DOMAIN.fullmatch(value):
+            raise BackupError("invalid_policy", f"{key} must be a valid SELinux domain type")
 
     remote_name = _require_string(policy, "rclone_remote_name")
     if not _REMOTE_NAME.fullmatch(remote_name) or ".." in remote_name:
@@ -501,12 +580,62 @@ def validate_policy(policy: Any) -> dict[str, Any]:
         policy["selection_file"],
         policy["pilot_selection_file"],
         policy["rclone_config_file"],
+        policy["approval_dir"],
+        policy["probe_socket"],
+        str(Path(policy["probe_socket"]).parent),
+        *source.staging_views.values(),
     ]
     if source.live_mountpoint:
         lock_managed_paths.append(source.live_mountpoint)
     for managed in lock_managed_paths:
         if _paths_overlap(policy["lock_file"], managed) or _paths_overlap(lock_dir, managed):
             raise BackupError("invalid_policy", "lock_file must not overlap the source or managed paths")
+    managed_roots = [
+        source.mountpoint,
+        policy["state_dir"],
+        policy["cache_dir"],
+        policy["runtime_dir"],
+        policy["metrics_file"],
+        str(Path(policy["metrics_file"]).parent),
+        policy["repository_file"],
+        policy["password_file"],
+        policy["selection_file"],
+        policy["pilot_selection_file"],
+        policy["rclone_config_file"],
+        policy["approval_dir"],
+        *source.staging_views.values(),
+    ]
+    if source.live_mountpoint:
+        managed_roots.append(source.live_mountpoint)
+    for managed in managed_roots:
+        if _paths_overlap(policy["approval_dir"], managed) and managed != policy["approval_dir"]:
+            raise BackupError("invalid_policy", "approval_dir must not overlap other managed paths")
+        if _paths_overlap(policy["probe_socket"], managed) and managed != policy["probe_socket"]:
+            raise BackupError("invalid_policy", "probe_socket must not overlap other managed paths")
+    staging_list = list(source.staging_views.values())
+    for index, staging in enumerate(staging_list):
+        for other in staging_list[index + 1 :]:
+            if _paths_overlap(staging, other):
+                raise BackupError("invalid_policy", "pilot and complete staging views must not overlap")
+        for protected in (
+            policy["state_dir"],
+            policy["cache_dir"],
+            policy["runtime_dir"],
+            policy["metrics_file"],
+            str(Path(policy["metrics_file"]).parent),
+            policy["repository_file"],
+            policy["password_file"],
+            policy["selection_file"],
+            policy["pilot_selection_file"],
+            policy["rclone_config_file"],
+            policy["approval_dir"],
+            policy["probe_socket"],
+            str(Path(policy["probe_socket"]).parent),
+            policy["lock_file"],
+            str(Path(policy["lock_file"]).parent),
+        ):
+            if _paths_overlap(staging, protected):
+                raise BackupError("invalid_policy", "source staging views must not overlap managed or probe paths")
     _repository_parts(policy)
 
     _read_regular_file_text(Path(policy["password_file"]), "password_file", mode_mask=0o027)
@@ -531,16 +660,58 @@ def validate_policy(policy: Any) -> dict[str, Any]:
     return policy
 
 
-def load_policy(path: str | Path) -> dict[str, Any]:
+def _required_generation_files(operation: str) -> set[str]:
+    base = {"policy.json", "repository", "repository.password"}
+    if operation in {"backup", "publish-approval"}:
+        base |= {"selection.json", "pilot-selection.json"}
+    return base
+
+
+def load_policy(
+    path: str | Path,
+    *,
+    require_layout: bool = False,
+    required_files: set[str] | None = None,
+    resolve_generation_paths: bool = False,
+) -> dict[str, Any]:
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        raise BackupError("invalid_policy", "Policy file is unreadable") from None
+        config_root, generation, files = security.load_generation_bundle(
+            path,
+            require_layout=require_layout,
+            required_files=required_files,
+        )
+    except security.ContractError:
+        raise BackupError("invalid_policy", "Policy generation is unreadable or unsafe") from None
+    raw = files.get("policy.json")
+    if raw is None:
+        raise BackupError("invalid_policy", "Policy file is unavailable")
     try:
-        policy = json.loads(text)
-    except (json.JSONDecodeError, ValueError):
+        policy = security.strict_json_loads(raw, max_bytes=1024 * 1024)
+    except security.ContractError:
         raise BackupError("invalid_policy", "Policy file is not valid JSON") from None
-    return validate_policy(policy)
+    validated = validate_policy(policy)
+    if generation != "legacy":
+        declared_generation = validated.get("policy_generation")
+        if declared_generation and declared_generation != generation:
+            raise BackupError("invalid_policy", "Policy generation does not match the active pointer")
+        validated["policy_generation"] = generation
+        validated["_config_root"] = str(config_root)
+    if resolve_generation_paths and generation != "legacy":
+        config_root_path = Path(config_root)
+        current_prefix = str(config_root_path / "current")
+        generation_dir = config_root_path / "generations" / generation
+        for key in ("repository_file", "password_file", "selection_file", "pilot_selection_file"):
+            value = validated.get(key)
+            if isinstance(value, str) and value.startswith(current_prefix + "/"):
+                validated[key] = str(generation_dir) + value[len(current_prefix) :]
+    try:
+        if Path(path).parent.name == "current":
+            validated["_trusted_owner"] = int(os.lstat(Path(path).parent.parent).st_uid)
+        else:
+            validated["_trusted_owner"] = int(os.lstat(path).st_uid)
+    except OSError:
+        raise BackupError("invalid_policy", "Policy file ownership is unavailable") from None
+    return validated
 
 
 def _validate_lock_settings(policy: Any) -> tuple[Path, int]:
@@ -555,11 +726,26 @@ def _validate_lock_settings(policy: Any) -> tuple[Path, int]:
     return lock_file, wait_seconds
 
 
-def _read_lock_bootstrap(config_path: Path) -> tuple[Path, int]:
-    text = _read_regular_file_text(config_path, "policy_file", max_bytes=4 * 1024 * 1024)
+def _read_lock_bootstrap(
+    config_path: Path,
+    *,
+    require_layout: bool = False,
+    required_files: set[str] | None = None,
+) -> tuple[Path, int]:
     try:
-        policy = json.loads(text)
-    except (json.JSONDecodeError, ValueError):
+        _root, _generation, files = security.load_generation_bundle(
+            config_path,
+            require_layout=require_layout,
+            required_files=required_files or {"policy.json"},
+        )
+    except security.ContractError:
+        raise BackupError("invalid_policy", "Policy generation is unreadable or unsafe") from None
+    raw = files.get("policy.json")
+    if raw is None:
+        raise BackupError("invalid_policy", "Policy file is unavailable")
+    try:
+        policy = security.strict_json_loads(raw, max_bytes=1024 * 1024)
+    except security.ContractError:
         raise BackupError("invalid_policy", "Policy file is not valid JSON") from None
     return _validate_lock_settings(policy)
 
@@ -643,12 +829,17 @@ def execute(
     env: dict[str, str] | None = None,
     watchdog: Any = None,
     watchdog_interval: int | float | None = None,
+    not_after: float | None = None,
 ) -> bytes:
     if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(argument, str) and argument for argument in argv):
         raise BackupError("invalid_command", "Command invocation is invalid")
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise BackupError("invalid_command", "Command timeout must be positive")
     tool = Path(argv[0]).name or "command"
+    started = time.monotonic()
+    deadline = started + timeout if not_after is None else min(started + timeout, not_after)
+    if started >= deadline:
+        raise CommandTimeout(tool, timeout)
     process: Any = None
     if watchdog is None or not watchdog_interval or watchdog_interval <= 0:
         try:
@@ -664,7 +855,8 @@ def execute(
                 )
             except OSError:
                 raise CommandFailure(tool, 127) from None
-            stdout, _stderr = process.communicate(timeout=timeout)
+            remaining = timeout if not_after is None else max(0.0, deadline - time.monotonic())
+            stdout, _stderr = process.communicate(timeout=remaining)
         except subprocess.TimeoutExpired:
             if process is not None:
                 _graceful_stop_process(process)
@@ -694,6 +886,14 @@ def execute(
         except (OSError, ValueError):
             return
 
+    def observe(completion: Future[None]) -> None:
+        try:
+            watchdog()
+        except BaseException as error:
+            completion.set_exception(error)
+        else:
+            completion.set_result(None)
+
     try:
         try:
             process = subprocess.Popen(
@@ -713,25 +913,27 @@ def execute(
         ]
         for thread in threads:
             thread.start()
-        deadline = time.monotonic() + timeout
         next_watchdog = time.monotonic() + watchdog_interval
         while True:
-            if process.returncode is not None:
-                break
             now = time.monotonic()
             if now >= deadline:
                 raise CommandTimeout(tool, timeout)
-            wait_until = min(deadline, next_watchdog)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=max(0.0, wait_until - now))
-            if process.returncode is not None:
+            if process.poll() is not None:
                 break
-            now = time.monotonic()
-            if now >= deadline:
-                raise CommandTimeout(tool, timeout)
             if now >= next_watchdog:
-                watchdog()
+                # An observation can block in filesystem I/O while Restic is still uploading.
+                completion: Future[None] = Future()
+                threading.Thread(target=observe, args=(completion,), daemon=True).start()
+                try:
+                    error = completion.exception(timeout=max(0.0, deadline - time.monotonic()))
+                except TimeoutError:
+                    raise CommandTimeout(tool, timeout) from None
+                if error is not None:
+                    raise error
                 next_watchdog = time.monotonic() + watchdog_interval
+            else:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=min(deadline, next_watchdog) - now)
     except subprocess.TimeoutExpired:
         if process is not None:
             _graceful_stop_process(process)
@@ -777,13 +979,16 @@ def restic_command(policy: dict[str, Any], *args: str) -> list[str]:
 def run_restic(
     policy: dict[str, Any],
     *args: str,
-    timeout: int,
+    timeout: int | float,
     watchdog: Any = None,
     watchdog_interval: int | float | None = None,
+    not_after: float | None = None,
 ) -> bytes:
     kwargs: dict[str, Any] = {}
     if watchdog is not None or watchdog_interval is not None:
         kwargs = {"watchdog": watchdog, "watchdog_interval": watchdog_interval}
+    if not_after is not None:
+        kwargs["not_after"] = not_after
     return execute(
         restic_command(policy, *args),
         timeout=timeout,
@@ -944,15 +1149,12 @@ def _validate_directory_tree(
         raise _selection_failure(index, "is unreadable") from None
 
 
-def _load_and_validate_selection_details(
+def _parse_selection_entries(
     selection_file: str | Path,
-    mountpoint: str | Path,
-    mountpoint_dev: int,
     *,
     expected_scope: str | None = None,
-) -> tuple[str, tuple[str, ...], tuple[tuple[str, int, int, int], ...]]:
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, int], ...]]:
     selection_path = Path(selection_file)
-    mountpoint_path = Path(mountpoint)
     raw_text = _read_regular_file_text(
         selection_path,
         "selection_file",
@@ -961,8 +1163,8 @@ def _load_and_validate_selection_details(
         max_bytes=4 * 1024 * 1024,
     )
     try:
-        data = json.loads(raw_text)
-    except (json.JSONDecodeError, ValueError):
+        data = security.strict_json_loads(raw_text, max_bytes=4 * 1024 * 1024)
+    except security.ContractError:
         raise BackupError("invalid_selection", "Selection allowlist is not valid JSON") from None
     if not isinstance(data, dict):
         raise BackupError("invalid_selection", "Selection allowlist must be a JSON object")
@@ -1009,7 +1211,315 @@ def _load_and_validate_selection_details(
     sorted_entries = sorted(validated, key=lambda item: item[0])
     canonical_entries = [entry for entry, _index in sorted_entries]
     selection_sha256 = hashlib.sha256(json.dumps(canonical_entries, separators=(",", ":"), ensure_ascii=True).encode("utf-8")).hexdigest()
+    return selection_sha256, tuple(canonical_entries), tuple(sorted_entries)
 
+
+def _resolve_selection_entries_only(
+    selection_file: str | Path,
+    mountpoint: str | Path,
+    mountpoint_dev: int,
+    *,
+    expected_scope: str | None = None,
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, int, int, int], ...]]:
+    selection_sha256, _canonical_entries, sorted_entries = _parse_selection_entries(
+        selection_file,
+        expected_scope=expected_scope,
+    )
+    mountpoint_path = Path(mountpoint)
+    resolved_paths: list[str] = []
+    identities: dict[str, tuple[str, int, int, int]] = {}
+    for entry, index in sorted_entries:
+        current = mountpoint_path
+        final_stat: os.stat_result | None = None
+        for component in entry.split("/"):
+            current = current / component
+            try:
+                current_stat = os.lstat(current)
+            except OSError:
+                raise _selection_failure(index, "is missing or unreadable") from None
+            if stat.S_ISLNK(current_stat.st_mode):
+                raise _selection_failure(index, "contains a symlink component")
+            if current_stat.st_dev != mountpoint_dev:
+                raise _selection_failure(index, "crosses a mount boundary")
+            identities[str(current)] = (
+                str(current),
+                current_stat.st_dev,
+                current_stat.st_ino,
+                stat.S_IFMT(current_stat.st_mode),
+            )
+            final_stat = current_stat
+        if final_stat is None or not (stat.S_ISREG(final_stat.st_mode) or stat.S_ISDIR(final_stat.st_mode)):
+            raise _selection_failure(index, "must be a regular file or directory")
+        resolved_paths.append(str(current))
+    entry_identities = tuple(identities[path] for path in sorted(identities))
+    return selection_sha256, tuple(resolved_paths), entry_identities
+
+
+def _build_selection_trie(entries: tuple[str, ...]) -> list[Any]:
+    # Node is [terminal: bool, children: dict[str, node]]; filenames never
+    # collide with the terminal marker because it is stored out-of-band.
+    root: list[Any] = [False, {}]
+    for entry in entries:
+        node = root
+        for part in entry.split("/"):
+            children = node[1]
+            if part not in children:
+                children[part] = [False, {}]
+            node = children[part]
+        node[0] = True
+    return root
+
+
+def _validate_staging_layout(mountpoint: Path, entries: tuple[str, ...]) -> None:
+    trie = _build_selection_trie(entries)
+
+    def walk(directory: Path, node: list[Any]) -> None:
+        if node[0]:
+            return
+        try:
+            children = sorted(os.listdir(directory))
+        except OSError:
+            raise BackupError("invalid_selection", "Staging view directory is unreadable") from None
+        expected_children = set(node[1])
+        if set(children) != expected_children:
+            raise BackupError("invalid_selection", "Staging view contains entries outside the approved selection")
+        for name in children:
+            child = directory / name
+            child_node = node[1][name]
+            if child_node[0]:
+                continue
+            try:
+                child_stat = os.lstat(child)
+            except OSError:
+                raise BackupError("invalid_selection", "Staging view entry is unreadable") from None
+            if stat.S_ISLNK(child_stat.st_mode) or not stat.S_ISDIR(child_stat.st_mode):
+                raise BackupError("invalid_selection", "Staging view structure does not match the approved selection")
+            walk(child, child_node)
+
+    walk(mountpoint, trie)
+
+
+def _validate_staging_layout_fd(root_fd: int, entries: tuple[str, ...]) -> None:
+    trie = _build_selection_trie(entries)
+
+    def walk(directory_fd: int, node: list[Any]) -> None:
+        if node[0]:
+            return
+        try:
+            children = sorted(os.listdir(directory_fd))
+        except OSError:
+            raise BackupError("invalid_selection", "Staging view directory is unreadable") from None
+        if set(children) != set(node[1]):
+            raise BackupError("invalid_selection", "Staging view contains entries outside the approved selection")
+        for name in children:
+            child_node = node[1][name]
+            if child_node[0]:
+                continue
+            try:
+                child_stat = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            except OSError:
+                raise BackupError("invalid_selection", "Staging view entry is unreadable") from None
+            if stat.S_ISLNK(child_stat.st_mode) or not stat.S_ISDIR(child_stat.st_mode):
+                raise BackupError("invalid_selection", "Staging view structure does not match the approved selection")
+            try:
+                child_fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=directory_fd,
+                )
+            except OSError:
+                raise BackupError("invalid_selection", "Staging view directory is unreadable") from None
+            try:
+                walk(child_fd, child_node)
+            finally:
+                os.close(child_fd)
+
+    walk(root_fd, trie)
+
+
+def _validate_selection_tree_fd(directory_fd: int, entry_root_rel: str, mountpoint_dev: int, index: int) -> None:
+    try:
+        names = sorted(os.listdir(directory_fd))
+    except OSError:
+        raise _selection_failure(index, "is unreadable") from None
+    _validate_selection_tree_fd_children(directory_fd, names, entry_root_rel, entry_root_rel, mountpoint_dev, index)
+
+
+def _validate_selection_tree_fd_children(
+    directory_fd: int,
+    names: list[str],
+    entry_root_rel: str,
+    directory_rel_mount: str,
+    mountpoint_dev: int,
+    index: int,
+) -> None:
+    for name in names:
+        try:
+            child_stat = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        except OSError:
+            raise _selection_failure(index, "contains an unreadable entry") from None
+        if child_stat.st_dev != mountpoint_dev:
+            raise _selection_failure(index, "contains an unexpected nested mountpoint")
+        child_rel_mount = f"{directory_rel_mount}/{name}" if directory_rel_mount else name
+        if stat.S_ISLNK(child_stat.st_mode):
+            try:
+                target = os.readlink(name, dir_fd=directory_fd)
+            except OSError:
+                raise _selection_failure(index, "contains an unreadable symlink") from None
+            if os.path.isabs(target):
+                raise _selection_failure(index, "contains an absolute symlink")
+            normalized = os.path.normpath(os.path.join(os.path.dirname(child_rel_mount), target))
+            if normalized == ".." or normalized.startswith("../") or os.path.isabs(normalized):
+                raise _selection_failure(index, "contains a symlink escaping the selected path")
+            entry_root_parts = entry_root_rel.split("/")
+            normalized_parts = normalized.split("/")
+            if normalized_parts[: len(entry_root_parts)] != entry_root_parts or len(normalized_parts) < len(entry_root_parts):
+                raise _selection_failure(index, "contains a symlink escaping the selected path")
+            continue
+        if stat.S_ISDIR(child_stat.st_mode):
+            try:
+                child_fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=directory_fd,
+                )
+            except OSError:
+                raise _selection_failure(index, "is unreadable") from None
+            try:
+                try:
+                    sub_names = sorted(os.listdir(child_fd))
+                except OSError:
+                    raise _selection_failure(index, "is unreadable") from None
+                _validate_selection_tree_fd_children(
+                    child_fd,
+                    sub_names,
+                    entry_root_rel,
+                    child_rel_mount,
+                    mountpoint_dev,
+                    index,
+                )
+            finally:
+                os.close(child_fd)
+            continue
+        if not stat.S_ISREG(child_stat.st_mode):
+            raise _selection_failure(index, "contains an unsupported file type")
+
+
+def _resolve_selection_entries_fd(
+    selection_file: str | Path,
+    root_fd: int,
+    mountpoint_display: str,
+    *,
+    expected_scope: str | None = None,
+    validate_tree: bool = False,
+    validate_staging_layout: bool = False,
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, int, int, int], ...]]:
+    selection_sha256, canonical_entries, sorted_entries = _parse_selection_entries(
+        selection_file,
+        expected_scope=expected_scope,
+    )
+    try:
+        root_stat = os.fstat(root_fd)
+    except OSError:
+        raise BackupError("source_identity_failed", "Pinned source root is unavailable") from None
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise BackupError("source_identity_failed", "Pinned source root is not a directory")
+    mountpoint_dev = int(root_stat.st_dev)
+    mountpoint_path = Path(mountpoint_display)
+    resolved_paths: list[str] = []
+    identities: dict[str, tuple[str, int, int, int]] = {}
+    for entry, index in sorted_entries:
+        current_fd = root_fd
+        opened_fds: list[int] = []
+        display_current = mountpoint_path
+        final_stat: os.stat_result | None = None
+        components = entry.split("/")
+        try:
+            for component_index, component in enumerate(components):
+                is_final = component_index == len(components) - 1
+                try:
+                    current_stat = os.stat(component, dir_fd=current_fd, follow_symlinks=False)
+                except OSError:
+                    raise _selection_failure(index, "is missing or unreadable") from None
+                if stat.S_ISLNK(current_stat.st_mode):
+                    raise _selection_failure(index, "contains a symlink component")
+                if current_stat.st_dev != mountpoint_dev:
+                    raise _selection_failure(index, "crosses a mount boundary")
+                display_current = display_current / component
+                identities[str(display_current)] = (
+                    str(display_current),
+                    current_stat.st_dev,
+                    current_stat.st_ino,
+                    stat.S_IFMT(current_stat.st_mode),
+                )
+                final_stat = current_stat
+                if not is_final:
+                    if not stat.S_ISDIR(current_stat.st_mode):
+                        raise _selection_failure(index, "is missing or unreadable")
+                    try:
+                        next_fd = os.open(
+                            component,
+                            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                            dir_fd=current_fd,
+                        )
+                    except OSError:
+                        raise _selection_failure(index, "is unreadable") from None
+                    opened_fds.append(next_fd)
+                    current_fd = next_fd
+            if final_stat is None:
+                raise _selection_failure(index, "is missing or unreadable")
+            if not (stat.S_ISREG(final_stat.st_mode) or stat.S_ISDIR(final_stat.st_mode)):
+                raise _selection_failure(index, "must be a regular file or directory")
+            if stat.S_ISREG(final_stat.st_mode):
+                try:
+                    file_fd = os.open(
+                        components[-1],
+                        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                        dir_fd=current_fd,
+                    )
+                except OSError:
+                    raise _selection_failure(index, "is not readable") from None
+                os.close(file_fd)
+            else:
+                try:
+                    dir_fd = os.open(
+                        components[-1],
+                        os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                        dir_fd=current_fd,
+                    )
+                except OSError:
+                    raise _selection_failure(index, "is not readable") from None
+                opened_fds.append(dir_fd)
+                try:
+                    next(os.scandir(dir_fd), None)
+                except OSError:
+                    raise _selection_failure(index, "is not readable") from None
+                if validate_tree:
+                    _validate_selection_tree_fd(dir_fd, entry, mountpoint_dev, index)
+            resolved_paths.append(str(display_current))
+        finally:
+            for fd in reversed(opened_fds):
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+    if validate_staging_layout:
+        _validate_staging_layout_fd(root_fd, canonical_entries)
+    entry_identities = tuple(identities[path] for path in sorted(identities))
+    return selection_sha256, tuple(resolved_paths), entry_identities
+
+
+def _load_and_validate_selection_details(
+    selection_file: str | Path,
+    mountpoint: str | Path,
+    mountpoint_dev: int,
+    *,
+    expected_scope: str | None = None,
+    validate_staging_layout: bool = True,
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, int, int, int], ...]]:
+    selection_sha256, canonical_entries, sorted_entries = _parse_selection_entries(
+        selection_file,
+        expected_scope=expected_scope,
+    )
+    mountpoint_path = Path(mountpoint)
     mountpoint_real = Path(os.path.realpath(mountpoint_path))
     resolved_paths: list[str] = []
     identities: dict[str, tuple[str, int, int, int]] = {}
@@ -1059,6 +1569,8 @@ def _load_and_validate_selection_details(
             _validate_directory_tree(current, resolved, mountpoint_real, mountpoint_dev, index)
         resolved_paths.append(str(current))
 
+    if validate_staging_layout:
+        _validate_staging_layout(mountpoint_path, canonical_entries)
     entry_identities = tuple(identities[path] for path in sorted(identities))
     return selection_sha256, tuple(resolved_paths), entry_identities
 
@@ -1079,139 +1591,383 @@ def load_and_validate_selection(
     return selection_sha256, resolved_paths
 
 
-def _verify_source_pool(
+def _selinux_domain_from_context(text: str) -> str:
+    parts = text.strip().split(":")
+    if len(parts) < 3 or not all(parts):
+        raise BackupError("worker_confinement_failed", "SELinux context is invalid")
+    domain = parts[2]
+    if not _SELINUX_DOMAIN.fullmatch(domain):
+        raise BackupError("worker_confinement_failed", "SELinux domain is invalid")
+    return domain
+
+
+def verify_worker_confinement(policy: dict[str, Any]) -> None:
+    try:
+        enforce = SELINUX_ENFORCE_PATH.read_text(encoding="utf-8").strip()
+        context = SELF_SELINUX_CONTEXT_PATH.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        raise BackupError("worker_confinement_failed", "Worker SELinux confinement is unavailable; refusing to run") from None
+    if enforce != "1":
+        raise BackupError("worker_confinement_failed", "Worker SELinux is not enforcing; refusing to run")
+    domain = _selinux_domain_from_context(context)
+    if domain != policy["selinux_worker_domain"]:
+        raise BackupError("worker_confinement_failed", "Worker is not running in its confined SELinux domain")
+
+
+def verify_policy_generation_admission(policy: dict[str, Any]) -> None:
+    expected = os.environ.get(POLICY_GENERATION_ENV)
+    if not expected or not _HEX64.fullmatch(expected):
+        raise BackupError(
+            "missing_policy_generation",
+            "Loaded unit policy generation is missing; refusing to run without matching unit and policy admission",
+        )
+    if expected != policy["policy_generation"]:
+        raise BackupError(
+            "policy_generation_mismatch",
+            "Loaded unit policy generation does not match the active policy generation; refusing to run",
+        )
+
+
+def _validate_probe_listener(policy: dict[str, Any]) -> None:
+    socket_path = Path(policy["probe_socket"])
+    parent = socket_path.parent
+    current = Path("/")
+    for part in socket_path.parts[1:-1]:
+        current = current / part
+        try:
+            ancestor_stat = os.lstat(current)
+        except OSError:
+            raise BackupError("metadata_probe_unavailable", "Protected metadata probe listener is unavailable") from None
+        if stat.S_ISLNK(ancestor_stat.st_mode) or not stat.S_ISDIR(ancestor_stat.st_mode):
+            raise BackupError("metadata_probe_identity_mismatch", "Metadata probe listener path contains an unsafe ancestor")
+        if ancestor_stat.st_mode & 0o022 and not ancestor_stat.st_mode & stat.S_ISVTX:
+            raise BackupError("metadata_probe_identity_mismatch", "Metadata probe listener ancestor permissions are unsafe")
+    try:
+        parent_stat = os.lstat(parent)
+        socket_stat = os.lstat(socket_path)
+    except OSError:
+        raise BackupError("metadata_probe_unavailable", "Protected metadata probe listener is unavailable") from None
+    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+        raise BackupError("metadata_probe_identity_mismatch", "Metadata probe listener directory is unsafe")
+    if parent_stat.st_mode & 0o022 or parent_stat.st_uid != socket_stat.st_uid:
+        raise BackupError("metadata_probe_identity_mismatch", "Metadata probe listener directory ownership or mode is unsafe")
+    trusted_owner = policy.get("_trusted_owner")
+    if trusted_owner is not None and (parent_stat.st_uid != trusted_owner or socket_stat.st_uid != trusted_owner):
+        raise BackupError("metadata_probe_identity_mismatch", "Metadata probe listener ownership is not trusted")
+    if stat.S_ISLNK(socket_stat.st_mode) or not stat.S_ISSOCK(socket_stat.st_mode):
+        raise BackupError("metadata_probe_identity_mismatch", "Metadata probe endpoint is not a protected socket")
+    if socket_stat.st_mode & 0o007:
+        raise BackupError("metadata_probe_identity_mismatch", "Metadata probe socket is accessible to other users")
+
+
+def _fd_mount_id(fd: int) -> int:
+    info_path = SELF_PROC_ROOT / "self" / "fdinfo" / str(fd)
+    try:
+        text = info_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        raise BackupError("source_identity_failed", "Pinned descriptor mount identity is unavailable") from None
+    for line in text.splitlines():
+        if line.startswith("mnt_id:"):
+            value = line.split(":", 1)[1].strip()
+            if value.isdigit() and int(value) >= 0:
+                return int(value)
+    raise BackupError("source_identity_failed", "Pinned descriptor mount identity is invalid")
+
+
+def _peer_selinux_context(connection: socket.socket) -> str:
+    try:
+        raw = connection.getsockopt(socket.SOL_SOCKET, getattr(socket, "SO_PEERSEC", 31), 256)
+    except OSError:
+        raise BackupError("metadata_probe_identity_mismatch", "Socket-bound peer SELinux context is unavailable") from None
+    if isinstance(raw, bytes):
+        try:
+            text = raw.rstrip(b"\x00").decode("utf-8")
+        except UnicodeDecodeError:
+            raise BackupError("metadata_probe_identity_mismatch", "Socket-bound peer SELinux context is invalid") from None
+    else:
+        text = str(raw)
+    if not text:
+        raise BackupError("metadata_probe_identity_mismatch", "Socket-bound peer SELinux context is empty")
+    return text
+
+
+def _probe_deadline(policy: dict[str, Any], timeout: int | float | None) -> float:
+    seconds = float(policy.get("probe_timeout_seconds", 60) if timeout is None else timeout)
+    if seconds <= 0:
+        raise BackupError("invalid_policy", "Metadata probe timeout must be positive")
+    return time.monotonic() + seconds
+
+
+def _remaining_timeout(deadline: float, code: str, message: str) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise BackupError(code, message)
+    return remaining
+
+
+def query_metadata_probe(
+    policy: dict[str, Any],
+    operation: str,
+    target: dict[str, Any],
+    *,
+    scope: str,
+    timeout: int | float | None = None,
+) -> dict[str, Any]:
+    request = {
+        "schema_version": security.PROBE_SCHEMA_VERSION,
+        "nonce": secrets.token_hex(32),
+        "operation": operation,
+        "policy_generation": policy["policy_generation"],
+        "scope": scope,
+        "target": target,
+    }
+    try:
+        request = security.validate_probe_request(request)
+    except security.ContractError:
+        raise BackupError("metadata_probe_protocol_error", "Metadata probe request construction failed") from None
+    encoded = json.dumps(request, separators=(",", ":"), sort_keys=True, ensure_ascii=True).encode("utf-8") + b"\n"
+    if len(encoded) > security.PROBE_MAX_REQUEST_BYTES:
+        raise BackupError("metadata_probe_protocol_error", "Metadata probe request exceeds the permitted size")
+    deadline = _probe_deadline(policy, timeout)
+    _validate_probe_listener(policy)
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        try:
+            connection.settimeout(_remaining_timeout(deadline, "metadata_probe_timeout", "Metadata probe deadline expired"))
+            connection.connect(policy["probe_socket"])
+        except TimeoutError:
+            raise BackupError("metadata_probe_timeout", "Metadata probe connection timed out") from None
+        except OSError:
+            raise BackupError("metadata_probe_unavailable", "Metadata probe could not be contacted") from None
+        try:
+            raw_credentials = connection.getsockopt(
+                socket.SOL_SOCKET,
+                socket.SO_PEERCRED,
+                struct.calcsize("3i"),
+            )
+            peer_pid, peer_uid, _peer_gid = struct.unpack("3i", raw_credentials)
+        except (OSError, struct.error):
+            raise BackupError("metadata_probe_identity_mismatch", "Metadata probe peer credentials are unavailable") from None
+        if peer_pid <= 0 or peer_uid != policy["probe_listener_uid"]:
+            raise BackupError("metadata_probe_identity_mismatch", "Metadata probe listener UID is not the approved listener account")
+        listener_context = _peer_selinux_context(connection)
+        try:
+            listener_domain = _selinux_domain_from_context(listener_context)
+        except BackupError:
+            raise BackupError("metadata_probe_identity_mismatch", "Metadata probe listener SELinux context is invalid") from None
+        if listener_domain != policy["selinux_listener_domain"]:
+            raise BackupError("metadata_probe_identity_mismatch", "Metadata probe listener is not in the approved SELinux domain")
+        try:
+            connection.settimeout(_remaining_timeout(deadline, "metadata_probe_timeout", "Metadata probe deadline expired"))
+            connection.sendall(encoded)
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_WR)
+        except TimeoutError:
+            raise BackupError("metadata_probe_timeout", "Metadata probe request timed out") from None
+        except OSError:
+            raise BackupError("metadata_probe_unavailable", "Metadata probe request could not be sent") from None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            try:
+                connection.settimeout(_remaining_timeout(deadline, "metadata_probe_timeout", "Metadata probe deadline expired"))
+                chunk = connection.recv(security.PROBE_MAX_REPLY_BYTES + 1 - total)
+            except TimeoutError:
+                raise BackupError("metadata_probe_timeout", "Metadata probe reply timed out") from None
+            except OSError:
+                raise BackupError("metadata_probe_unavailable", "Metadata probe reply could not be read") from None
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > security.PROBE_MAX_REPLY_BYTES:
+                raise BackupError("metadata_probe_protocol_error", "Metadata probe reply exceeds the permitted size")
+            chunks.append(chunk)
+    finally:
+        with contextlib.suppress(OSError):
+            connection.close()
+    raw_reply = b"".join(chunks)
+    if not raw_reply.endswith(b"\n") or raw_reply.count(b"\n") != 1:
+        raise BackupError("metadata_probe_protocol_error", "Metadata probe reply frame is invalid")
+    try:
+        decoded = security.strict_json_loads(raw_reply[:-1], max_bytes=security.PROBE_MAX_REPLY_BYTES)
+        reply = security.validate_probe_reply(decoded)
+    except security.ContractError:
+        raise BackupError("metadata_probe_protocol_error", "Metadata probe reply is malformed or contains unknown fields") from None
+    if (
+        reply["operation"] != request["operation"]
+        or reply["nonce"] != request["nonce"]
+        or reply["policy_generation"] != request["policy_generation"]
+        or reply["scope"] != request["scope"]
+        or reply["target"] != request["target"]
+    ):
+        raise BackupError("metadata_probe_protocol_error", "Metadata probe reply is not bound to the fresh request")
+    return reply
+
+
+def probe_pool_status(
     policy: dict[str, Any],
     source: SourceSettings,
     *,
-    stage: str,
-    timeout: int,
-) -> None:
-    zpool_path = policy.get("zpool_path", "/usr/sbin/zpool")
+    scope: str,
+    timeout: int | float,
+) -> dict[str, Any]:
     try:
-        output = execute(
-            [zpool_path, "list", "-H", "-p", "-o", "name,guid,health,cap,free", source.pool],
+        reply = query_metadata_probe(
+            policy,
+            "pool_status",
+            {"pool": source.pool},
+            scope=scope,
             timeout=timeout,
-            env=clean_environment(policy),
         )
-    except (CommandFailure, CommandTimeout, subprocess.TimeoutExpired):
-        raise BackupError("source_identity_failed", "Could not verify source ZFS pool identity; refusing to continue") from None
-    try:
-        text = output.decode("utf-8")
-    except UnicodeDecodeError:
-        raise BackupError("source_identity_failed", "Source ZFS pool identity output was invalid") from None
-    lines = [line for line in text.splitlines() if line]
-    if len(lines) != 1:
-        raise BackupError("source_identity_failed", "Source ZFS pool identity output was invalid")
-    fields = lines[0].split("\t")
-    if len(fields) != 5:
-        raise BackupError("source_identity_failed", "Source ZFS pool identity output was invalid")
-    actual_name, actual_guid, health, capacity_raw, free_raw = fields
-    if actual_name != source.pool or actual_guid != source.pool_guid:
+    except BackupError as error:
+        if error.code.startswith("metadata_probe_"):
+            raise BackupError("source_identity_failed", f"Could not verify source ZFS pool identity: {error.code}") from None
+        raise
+    if reply["pool"] != source.pool or reply["pool_guid"] != source.pool_guid:
         raise BackupError("source_identity_mismatch", "Source ZFS pool identity does not match the declared pool and GUID")
-    if health != "ONLINE":
+    if reply["health"] != "ONLINE":
         raise BackupError("source_identity_mismatch", "Source ZFS pool is not ONLINE")
-    if capacity_raw.endswith("%"):
-        capacity_raw = capacity_raw[:-1]
-    if re.fullmatch(r"[0-9]+", capacity_raw) is None or re.fullmatch(r"[0-9]+", free_raw) is None:
-        raise BackupError("source_identity_failed", "Source ZFS pool capacity output was invalid")
-    capacity = int(capacity_raw)
-    free_bytes = int(free_raw)
+    capacity = reply["capacity_percent"]
+    free_bytes = reply["free_bytes"]
     if not 0 <= capacity <= 100:
         raise BackupError("source_identity_failed", "Source ZFS pool capacity output was invalid")
     if capacity > source.max_pool_capacity_percent or (source.min_pool_free_bytes > 0 and free_bytes < source.min_pool_free_bytes):
         raise BackupError("pool_capacity_exceeded", "Source ZFS pool capacity or free-space safety threshold was exceeded")
+    return reply
 
 
 def _read_snapshot_identity(
     policy: dict[str, Any],
-    dataset: str,
-    snapshot_name: str,
+    source: SourceSettings,
+    approval: dict[str, Any],
     *,
-    timeout: int,
-) -> tuple[str, int]:
-    zfs_path = policy.get("zfs_path", "/usr/sbin/zfs")
+    scope: str,
+    kind: str,
+    timeout: int | float,
+) -> tuple[str, str, int]:
+    if kind == "original":
+        dataset = source.dataset
+        snapshot_name = approval["original_snapshot_name"]
+    else:
+        dataset = approval["staging_dataset"]
+        snapshot_name = approval["staging_snapshot_name"]
     try:
-        output = execute(
-            [
-                zfs_path,
-                "get",
-                "-H",
-                "-p",
-                "-o",
-                "property,value",
-                "type,guid,creation",
-                f"{dataset}@{snapshot_name}",
-            ],
+        reply = query_metadata_probe(
+            policy,
+            "snapshot_identity",
+            {"dataset": dataset, "snapshot": snapshot_name, "kind": kind},
+            scope=scope,
             timeout=timeout,
-            env=clean_environment(policy),
         )
-    except (CommandFailure, CommandTimeout, subprocess.TimeoutExpired):
-        raise BackupError("source_identity_failed", "Could not verify source snapshot identity; refusing to continue") from None
+    except BackupError as error:
+        if error.code.startswith("metadata_probe_"):
+            raise BackupError("source_identity_failed", f"Could not verify source snapshot identity: {error.code}") from None
+        raise
+    if reply["dataset"] != dataset or reply["snapshot"] != snapshot_name or reply["kind"] != kind or reply["snapshot_type"] != "snapshot":
+        raise BackupError("source_identity_failed", "Source snapshot identity output was invalid")
+    return reply["snapshot_guid"], dataset, reply["creation"]
+
+
+def _approval_path(policy: dict[str, Any], scope: str) -> Path:
+    return Path(policy["approval_dir"]) / f"{scope}.json"
+
+
+def _load_approval(policy: dict[str, Any], scope: str, *, now: int | None = None) -> dict[str, Any]:
+    if scope not in ("pilot", "complete"):
+        raise BackupError("invalid_approval", "Approval scope is invalid")
+    approval_dir = Path(policy["approval_dir"])
     try:
-        text = output.decode("utf-8")
-    except UnicodeDecodeError:
-        raise BackupError("source_identity_failed", "Source snapshot identity output was invalid") from None
-    lines = [line for line in text.splitlines() if line]
-    if len(lines) != 3:
-        raise BackupError("source_identity_failed", "Source snapshot identity output was invalid")
-    properties: dict[str, str] = {}
-    for line in lines:
-        parts = line.split("\t")
-        if len(parts) != 2:
-            raise BackupError("source_identity_failed", "Source snapshot identity output was invalid")
-        key, value = parts
-        if key not in ("type", "guid", "creation") or key in properties:
-            raise BackupError("source_identity_failed", "Source snapshot identity output was invalid")
-        properties[key] = value
-    if set(properties) != {"type", "guid", "creation"}:
-        raise BackupError("source_identity_failed", "Source snapshot identity output was invalid")
-    if properties["type"] != "snapshot":
-        raise BackupError("source_identity_mismatch", "Declared source is not a snapshot")
-    if not _GUID.fullmatch(properties["guid"]):
-        raise BackupError("source_identity_failed", "Source snapshot GUID output was invalid")
-    creation_raw = properties["creation"]
-    if re.fullmatch(r"[0-9]+", creation_raw) is None:
-        raise BackupError("source_identity_failed", "Source snapshot creation output was invalid")
-    creation = int(creation_raw)
-    if creation <= 0:
-        raise BackupError("source_identity_failed", "Source snapshot creation output was invalid")
-    return properties["guid"], creation
-
-
-def verify_source_identity(
-    policy: dict[str, Any],
-    *,
-    mountinfo_path: str | Path | None = None,
-    selection_file: str | Path | None = None,
-    expected_scope: str | None = None,
-    stage: str = "pre",
-    pin_fd: int | None = None,
-    resume_approval: ResumeApproval | None = None,
-) -> SourceIdentitySnapshot:
-    if stage not in ("pre", "post"):
-        raise BackupError("invalid_policy", "Source verification stage must be pre or post")
+        dir_stat = os.lstat(approval_dir)
+    except OSError:
+        raise BackupError("invalid_approval", "Approval directory is unavailable") from None
+    if stat.S_ISLNK(dir_stat.st_mode) or not stat.S_ISDIR(dir_stat.st_mode):
+        raise BackupError("invalid_approval", "Approval directory must be a non-symlink directory")
+    if dir_stat.st_mode & 0o022:
+        raise BackupError("invalid_approval", "Approval directory permissions are unsafe")
+    trusted_owner = policy.get("_trusted_owner")
+    if trusted_owner is not None and dir_stat.st_uid != trusted_owner:
+        raise BackupError("invalid_approval", "Approval directory ownership is unsafe")
+    path = _approval_path(policy, scope)
+    try:
+        file_stat = os.lstat(path)
+    except OSError:
+        raise BackupError("invalid_approval", "Root-owned staging approval is missing") from None
+    if stat.S_ISLNK(file_stat.st_mode) or not stat.S_ISREG(file_stat.st_mode):
+        raise BackupError("invalid_approval", "Staging approval must be a regular non-symlink file")
+    if file_stat.st_nlink != 1 or file_stat.st_uid != dir_stat.st_uid:
+        raise BackupError("invalid_approval", "Staging approval ownership or link count is unsafe")
+    if trusted_owner is not None and file_stat.st_uid != trusted_owner:
+        raise BackupError("invalid_approval", "Approval ownership is unsafe")
+    if file_stat.st_mode & 0o027:
+        raise BackupError("invalid_approval", "Staging approval permissions are too broad")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        raise BackupError("invalid_approval", "Staging approval is unreadable") from None
+    try:
+        current = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or current.st_ino != file_stat.st_ino
+            or current.st_dev != file_stat.st_dev
+            or current.st_uid != file_stat.st_uid
+        ):
+            raise BackupError("invalid_approval", "Staging approval changed during validation")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(descriptor, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 64 * 1024:
+                raise BackupError("invalid_approval", "Staging approval is too large")
+            chunks.append(chunk)
+    except OSError:
+        raise BackupError("invalid_approval", "Staging approval is unreadable") from None
+    finally:
+        os.close(descriptor)
+    try:
+        decoded = security.strict_json_loads(b"".join(chunks), max_bytes=64 * 1024)
+        approval = security.validate_approval(decoded)
+    except security.ContractError:
+        raise BackupError("invalid_approval", "Staging approval is malformed or contains unknown fields") from None
+    if approval["scope"] != scope:
+        raise BackupError("approval_scope_mismatch", "Staging approval scope does not match the requested backup scope")
+    if approval["policy_generation"] != policy["policy_generation"]:
+        raise BackupError("approval_stale", "Staging approval is bound to another policy generation")
     source = _validate_source(policy.get("source"))
-    if resume_approval is not None and source.view_mode != "snapshot_view":
-        raise BackupError(
-            "invalid_resume_approval",
-            "Same-snapshot resumption is only valid in snapshot_view mode",
-        )
-    pool, pool_guid, dataset, mountpoint = (
-        source.pool,
-        source.pool_guid,
-        source.dataset,
-        source.mountpoint,
-    )
-    timeout = int(policy.get("probe_timeout_seconds", 60))
-    _verify_source_pool(policy, source, stage=stage, timeout=timeout)
+    if approval["staging_view_path"] != source.staging_views[scope]:
+        raise BackupError("approval_binding_mismatch", "Staging approval does not match the configured published view for its scope")
+    if re.fullmatch(source.snapshot_name_pattern, approval["original_snapshot_name"]) is None:
+        raise BackupError("approval_binding_mismatch", "Approved original snapshot name does not match the configured pattern")
+    staging_dataset = approval["staging_dataset"]
+    if not (staging_dataset == source.pool or staging_dataset.startswith(source.pool + "/")):
+        raise BackupError("approval_binding_mismatch", "Approved staging dataset is outside the declared source pool")
+    if _forbidden_pool_or_dataset(staging_dataset):
+        raise BackupError("approval_binding_mismatch", "Approved staging dataset is forbidden")
+    if (
+        staging_dataset == source.dataset
+        or staging_dataset.startswith(source.dataset + "/")
+        or source.dataset.startswith(staging_dataset + "/")
+    ):
+        raise BackupError("approval_binding_mismatch", "Approved staging dataset must be distinct from the original source dataset")
+    if approval["staging_snapshot_guid"] == approval["original_snapshot_guid"]:
+        raise BackupError("approval_binding_mismatch", "Approved staging snapshot identity must be distinct from the original snapshot")
+    observed_now = int(time.time()) if now is None else now
+    if approval["issued_at"] > observed_now + 60:
+        raise BackupError("approval_stale", "Staging approval issue time is implausibly in the future")
+    if approval["expires_at"] <= observed_now:
+        raise BackupError("approval_stale", "Staging approval has expired")
+    return approval
 
-    mountinfo_file = Path(mountinfo_path) if mountinfo_path is not None else Path(MOUNTINFO_PATH)
-    try:
-        mountinfo_text = mountinfo_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        raise BackupError("source_identity_failed", "Source mount information is unavailable") from None
-    entries = parse_mountinfo(mountinfo_text)
-    matching = [entry for entry in entries if entry.mount_point == mountpoint]
+
+def _validate_source_mount_topology(
+    entries: list[MountInfoEntry],
+    source: SourceSettings,
+    approval: dict[str, Any],
+) -> MountInfoEntry:
+    matching = [entry for entry in entries if entry.mount_point == source.mountpoint]
     if len(matching) != 1:
         raise BackupError("source_identity_mismatch", "Declared source mountpoint is not uniquely present in the mount table")
     selected_entry = matching[0]
@@ -1219,60 +1975,49 @@ def verify_source_identity(
         raise BackupError("source_identity_mismatch", "Declared source mountpoint does not match the expected ZFS dataset")
     if selected_entry.mount_root != "/":
         raise BackupError("source_identity_mismatch", "Declared source mountpoint is a bind-mounted subtree rather than a dataset root")
-    nested_prefix = mountpoint.rstrip("/") + "/"
-    for entry in entries:
-        if entry is not selected_entry and entry.mount_point.startswith(nested_prefix):
-            raise BackupError("source_identity_mismatch", "Unexpected nested mount exists beneath the source mountpoint")
-
-    snapshot_name: str | None = None
-    snapshot_guid: str | None = None
-    snapshot_creation: int | None = None
-    snapshot_age_seconds: int | None = None
-    snapshot_retention_exceeded = False
-    if source.view_mode == "snapshot_view":
-        if "ro" not in selected_entry.vfs_options or "ro" not in selected_entry.super_options:
-            raise BackupError("source_not_read_only", "Snapshot source view must be mounted read-only")
-        prefix = dataset + "@"
-        if not selected_entry.mount_source.startswith(prefix):
+    if "ro" not in selected_entry.vfs_options or "ro" not in selected_entry.super_options:
+        raise BackupError("source_not_read_only", "Approved staging view must be mounted read-only")
+    expected_source = f"{approval['staging_dataset']}@{approval['staging_snapshot_name']}"
+    if selected_entry.mount_source != expected_source:
+        if selected_entry.mount_source.startswith(source.dataset + "@") and not approval["staging_dataset"].startswith(
+            source.dataset + "/"
+        ):
             raise BackupError(
-                "source_identity_mismatch",
-                "Snapshot source view must be mounted from a snapshot rather than the live dataset",
+                "snapshot_name_invalid",
+                "Source mountpoint is not mounted from the approved staging snapshot",
             )
-        snapshot_name = selected_entry.mount_source[len(prefix) :]
-        if (
-            not snapshot_name
-            or any(character.isspace() for character in snapshot_name)
-            or "/" in snapshot_name
-            or "@" in snapshot_name
-            or re.fullmatch(source.snapshot_name_pattern, snapshot_name) is None
-        ):
-            raise BackupError("snapshot_name_invalid", "Source snapshot name is not permitted by the configured pattern")
-        snapshot_guid, snapshot_creation = _read_snapshot_identity(
-            policy,
-            dataset,
-            snapshot_name,
-            timeout=timeout,
+        raise BackupError(
+            "source_identity_mismatch",
+            "Source mountpoint does not match the approved published staging snapshot",
         )
-        snapshot_age_seconds = int(time.time()) - snapshot_creation
-        if snapshot_age_seconds < -60:
-            raise BackupError("snapshot_clock_invalid", "Source snapshot creation time is implausibly in the future")
-        if snapshot_age_seconds < 0:
-            raise BackupError("snapshot_stale_or_future", "Source snapshot creation time is in the future")
-        snapshot_retention_exceeded = snapshot_age_seconds > source.snapshot_max_retention_age_seconds
-        if stage == "pre" and (
-            snapshot_retention_exceeded or (snapshot_age_seconds > source.snapshot_max_start_age_seconds and resume_approval is None)
-        ):
-            raise BackupError("snapshot_stale", "Source snapshot exceeds the configured start-age or retention limit")
-    else:
-        if selected_entry.mount_source != dataset:
-            raise BackupError("source_identity_mismatch", "Declared source mountpoint does not match the expected ZFS dataset")
+    nested_prefix = source.mountpoint.rstrip("/") + "/"
+    for entry in entries:
+        if entry is selected_entry:
+            continue
+        if entry.mount_point.startswith(nested_prefix):
+            raise BackupError("source_identity_mismatch", "Unexpected nested mount exists beneath the source mountpoint")
+        if entry.fstype == "zfs":
+            raise BackupError("source_identity_mismatch", "Unrelated ZFS filesystem entries are visible in the worker view")
+        if entry.mount_source == source.dataset or entry.mount_source.startswith(source.dataset + "@"):
+            raise BackupError("source_identity_mismatch", "Original dataset or snapshot entry is visible in the worker view")
+        if entry.mount_source == source.live_mountpoint and source.live_mountpoint:
+            raise BackupError("source_identity_mismatch", "Live dataset entry is visible in the worker view")
+    return selected_entry
 
-    mountpoint_path = Path(mountpoint)
+
+def _verify_pinned_source(
+    policy: dict[str, Any],
+    source: SourceSettings,
+    approval: dict[str, Any],
+    selected_entry: MountInfoEntry,
+    *,
+    pin_fd: int | None,
+) -> tuple[int, int, int, str, int]:
+    mountpoint_path = Path(source.mountpoint)
     current = Path("/")
     final_stat: os.stat_result | None = None
-    parts = mountpoint_path.parts[1:]
     try:
-        for part in parts:
+        for part in mountpoint_path.parts[1:]:
             current = current / part
             current_stat = os.lstat(current)
             if stat.S_ISLNK(current_stat.st_mode):
@@ -1286,26 +2031,227 @@ def verify_source_identity(
         raise BackupError("source_identity_failed", "Source mountpoint is missing or unreadable") from None
     if final_stat is None or not stat.S_ISDIR(final_stat.st_mode) or stat.S_ISLNK(final_stat.st_mode):
         raise BackupError("source_identity_mismatch", "Source mountpoint is not a directory")
-    if os.path.realpath(mountpoint_path) != mountpoint:
+    if os.path.realpath(mountpoint_path) != source.mountpoint:
         raise BackupError("source_identity_mismatch", "Source mountpoint does not resolve to its canonical path")
-    if pin_fd is not None:
+    local_fd = False
+    descriptor = pin_fd
+    if descriptor is None:
         try:
-            pinned_stat = os.fstat(pin_fd)
+            descriptor = os.open(
+                mountpoint_path,
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+            )
+        except OSError:
+            raise BackupError("source_identity_failed", "Could not pin the approved source view") from None
+        local_fd = True
+    try:
+        try:
+            pinned_stat = os.fstat(descriptor)
         except OSError:
             raise BackupError("source_identity_failed", "Pinned source mountpoint is unavailable") from None
         if not stat.S_ISDIR(pinned_stat.st_mode) or pinned_stat.st_dev != final_stat.st_dev or pinned_stat.st_ino != final_stat.st_ino:
             raise BackupError("source_identity_mismatch", "Source mountpoint changed while pinned")
+        try:
+            filesystem_id, st_dev, st_ino = security.descriptor_filesystem_identity(descriptor)
+        except security.ContractError:
+            raise BackupError("source_identity_failed", "Approved staging filesystem identity is unavailable") from None
+        if (
+            filesystem_id != approval["staging_filesystem_id"]
+            or st_dev != approval["staging_st_dev"]
+            or st_ino != approval["staging_root_ino"]
+            or st_dev != int(final_stat.st_dev)
+            or st_ino != int(final_stat.st_ino)
+        ):
+            raise BackupError("approval_binding_mismatch", "Pinned source root does not match the approved staging filesystem identity")
+        mount_id = _fd_mount_id(descriptor)
+        if mount_id != selected_entry.mount_id:
+            raise BackupError("approval_binding_mismatch", "Pinned descriptor mount ID does not match the effective mount topology")
+        return st_dev, st_ino, mount_id, filesystem_id, int(pinned_stat.st_ino)
+    finally:
+        if local_fd:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
 
-    selected_selection_file = selection_file if selection_file is not None else policy["selection_file"]
-    selection_sha256, resolved_paths, entry_identities = _load_and_validate_selection_details(
-        Path(selected_selection_file),
-        mountpoint_path,
-        final_stat.st_dev,
-        expected_scope=expected_scope,
+
+def verify_source_identity(
+    policy: dict[str, Any],
+    *,
+    mountinfo_path: str | Path | None = None,
+    selection_file: str | Path | None = None,
+    expected_scope: str | None = None,
+    approval_scope: str | None = None,
+    stage: str = "pre",
+    pin_fd: int | None = None,
+    resume_approval: ResumeApproval | None = None,
+    validate_selection: bool = True,
+    observation_not_after: float | None = None,
+) -> SourceIdentitySnapshot:
+    if stage not in ("pre", "post", "monitor"):
+        raise BackupError("invalid_policy", "Source verification stage must be pre, post, or monitor")
+    source = _validate_source(policy.get("source"))
+    scope = approval_scope or expected_scope or "complete"
+    if scope not in ("pilot", "complete"):
+        raise BackupError("invalid_approval", "Approval scope is invalid")
+    if resume_approval is not None and source.view_mode != "snapshot_view":
+        raise BackupError(
+            "invalid_resume_approval",
+            "Same-snapshot resumption is only valid in snapshot_view mode",
+        )
+    timeout = int(policy.get("probe_timeout_seconds", 60))
+    observation_started = time.monotonic()
+    approval = _load_approval(policy, scope, now=int(time.time()))
+    observation_deadline = min(
+        observation_started + timeout,
+        observation_started + max(0.0, float(approval["expires_at"]) - time.time()),
     )
+    if observation_not_after is not None:
+        observation_deadline = min(observation_deadline, observation_not_after)
+    if observation_deadline <= observation_started:
+        raise BackupError("approval_stale", "Staging approval has expired")
+    probe_pool_status(
+        policy,
+        source,
+        scope=scope,
+        timeout=_remaining_timeout(
+            observation_deadline,
+            "metadata_probe_timeout",
+            "Metadata observation deadline expired before the pool status query",
+        ),
+    )
+    original_guid, original_dataset, original_creation = _read_snapshot_identity(
+        policy,
+        source,
+        approval,
+        scope=scope,
+        kind="original",
+        timeout=_remaining_timeout(
+            observation_deadline,
+            "metadata_probe_timeout",
+            "Metadata observation deadline expired before the original snapshot query",
+        ),
+    )
+    staging_guid, _staging_dataset, staging_creation = _read_snapshot_identity(
+        policy,
+        source,
+        approval,
+        scope=scope,
+        kind="staging",
+        timeout=_remaining_timeout(
+            observation_deadline,
+            "metadata_probe_timeout",
+            "Metadata observation deadline expired before the staging snapshot query",
+        ),
+    )
+    if time.monotonic() > observation_deadline:
+        raise BackupError("metadata_probe_timeout", "Metadata observation deadline expired during source verification")
+    if original_guid != approval["original_snapshot_guid"]:
+        raise BackupError("source_identity_mismatch", "Approved original snapshot identity does not match the live snapshot")
+    if staging_guid != approval["staging_snapshot_guid"]:
+        raise BackupError("source_identity_mismatch", "Approved staging snapshot identity does not match the live snapshot")
+    if original_creation <= 0 or staging_creation <= 0:
+        raise BackupError("source_identity_failed", "Source snapshot creation output was invalid")
+
+    mountinfo_file = Path(mountinfo_path) if mountinfo_path is not None else Path(MOUNTINFO_PATH)
+    try:
+        mountinfo_text = mountinfo_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        raise BackupError("source_identity_failed", "Source mount information is unavailable") from None
+    entries = parse_mountinfo(mountinfo_text)
+    selected_entry = _validate_source_mount_topology(entries, source, approval)
+
+    mountpoint_path = Path(source.mountpoint)
+    selected_selection_file = selection_file if selection_file is not None else policy["selection_file"]
+    prewalk_sha256, _canonical_entries, _sorted_entries = _parse_selection_entries(
+        selected_selection_file,
+        expected_scope=scope,
+    )
+    if prewalk_sha256 != approval["selection_sha256"]:
+        raise BackupError(
+            "approval_binding_mismatch",
+            "Approved selection digest does not match the staged selection",
+        )
+    local_pin_fd = False
+    descriptor = pin_fd
+    if descriptor is None:
+        current = Path("/")
+        try:
+            for part in mountpoint_path.parts[1:]:
+                current = current / part
+                current_stat = os.lstat(current)
+                if stat.S_ISLNK(current_stat.st_mode):
+                    raise BackupError("source_identity_mismatch", "Source mountpoint path contains a symlink")
+                if not stat.S_ISDIR(current_stat.st_mode):
+                    raise BackupError("source_identity_mismatch", "Source mountpoint path is not a directory")
+        except BackupError:
+            raise
+        except OSError:
+            raise BackupError("source_identity_failed", "Source mountpoint is missing or unreadable") from None
+        if os.path.realpath(mountpoint_path) != source.mountpoint:
+            raise BackupError("source_identity_mismatch", "Source mountpoint does not resolve to its canonical path")
+        try:
+            descriptor = os.open(
+                mountpoint_path,
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+            )
+        except OSError:
+            raise BackupError("source_identity_failed", "Could not pin the approved source view") from None
+        local_pin_fd = True
+    try:
+        st_dev, st_ino, mount_id, filesystem_id, _pinned_ino = _verify_pinned_source(
+            policy,
+            source,
+            approval,
+            selected_entry,
+            pin_fd=descriptor,
+        )
+        _ = (st_dev, st_ino)
+        if validate_selection:
+            selection_sha256, resolved_paths, entry_identities = _resolve_selection_entries_fd(
+                selected_selection_file,
+                descriptor,
+                source.mountpoint,
+                expected_scope=scope,
+                validate_tree=True,
+                validate_staging_layout=True,
+            )
+        else:
+            selection_sha256, resolved_paths, entry_identities = _resolve_selection_entries_fd(
+                selected_selection_file,
+                descriptor,
+                source.mountpoint,
+                expected_scope=scope,
+                validate_tree=False,
+                validate_staging_layout=False,
+            )
+    finally:
+        if local_pin_fd:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+    if selection_sha256 != approval["selection_sha256"]:
+        raise BackupError(
+            "approval_binding_mismatch",
+            "Approved selection digest does not match the staged selection",
+        )
+    observed_now = int(time.time())
+    if approval["expires_at"] <= observed_now:
+        raise BackupError("approval_stale", "Staging approval expired during source verification")
+    snapshot_age_seconds = observed_now - original_creation
+    if snapshot_age_seconds < -60:
+        raise BackupError("snapshot_clock_invalid", "Source snapshot creation time is implausibly in the future")
+    if snapshot_age_seconds < 0:
+        raise BackupError("snapshot_stale_or_future", "Source snapshot creation time is in the future")
+    snapshot_retention_exceeded = snapshot_age_seconds > source.snapshot_max_retention_age_seconds
+    if stage == "pre":
+        if snapshot_retention_exceeded or (snapshot_age_seconds > source.snapshot_max_start_age_seconds and resume_approval is None):
+            raise BackupError("snapshot_stale", "Source snapshot exceeds the configured start-age or retention limit")
+    elif stage == "post" and snapshot_retention_exceeded:
+        raise BackupError(
+            "snapshot_retention_exceeded",
+            "Source snapshot exceeded the retention limit before promotion; refusing to promote",
+        )
     if resume_approval is not None and (
         resume_approval.repository_id != policy.get("expected_repository_id")
-        or resume_approval.snapshot_guid != snapshot_guid
+        or resume_approval.snapshot_guid != original_guid
         or resume_approval.selection_sha256 != selection_sha256
     ):
         raise BackupError(
@@ -1313,24 +2259,419 @@ def verify_source_identity(
             "Same-snapshot resumption bindings do not match the verified repository, snapshot, and selection identity",
         )
     return SourceIdentitySnapshot(
-        pool=pool,
-        pool_guid=pool_guid,
-        dataset=dataset,
-        mountpoint=mountpoint,
-        mount_id=selected_entry.mount_id,
+        pool=source.pool,
+        pool_guid=source.pool_guid,
+        dataset=original_dataset,
+        mountpoint=source.mountpoint,
+        mount_id=mount_id,
         mount_root=selected_entry.mount_root,
-        mountpoint_ino=final_stat.st_ino,
-        st_dev=final_stat.st_dev,
+        mountpoint_ino=int(approval["staging_root_ino"]),
+        st_dev=int(approval["staging_st_dev"]),
         selection_sha256=selection_sha256,
-        resolved_paths=resolved_paths,
-        entry_identities=entry_identities,
+        resolved_paths=tuple(resolved_paths),
+        entry_identities=tuple(entry_identities),
         view_mode=source.view_mode,
-        snapshot_name=snapshot_name,
-        snapshot_guid=snapshot_guid,
-        snapshot_creation=snapshot_creation,
+        snapshot_name=approval["original_snapshot_name"],
+        snapshot_guid=original_guid,
+        snapshot_creation=original_creation,
         snapshot_age_seconds=snapshot_age_seconds,
         snapshot_retention_exceeded=snapshot_retention_exceeded,
+        staging_snapshot_name=approval["staging_snapshot_name"],
+        staging_snapshot_guid=staging_guid,
+        staging_filesystem_id=filesystem_id,
+        policy_generation=policy["policy_generation"],
+        approval_scope=scope,
+        approval_expires_at=int(approval["expires_at"]),
     )
+
+
+def publish_approval(
+    policy: dict[str, Any],
+    *,
+    scope: str,
+    original_snapshot_name: str,
+    original_snapshot_guid: str,
+    staging_dataset: str,
+    staging_snapshot_name: str,
+    staging_snapshot_guid: str,
+    staging_live_mountpoint: str,
+    expires_at: int | None = None,
+    _lock_held: bool = False,
+) -> dict[str, Any]:
+    _require_root_operator()
+    if _lock_held:
+        return _publish_approval_locked(
+            policy,
+            scope=scope,
+            original_snapshot_name=original_snapshot_name,
+            original_snapshot_guid=original_snapshot_guid,
+            staging_dataset=staging_dataset,
+            staging_snapshot_name=staging_snapshot_name,
+            staging_snapshot_guid=staging_snapshot_guid,
+            staging_live_mountpoint=staging_live_mountpoint,
+            expires_at=expires_at,
+        )
+    with _operation_scope(policy, lock_held=False):
+        return _publish_approval_locked(
+            policy,
+            scope=scope,
+            original_snapshot_name=original_snapshot_name,
+            original_snapshot_guid=original_snapshot_guid,
+            staging_dataset=staging_dataset,
+            staging_snapshot_name=staging_snapshot_name,
+            staging_snapshot_guid=staging_snapshot_guid,
+            staging_live_mountpoint=staging_live_mountpoint,
+            expires_at=expires_at,
+        )
+
+
+def _publish_approval_locked(
+    policy: dict[str, Any],
+    *,
+    scope: str,
+    original_snapshot_name: str,
+    original_snapshot_guid: str,
+    staging_dataset: str,
+    staging_snapshot_name: str,
+    staging_snapshot_guid: str,
+    staging_live_mountpoint: str,
+    expires_at: int | None,
+) -> dict[str, Any]:
+    _require_root_operator()
+    if scope not in ("pilot", "complete"):
+        raise BackupError("invalid_approval", "Approval scope is invalid")
+    source = _validate_source(policy.get("source"))
+    if not isinstance(original_snapshot_name, str) or re.fullmatch(source.snapshot_name_pattern, original_snapshot_name) is None:
+        raise BackupError("invalid_approval", "Original snapshot name does not match the configured pattern")
+    for name, value in (
+        ("original_snapshot_guid", original_snapshot_guid),
+        ("staging_snapshot_guid", staging_snapshot_guid),
+    ):
+        if not isinstance(value, str) or not _GUID.fullmatch(value):
+            raise BackupError("invalid_approval", f"{name} must be a decimal ZFS GUID")
+    if staging_snapshot_guid == original_snapshot_guid:
+        raise BackupError("invalid_approval", "Staging snapshot GUID must be distinct from the original snapshot GUID")
+    if not isinstance(staging_snapshot_name, str) or not security.SAFE_SNAPSHOT_NAME.fullmatch(staging_snapshot_name):
+        raise BackupError("invalid_approval", "Staging snapshot name is invalid")
+    if staging_snapshot_name == original_snapshot_name:
+        raise BackupError("invalid_approval", "Staging snapshot name must be distinct from the original snapshot name")
+    if (
+        not isinstance(staging_dataset, str)
+        or not _DATASET_NAME.fullmatch(staging_dataset)
+        or _forbidden_pool_or_dataset(staging_dataset)
+        or ".." in staging_dataset
+        or "//" in staging_dataset
+        or staging_dataset.endswith("/")
+        or any(part in {"", ".", ".."} for part in staging_dataset.split("/"))
+        or not (staging_dataset == source.pool or staging_dataset.startswith(source.pool + "/"))
+    ):
+        raise BackupError("invalid_approval", "Staging dataset is invalid or outside the declared pool")
+    if (
+        staging_dataset == source.dataset
+        or staging_dataset.startswith(source.dataset + "/")
+        or source.dataset.startswith(staging_dataset + "/")
+    ):
+        raise BackupError("invalid_approval", "Staging dataset must be distinct from the original source dataset")
+    trusted_owner = int(policy.get("_trusted_owner", os.geteuid()))
+    staging_view = source.staging_views[scope]
+    staging_live_mountpoint = _canonical_path(staging_live_mountpoint, "staging live mountpoint", code="invalid_approval")
+    _safe_path_ancestors(staging_view, trusted_owner, "Published staging view")
+    _safe_path_ancestors(staging_live_mountpoint, trusted_owner, "Staging live mountpoint")
+    try:
+        view_stat = os.lstat(staging_view)
+        live_stat = os.lstat(staging_live_mountpoint)
+    except OSError:
+        raise BackupError("invalid_approval", "Published staging view or live mountpoint is unavailable") from None
+    if stat.S_ISLNK(view_stat.st_mode) or not stat.S_ISDIR(view_stat.st_mode):
+        raise BackupError("invalid_approval", "Published staging view must be a non-symlink directory")
+    if stat.S_ISLNK(live_stat.st_mode) or not stat.S_ISDIR(live_stat.st_mode):
+        raise BackupError("invalid_approval", "Staging live mountpoint must be a non-symlink directory")
+    try:
+        view_fd = os.open(
+            staging_view,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+        live_fd = os.open(
+            staging_live_mountpoint,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+    except OSError:
+        with contextlib.suppress(Exception):
+            os.close(view_fd)
+        raise BackupError("invalid_approval", "Published staging view could not be opened") from None
+    try:
+        mountinfo_text = Path(MOUNTINFO_PATH).read_text(encoding="utf-8")
+        entries = parse_mountinfo(mountinfo_text)
+        matching = [entry for entry in entries if entry.mount_point == staging_view]
+        if len(matching) != 1:
+            raise BackupError("invalid_approval", "Published staging view is not uniquely mounted")
+        mounted = matching[0]
+        if mounted.fstype != "zfs" or mounted.mount_root != "/":
+            raise BackupError("invalid_approval", "Published staging view is not a ZFS dataset snapshot root")
+        if "ro" not in mounted.vfs_options or "ro" not in mounted.super_options:
+            raise BackupError("invalid_approval", "Published staging view is not read-only")
+        expected_source = f"{staging_dataset}@{staging_snapshot_name}"
+        if mounted.mount_source != expected_source:
+            raise BackupError("invalid_approval", "Published staging view mount does not match the declared staging snapshot")
+        nested_prefix = staging_view.rstrip("/") + "/"
+        for entry in entries:
+            if entry is not mounted and entry.mount_point.startswith(nested_prefix):
+                raise BackupError("invalid_approval", "Unexpected nested mount exists beneath the published staging view")
+        live_matching = [entry for entry in entries if entry.mount_point == staging_live_mountpoint]
+        if len(live_matching) != 1:
+            raise BackupError("invalid_approval", "Staging live dataset mountpoint is not uniquely mounted")
+        live_entry = live_matching[0]
+        if live_entry.fstype != "zfs" or live_entry.mount_root != "/" or live_entry.mount_source != staging_dataset:
+            raise BackupError("invalid_approval", "Staging live mountpoint does not match the declared staging dataset")
+        try:
+            filesystem_id, st_dev, st_ino = security.descriptor_filesystem_identity(view_fd)
+        except security.ContractError:
+            raise BackupError("invalid_approval", "Staging filesystem identity is unavailable") from None
+        try:
+            pinned = os.fstat(view_fd)
+        except OSError:
+            raise BackupError("invalid_approval", "Published staging view descriptor is unavailable") from None
+        if pinned.st_dev != st_dev or pinned.st_ino != st_ino or pinned.st_ino != view_stat.st_ino:
+            raise BackupError("invalid_approval", "Published staging view changed during publication")
+        if _fd_mount_id(view_fd) != mounted.mount_id:
+            raise BackupError("invalid_approval", "Published staging view mount identity is inconsistent")
+        if _fd_mount_id(live_fd) != live_entry.mount_id:
+            raise BackupError("invalid_approval", "Staging live mountpoint descriptor identity is inconsistent")
+        _verify_publication_guids(
+            policy,
+            source.dataset,
+            original_snapshot_name,
+            original_snapshot_guid,
+            staging_dataset,
+            staging_snapshot_name,
+            staging_snapshot_guid,
+            live_fd,
+            filesystem_id,
+        )
+        selection_policy_key = "pilot_selection_file" if scope == "pilot" else "selection_file"
+        selection_sha256, _resolved_paths, _identities = _resolve_selection_entries_fd(
+            policy[selection_policy_key],
+            view_fd,
+            staging_view,
+            expected_scope=scope,
+            validate_tree=True,
+            validate_staging_layout=True,
+        )
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(view_fd)
+        with contextlib.suppress(OSError):
+            os.close(live_fd)
+    issued_at = int(time.time())
+    if expires_at is None:
+        expires_at = issued_at + source.snapshot_max_retention_age_seconds
+    if expires_at <= issued_at:
+        raise BackupError("invalid_approval", "Approval expiry must be in the future")
+    approval = {
+        "schema_version": security.APPROVAL_SCHEMA_VERSION,
+        "scope": scope,
+        "policy_generation": policy["policy_generation"],
+        "selection_sha256": selection_sha256,
+        "original_snapshot_name": original_snapshot_name,
+        "original_snapshot_guid": original_snapshot_guid,
+        "staging_dataset": staging_dataset,
+        "staging_snapshot_name": staging_snapshot_name,
+        "staging_snapshot_guid": staging_snapshot_guid,
+        "staging_view_path": staging_view,
+        "staging_filesystem_id": filesystem_id,
+        "staging_st_dev": st_dev,
+        "staging_root_ino": st_ino,
+        "issued_at": issued_at,
+        "expires_at": expires_at,
+    }
+    try:
+        validated = security.validate_approval(approval)
+    except security.ContractError:
+        raise BackupError("invalid_approval", "Constructed staging approval is invalid") from None
+    approval_dir = Path(policy["approval_dir"])
+    try:
+        dir_stat = os.lstat(approval_dir)
+    except OSError:
+        raise BackupError("invalid_approval", "Approval directory is unavailable") from None
+    if stat.S_ISLNK(dir_stat.st_mode) or not stat.S_ISDIR(dir_stat.st_mode) or dir_stat.st_mode & 0o022:
+        raise BackupError("invalid_approval", "Approval directory is unsafe")
+    if dir_stat.st_uid != trusted_owner:
+        raise BackupError("invalid_approval", "Approval directory ownership is unsafe")
+    target = _approval_path(policy, scope)
+    if os.path.lexists(target):
+        existing = os.lstat(target)
+        if stat.S_ISLNK(existing.st_mode) or not stat.S_ISREG(existing.st_mode) or existing.st_nlink != 1:
+            raise BackupError("invalid_approval", "Existing staging approval target is unsafe")
+        if existing.st_uid != trusted_owner:
+            raise BackupError("invalid_approval", "Existing staging approval ownership is unsafe")
+    atomic_write(target, json.dumps(validated, indent=2, sort_keys=True) + "\n", 0o640)
+    try:
+        os.chown(target, dir_stat.st_uid, dir_stat.st_gid)
+        os.chmod(target, 0o640)
+    except OSError:
+        raise BackupError("invalid_approval", "Staging approval ownership could not be applied") from None
+    return validated
+
+
+def _require_root_operator() -> None:
+    if os.geteuid() != 0:
+        raise BackupError("permission_denied", "Approval publication requires root")
+
+
+def _verify_managed_launch(policy: dict[str, Any], operation: str, mode: str | None) -> None:
+    if os.geteuid() != policy.get("worker_uid"):
+        raise BackupError("worker_identity_mismatch", "Effective worker UID does not match the policy worker_uid")
+    prefix = policy.get("unit_prefix")
+    if not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]+", prefix):
+        raise BackupError("managed_launch_required", "Managed unit prefix is unavailable")
+    if operation == "backup":
+        installed = "pilot-backup" if mode == "pilot" else "backup"
+        unit_names = (installed, f"manual-resume-{mode}")
+    elif operation == "check":
+        unit_names = ("check",)
+    else:
+        unit_names = (f"manual-{operation}",)
+    try:
+        cgroups = SELF_CGROUP_PATH.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        raise BackupError("managed_launch_required", "Managed system service cgroup is unavailable") from None
+    expected_cgroups = {f"0::/system.slice/{prefix}-{name}.service" for name in unit_names}
+    if expected_cgroups.isdisjoint(cgroups):
+        raise BackupError("managed_launch_required", "Operation requires its assigned off-site backup system service")
+
+
+def _validate_managed_config_ownership(config_path: Path, expected_root_uid: int) -> None:
+    path = Path(config_path)
+    if path.name != "policy.json" or path.parent.name != "current":
+        raise BackupError("untrusted_config_layout", "Managed configuration must use the immutable current generation layout")
+    config_root = path.parent.parent
+    current = path.parent
+    try:
+        root_stat = os.lstat(config_root)
+        current_stat = os.lstat(current)
+    except OSError:
+        raise BackupError("untrusted_config_layout", "Managed configuration root is unavailable") from None
+    if (
+        stat.S_ISLNK(root_stat.st_mode)
+        or not stat.S_ISDIR(root_stat.st_mode)
+        or root_stat.st_uid != expected_root_uid
+        or root_stat.st_mode & 0o022
+    ):
+        raise BackupError("untrusted_config_layout", "Managed configuration root ownership or permissions are unsafe")
+    if not stat.S_ISLNK(current_stat.st_mode) or current_stat.st_uid != expected_root_uid:
+        raise BackupError("untrusted_config_layout", "Managed configuration pointer ownership is unsafe")
+    try:
+        target = os.readlink(current)
+    except OSError:
+        raise BackupError("untrusted_config_layout", "Managed configuration pointer is unreadable") from None
+    match = re.fullmatch(r"generations/([0-9a-f]{32,64})", target)
+    if match is None:
+        raise BackupError("untrusted_config_layout", "Managed configuration pointer target is invalid")
+    marker_path = config_root / ".publication-incomplete"
+    if os.path.lexists(marker_path):
+        raise BackupError(
+            "configuration_publication_incomplete",
+            "Managed configuration publication is incomplete; refusing operation",
+        )
+    generations = config_root / "generations"
+    generation_dir = config_root / target
+    try:
+        generations_stat = os.lstat(generations)
+        generation_stat = os.lstat(generation_dir)
+    except OSError:
+        raise BackupError("untrusted_config_layout", "Managed configuration generation is unavailable") from None
+    for label, directory_stat in (("generations", generations_stat), ("generation", generation_stat)):
+        if (
+            stat.S_ISLNK(directory_stat.st_mode)
+            or not stat.S_ISDIR(directory_stat.st_mode)
+            or directory_stat.st_uid != expected_root_uid
+            or directory_stat.st_mode & 0o022
+        ):
+            raise BackupError("untrusted_config_layout", f"Managed configuration {label} ownership or permissions are unsafe")
+
+
+def _safe_path_ancestors(path_value: str | Path, trusted_owner: int, label: str) -> None:
+    path = Path(path_value)
+    current = Path("/")
+    for part in path.parts[1:-1]:
+        current = current / part
+        try:
+            current_stat = os.lstat(current)
+        except OSError:
+            raise BackupError("invalid_approval", f"{label} ancestor is unavailable") from None
+        if stat.S_ISLNK(current_stat.st_mode) or not stat.S_ISDIR(current_stat.st_mode):
+            raise BackupError("invalid_approval", f"{label} path contains an unsafe ancestor")
+        if current_stat.st_uid not in {0, trusted_owner}:
+            raise BackupError("invalid_approval", f"{label} ancestor ownership is unsafe")
+        if current_stat.st_mode & 0o022 and not (current_stat.st_uid == 0 and current_stat.st_mode & stat.S_ISVTX):
+            raise BackupError("invalid_approval", f"{label} ancestor permissions are unsafe")
+
+
+def _snapshot_reference_filesystem_identity(live_fd: int, snapshot_name: str) -> str:
+    parent_fd = live_fd
+    opened: list[int] = []
+    try:
+        for component in (".zfs", "snapshot", snapshot_name):
+            try:
+                child_fd = os.open(
+                    component,
+                    os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=parent_fd,
+                )
+            except OSError:
+                raise BackupError("invalid_approval", "Staging snapshot reference path is unavailable") from None
+            opened.append(child_fd)
+            parent_fd = child_fd
+        try:
+            filesystem_id, _st_dev, _st_ino = security.descriptor_filesystem_identity(parent_fd)
+        except security.ContractError:
+            raise BackupError("invalid_approval", "Staging snapshot reference filesystem identity is unavailable") from None
+        return filesystem_id
+    finally:
+        for fd in reversed(opened):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
+def _publication_snapshot_guid(policy: dict[str, Any], dataset: str, snapshot: str) -> str:
+    binary = Path(policy["zfs_path"])
+    _safe_path_ancestors(binary, 0, "Publication metadata binary")
+    try:
+        binary_stat = binary.lstat()
+        if not stat.S_ISREG(binary_stat.st_mode) or binary_stat.st_uid != 0 or binary_stat.st_mode & 0o022:
+            raise BackupError("invalid_approval", "Publication metadata binary is unsafe")
+        output = execute(
+            [str(binary), "get", "-H", "-p", "-o", "value", "guid", f"{dataset}@{snapshot}"],
+            timeout=_metadata_timeout(policy),
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
+        )
+        guid = output.decode("ascii").removesuffix("\n")
+    except (OSError, UnicodeError, CommandFailure, CommandTimeout):
+        raise BackupError("invalid_approval", "Could not verify publication snapshot GUID") from None
+    if not _GUID.fullmatch(guid):
+        raise BackupError("invalid_approval", "Publication snapshot GUID is invalid")
+    return guid
+
+
+def _verify_publication_guids(
+    policy: dict[str, Any],
+    original_dataset: str,
+    original_name: str,
+    original_guid: str,
+    staging_dataset: str,
+    staging_name: str,
+    staging_guid: str,
+    live_fd: int,
+    filesystem_id: str,
+) -> None:
+    if _publication_snapshot_guid(policy, original_dataset, original_name) != original_guid:
+        raise BackupError("invalid_approval", "Original snapshot GUID does not match the approved snapshot")
+    if (
+        _publication_snapshot_guid(policy, staging_dataset, staging_name) != staging_guid
+        or _snapshot_reference_filesystem_identity(live_fd, staging_name) != filesystem_id
+        or _publication_snapshot_guid(policy, staging_dataset, staging_name) != staging_guid
+    ):
+        raise BackupError("invalid_approval", "Pinned staging view does not match the approved snapshot GUID and filesystem")
 
 
 def _ensure_state_layout(policy: dict[str, Any]) -> None:
@@ -1924,6 +3265,11 @@ def _immutable_source_identity(snapshot: SourceIdentitySnapshot) -> tuple[Any, .
         snapshot.snapshot_name,
         snapshot.snapshot_guid,
         snapshot.snapshot_creation,
+        snapshot.staging_snapshot_name,
+        snapshot.staging_snapshot_guid,
+        snapshot.staging_filesystem_id,
+        snapshot.policy_generation,
+        snapshot.approval_scope,
     )
 
 
@@ -1980,6 +3326,23 @@ def _backup_locked(
     state["last_attempt"]["backup"] = started_at
     try:
         _persist_state_and_metrics(policy, state)
+        mountpoint = policy["source"]["mountpoint"]
+        try:
+            pin_fd = os.open(
+                mountpoint,
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+            )
+        except OSError:
+            raise BackupError("source_identity_failed", "Could not pin the approved source view") from None
+        pre_identity = verify_source_identity(
+            policy,
+            selection_file=selection_file,
+            expected_scope=mode,
+            approval_scope=mode,
+            stage="pre",
+            pin_fd=pin_fd,
+            resume_approval=resume_approval,
+        )
         repository_config = require_expected_repository(policy)
         repository_id = str(repository_config["id"])
         if resume_approval is not None and (
@@ -1989,22 +3352,6 @@ def _backup_locked(
                 "resume_binding_mismatch",
                 "Same-snapshot resumption repository binding does not match the verified repository identity",
             )
-        mountpoint = policy["source"]["mountpoint"]
-        try:
-            pin_fd = os.open(
-                mountpoint,
-                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
-            )
-        except OSError:
-            raise BackupError("source_identity_failed", "Could not pin the source mountpoint") from None
-        pre_identity = verify_source_identity(
-            policy,
-            selection_file=selection_file,
-            expected_scope=mode,
-            stage="pre",
-            pin_fd=pin_fd,
-            resume_approval=resume_approval,
-        )
         state["source_snapshot_age_seconds"] = int(pre_identity.snapshot_age_seconds or 0)
         state["source_snapshot_retention_exceeded"] = int(pre_identity.snapshot_retention_exceeded)
         paths_file = _write_ephemeral_paths(policy, pre_identity.resolved_paths)
@@ -2017,27 +3364,46 @@ def _backup_locked(
         ]
         if pre_identity.snapshot_guid is not None:
             backup_tags.append(f"zfs-snap-guid:{pre_identity.snapshot_guid}")
-        watchdog: Any = None
-        watchdog_interval: int | None = None
-        if source.capacity_check_interval_seconds > 0:
 
-            def monitor_mid_backup() -> None:
-                _verify_source_pool(policy, source, stage="monitor", timeout=_metadata_timeout(policy))
-                if pre_identity.snapshot_creation is not None:
-                    age = int(time.time()) - pre_identity.snapshot_creation
-                    state["source_snapshot_age_seconds"] = max(0, age)
-                    if age > source.snapshot_max_retention_age_seconds:
-                        state["source_snapshot_retention_exceeded"] = 1
-                        raise BackupError(
-                            "snapshot_retention_exceeded",
-                            "Source snapshot exceeded retention limit during backup; stopping gracefully without promotion",
-                        )
+        retention_expires = (
+            pre_identity.snapshot_creation + source.snapshot_max_retention_age_seconds
+            if pre_identity.snapshot_creation is not None
+            else pre_identity.approval_expires_at
+        )
+        validity_end = min(pre_identity.approval_expires_at, retention_expires)
+        validity_error = "snapshot_retention_exceeded" if retention_expires <= pre_identity.approval_expires_at else "approval_stale"
+        # Initiate the existing graceful stop early enough to allow its full cleanup window.
+        upload_started = time.monotonic()
+        validity_remaining = validity_end - time.time() - GRACEFUL_STOP_TIMEOUT_SECONDS - DESCENDANT_STOP_TIMEOUT_SECONDS
+        if validity_remaining <= 0:
+            raise BackupError(validity_error, "Source validity window cannot accommodate backup and graceful stop")
+        backup_timeout = int(policy["backup_timeout_seconds"])
+        upload_timeout = min(float(backup_timeout), validity_remaining)
+        upload_stop_at = upload_started + upload_timeout
+        last_observation = pre_identity
 
-            watchdog = monitor_mid_backup
-            watchdog_interval = source.capacity_check_interval_seconds
-        backup_kwargs: dict[str, Any] = {}
-        if watchdog is not None:
-            backup_kwargs = {"watchdog": watchdog, "watchdog_interval": watchdog_interval}
+        def monitor_mid_backup() -> None:
+            nonlocal last_observation
+            # Use an independently opened descriptor so this read can finish safely after
+            # the upload supervisor has stopped the child and closed its own descriptor.
+            runtime_identity = verify_source_identity(
+                policy,
+                selection_file=selection_file,
+                expected_scope=mode,
+                approval_scope=mode,
+                stage="monitor",
+                validate_selection=False,
+                observation_not_after=upload_stop_at,
+            )
+            last_observation = runtime_identity
+            if runtime_identity.snapshot_retention_exceeded:
+                raise BackupError(
+                    "snapshot_retention_exceeded",
+                    "Source snapshot exceeded retention limit during backup; stopping gracefully without promotion",
+                )
+            if _immutable_source_identity(runtime_identity) != _immutable_source_identity(pre_identity):
+                raise BackupError("source_changed", "Source identity changed during upload; stopping gracefully without promotion")
+
         try:
             output = run_restic(
                 policy,
@@ -2050,22 +3416,40 @@ def _backup_locked(
                 ",".join(backup_tags),
                 "--files-from-verbatim",
                 str(paths_file),
-                timeout=int(policy["backup_timeout_seconds"]),
-                **backup_kwargs,
+                timeout=upload_timeout,
+                watchdog=monitor_mid_backup,
+                watchdog_interval=source.capacity_check_interval_seconds,
+                not_after=upload_stop_at,
             )
+        except CommandTimeout:
+            if upload_timeout < backup_timeout:
+                raise BackupError(validity_error, "Backup stopped within the source validity window") from None
+            raise
         except CommandFailure as error:
             if error.returncode == 3:
                 state["partial_backup_detected"] = 1
                 raise BackupError("partial_backup", "Restic exited with status 3 (partial backup); failing closed") from None
             raise
+        finally:
+            # Only the supervising thread writes state. Discard any later observation result.
+            observed = last_observation
+            state["source_snapshot_age_seconds"] = int(observed.snapshot_age_seconds or 0)
+            state["source_snapshot_retention_exceeded"] = int(observed.snapshot_retention_exceeded)
         candidate_id, total_bytes, added_bytes = _parse_backup_output(output)
-        post_identity = verify_source_identity(
-            policy,
-            selection_file=selection_file,
-            expected_scope=mode,
-            stage="post",
-            pin_fd=pin_fd,
-        )
+        try:
+            post_identity = verify_source_identity(
+                policy,
+                selection_file=selection_file,
+                expected_scope=mode,
+                approval_scope=mode,
+                stage="post",
+                pin_fd=pin_fd,
+            )
+        except BackupError as error:
+            if error.code == "snapshot_retention_exceeded" and pre_identity.snapshot_creation is not None:
+                state["source_snapshot_age_seconds"] = max(0, int(time.time()) - pre_identity.snapshot_creation)
+                state["source_snapshot_retention_exceeded"] = 1
+            raise
         state["source_snapshot_age_seconds"] = int(post_identity.snapshot_age_seconds or 0)
         state["source_snapshot_retention_exceeded"] = int(post_identity.snapshot_retention_exceeded)
         if _immutable_source_identity(post_identity) != _immutable_source_identity(pre_identity):
@@ -2082,6 +3466,46 @@ def _backup_locked(
             pre_identity.selection_sha256,
             pre_identity.snapshot_guid,
         )
+        try:
+            promotion_identity = verify_source_identity(
+                policy,
+                selection_file=selection_file,
+                expected_scope=mode,
+                approval_scope=mode,
+                stage="post",
+                pin_fd=pin_fd,
+                validate_selection=False,
+            )
+        except BackupError as error:
+            if error.code == "snapshot_retention_exceeded" and pre_identity.snapshot_creation is not None:
+                state["source_snapshot_age_seconds"] = max(0, int(time.time()) - pre_identity.snapshot_creation)
+                state["source_snapshot_retention_exceeded"] = 1
+            raise
+        state["source_snapshot_age_seconds"] = int(promotion_identity.snapshot_age_seconds or 0)
+        state["source_snapshot_retention_exceeded"] = int(promotion_identity.snapshot_retention_exceeded)
+        if _immutable_source_identity(promotion_identity) != _immutable_source_identity(pre_identity):
+            raise BackupError(
+                "source_changed",
+                "Source identity changed before promotion; candidate snapshot was not promoted",
+            )
+        promotion_deadline_epoch = min(
+            float(promotion_identity.approval_expires_at),
+            float(pre_identity.snapshot_creation + source.snapshot_max_retention_age_seconds)
+            if pre_identity.snapshot_creation is not None
+            else float(promotion_identity.approval_expires_at),
+        )
+        promotion_remaining = promotion_deadline_epoch - time.time()
+        if promotion_remaining <= 0:
+            if pre_identity.snapshot_creation is not None and time.time() >= float(
+                pre_identity.snapshot_creation + source.snapshot_max_retention_age_seconds
+            ):
+                state["source_snapshot_age_seconds"] = max(0, int(time.time()) - pre_identity.snapshot_creation)
+                state["source_snapshot_retention_exceeded"] = 1
+                raise BackupError(
+                    "snapshot_retention_exceeded",
+                    "Source snapshot retention expired before final promotion; refusing to promote",
+                )
+            raise BackupError("approval_stale", "Staging approval expired before final promotion; refusing to promote")
         run_restic(
             policy,
             "tag",
@@ -2090,8 +3514,19 @@ def _backup_locked(
             "--remove",
             "candidate",
             candidate_id,
-            timeout=_metadata_timeout(policy),
+            timeout=min(float(_metadata_timeout(policy)), promotion_remaining),
         )
+        if time.time() >= promotion_deadline_epoch:
+            if pre_identity.snapshot_creation is not None and time.time() >= float(
+                pre_identity.snapshot_creation + source.snapshot_max_retention_age_seconds
+            ):
+                state["source_snapshot_age_seconds"] = max(0, int(time.time()) - pre_identity.snapshot_creation)
+                state["source_snapshot_retention_exceeded"] = 1
+                raise BackupError(
+                    "snapshot_retention_exceeded",
+                    "Source snapshot retention expired during final promotion",
+                )
+            raise BackupError("approval_stale", "Staging approval expired during final promotion")
         promoted_id = _query_promoted_snapshot(
             policy,
             mode,
@@ -2119,6 +3554,11 @@ def _backup_locked(
             "view_mode": pre_identity.view_mode,
             "snapshot_guid": pre_identity.snapshot_guid,
             "snapshot_creation": pre_identity.snapshot_creation,
+            "staging_snapshot_guid": pre_identity.staging_snapshot_guid,
+            "staging_snapshot_name": pre_identity.staging_snapshot_name,
+            "staging_filesystem_id": pre_identity.staging_filesystem_id,
+            "policy_generation": pre_identity.policy_generation,
+            "approval_scope": pre_identity.approval_scope,
             "resumed_snapshot_continuation": resume_approval is not None,
             "resumed_snapshot_guid": (resume_approval.snapshot_guid if resume_approval is not None else None),
             "source_identity": {
@@ -2131,6 +3571,11 @@ def _backup_locked(
                 "snapshot_name": pre_identity.snapshot_name,
                 "snapshot_guid": pre_identity.snapshot_guid,
                 "snapshot_creation": pre_identity.snapshot_creation,
+                "staging_snapshot_name": pre_identity.staging_snapshot_name,
+                "staging_snapshot_guid": pre_identity.staging_snapshot_guid,
+                "staging_filesystem_id": pre_identity.staging_filesystem_id,
+                "policy_generation": pre_identity.policy_generation,
+                "approval_scope": pre_identity.approval_scope,
             },
         }
         atomic_write_json(_receipts_dir(policy) / f"{run_id}.json", receipt, 0o600)
@@ -2332,6 +3777,8 @@ def _protected_restore_roots(policy: dict[str, Any]) -> list[str]:
     source_live_mountpoint = source.get("live_mountpoint") if isinstance(source, dict) else None
     if isinstance(source_live_mountpoint, str) and source_live_mountpoint:
         roots.append(source_live_mountpoint)
+    staging_views = source.get("staging_views", {})
+    roots.extend(path for path in staging_views.values() if isinstance(path, str))
     for key in (
         "repository_file",
         "password_file",
@@ -2340,12 +3787,13 @@ def _protected_restore_roots(policy: dict[str, Any]) -> list[str]:
         "rclone_config_file",
         "metrics_file",
         "lock_file",
+        "probe_socket",
     ):
         value = policy.get(key)
         if isinstance(value, str):
             roots.append(value)
             roots.append(str(Path(value).parent))
-    for key in ("state_dir", "cache_dir", "runtime_dir"):
+    for key in ("state_dir", "cache_dir", "runtime_dir", "approval_dir", "worker_root_dir", "_config_root"):
         value = policy.get(key)
         if isinstance(value, str):
             roots.append(value)
@@ -2356,7 +3804,8 @@ def _protected_restore_roots(policy: dict[str, Any]) -> list[str]:
     return unique_roots
 
 
-def _validate_restore_target(policy: dict[str, Any], target: Any) -> str:
+def _validate_restore_target(policy: dict[str, Any], target: Any, *, owner_uid: int | None = None) -> str:
+    owner_uid = os.geteuid() if owner_uid is None else owner_uid
     if isinstance(target, Path):
         target = str(target)
     target_value = _canonical_path(target, "restore target", code="invalid_restore_target")
@@ -2379,7 +3828,7 @@ def _validate_restore_target(policy: dict[str, Any], target: Any) -> str:
     if (
         stat.S_ISLNK(parent_stat.st_mode)
         or not stat.S_ISDIR(parent_stat.st_mode)
-        or parent_stat.st_uid != os.geteuid()
+        or parent_stat.st_uid != owner_uid
         or stat.S_IMODE(parent_stat.st_mode) & 0o077 != 0
     ):
         raise BackupError(
@@ -2406,7 +3855,7 @@ def _validate_restore_target(policy: dict[str, Any], target: Any) -> str:
         raise BackupError("invalid_restore_target", "Restore target must be an existing directory") from None
     if final_stat is None or not stat.S_ISDIR(final_stat.st_mode) or stat.S_ISLNK(final_stat.st_mode):
         raise BackupError("invalid_restore_target", "Restore target must be an existing directory")
-    if final_stat.st_uid != os.geteuid():
+    if final_stat.st_uid != owner_uid:
         raise BackupError("invalid_restore_target", "Restore target must be owned by the current effective user")
     if stat.S_IMODE(final_stat.st_mode) & 0o077 != 0:
         raise BackupError("invalid_restore_target", "Restore target must be strictly private to the current effective user")
@@ -2421,6 +3870,55 @@ def _validate_restore_target(policy: dict[str, Any], target: Any) -> str:
     except OSError:
         raise BackupError("invalid_restore_target", "Restore target is unreadable") from None
     return target_value
+
+
+def _validate_restore_bind(policy: dict[str, Any], target: str, expected_manifest: str | None = None) -> None:
+    target_path = Path(_canonical_path(target, "restore target", code="invalid_restore_target"))
+    parent = target_path.parent
+    if parent == Path("/") or any(_paths_overlap(str(parent), path) for path in _protected_restore_roots(policy)):
+        raise BackupError("invalid_restore_target", "Restore bind parent overlaps a protected path")
+    try:
+        _safe_path_ancestors(parent, MANAGED_ROOT_UID, "Restore bind parent")
+        anchor = parent.parent.lstat()
+    except (OSError, BackupError):
+        raise BackupError("invalid_restore_target", "Restore bind parent lacks trusted host ancestors") from None
+    if anchor.st_uid != MANAGED_ROOT_UID or anchor.st_mode & 0o022:
+        raise BackupError("invalid_restore_target", "Restore bind parent requires a root-owned, non-writable host anchor")
+    _validate_restore_target(policy, target, owner_uid=policy["worker_uid"])
+    if expected_manifest is not None:
+        _validate_restore_manifest_bind(policy, expected_manifest)
+
+
+def _validate_restore_manifest_bind(policy: dict[str, Any], manifest: str) -> None:
+    code = "invalid_expected_manifest"
+    manifest_path = Path(_canonical_path(manifest, "Expected manifest", code=code))
+    if any(_paths_overlap(str(manifest_path), path) for path in _protected_restore_roots(policy)):
+        raise BackupError(code, "Expected manifest overlaps a protected path")
+    try:
+        _safe_path_ancestors(manifest_path, MANAGED_ROOT_UID, "Expected manifest")
+        anchor = manifest_path.parent.lstat()
+    except (OSError, BackupError):
+        raise BackupError(code, "Expected manifest lacks trusted host ancestors") from None
+    if anchor.st_uid != MANAGED_ROOT_UID or anchor.st_mode & 0o022:
+        raise BackupError(code, "Expected manifest requires a root-owned, non-writable host parent")
+    try:
+        before = manifest_path.lstat()
+        # Inspect the inode without reading the private manifest or opening a special device.
+        descriptor = os.open(manifest_path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            pinned = os.fstat(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError:
+        raise BackupError(code, "Expected manifest is unavailable on the host") from None
+    if (
+        (pinned.st_dev, pinned.st_ino) != (before.st_dev, before.st_ino)
+        or not stat.S_ISREG(pinned.st_mode)
+        or pinned.st_nlink != 1
+        or pinned.st_uid not in {MANAGED_ROOT_UID, policy["worker_uid"]}
+        or pinned.st_mode & 0o027
+    ):
+        raise BackupError(code, "Expected manifest must be a private, single-link regular file with trusted ownership")
 
 
 def _require_promoted_snapshot(policy: dict[str, Any], snapshot_id: str) -> tuple[str, dict[str, Any]]:
@@ -2734,6 +4232,21 @@ def _build_parser() -> argparse.ArgumentParser:
     restore_verify_parser.add_argument("--expected-manifest", required=True)
     restore_verify_parser.add_argument("--representative", action="store_true")
 
+    restore_preflight_parser = subparsers.add_parser("validate-restore-bind")
+    restore_preflight_parser.add_argument("--target", required=True)
+    restore_preflight_parser.add_argument("--generation", required=True)
+    restore_preflight_parser.add_argument("--expected-manifest")
+
+    approval_parser = subparsers.add_parser("publish-approval")
+    approval_parser.add_argument("--scope", choices=("pilot", "complete"), required=True)
+    approval_parser.add_argument("--original-snapshot-name", required=True)
+    approval_parser.add_argument("--original-snapshot-guid", required=True)
+    approval_parser.add_argument("--staging-dataset", required=True)
+    approval_parser.add_argument("--staging-snapshot-name", required=True)
+    approval_parser.add_argument("--staging-snapshot-guid", required=True)
+    approval_parser.add_argument("--staging-live-mountpoint", required=True)
+    approval_parser.add_argument("--expires-at", type=int, default=None)
+
     return parser
 
 
@@ -2751,11 +4264,71 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError):
         previous_handler = None
     try:
-        lock_file, lock_wait_seconds = _read_lock_bootstrap(Path(args.config))
+        config_path = Path(args.config)
+        if args.operation in {"publish-approval", "validate-restore-bind"}:
+            _require_root_operator()
+            if config_path != MANAGED_CONFIG_PATH:
+                raise BackupError("untrusted_config_path", "Publication requires the fixed managed configuration path")
+            _validate_managed_config_ownership(config_path, MANAGED_ROOT_UID)
+            lock_file, lock_wait_seconds = _read_lock_bootstrap(
+                config_path,
+                require_layout=True,
+                required_files={"policy.json"},
+            )
+            with _operation_lock_file(lock_file, lock_wait_seconds):
+                policy = load_policy(
+                    config_path,
+                    require_layout=True,
+                    required_files=_required_generation_files(args.operation),
+                    resolve_generation_paths=True,
+                )
+                if policy.get("_trusted_owner") != MANAGED_ROOT_UID:
+                    raise BackupError("untrusted_config_layout", "Managed configuration ownership does not match the trusted root")
+                if Path(policy["lock_file"]) != lock_file:
+                    raise BackupError("lock_failed", "Host-local operation lock path changed during validation")
+                if args.operation == "validate-restore-bind":
+                    if args.generation != policy["policy_generation"]:
+                        raise BackupError("policy_generation_mismatch", "Restore launch and active generation differ")
+                    _validate_restore_bind(policy, args.target, args.expected_manifest)
+                    return 0
+                approval = publish_approval(
+                    policy,
+                    scope=args.scope,
+                    original_snapshot_name=args.original_snapshot_name,
+                    original_snapshot_guid=args.original_snapshot_guid,
+                    staging_dataset=args.staging_dataset,
+                    staging_snapshot_name=args.staging_snapshot_name,
+                    staging_snapshot_guid=args.staging_snapshot_guid,
+                    staging_live_mountpoint=args.staging_live_mountpoint,
+                    expires_at=args.expires_at,
+                    _lock_held=True,
+                )
+                print(
+                    f"OFFSITE_BACKUP_RESULT=APPROVAL_PUBLISHED SCOPE={approval['scope']} POLICY_GENERATION={approval['policy_generation']}"
+                )
+                return 0
+        if config_path != MANAGED_CONFIG_PATH:
+            raise BackupError("untrusted_config_path", "Operation requires the fixed managed configuration path")
+        _validate_managed_config_ownership(config_path, MANAGED_ROOT_UID)
+        lock_file, lock_wait_seconds = _read_lock_bootstrap(
+            config_path,
+            require_layout=True,
+            required_files={"policy.json"},
+        )
         with _operation_lock_file(lock_file, lock_wait_seconds):
-            policy = load_policy(Path(args.config))
+            policy = load_policy(
+                config_path,
+                require_layout=True,
+                required_files=_required_generation_files(args.operation),
+                resolve_generation_paths=True,
+            )
+            if policy.get("_trusted_owner") != MANAGED_ROOT_UID:
+                raise BackupError("untrusted_config_layout", "Managed configuration ownership does not match the trusted root")
             if Path(policy["lock_file"]) != lock_file:
                 raise BackupError("lock_failed", "Host-local operation lock path changed during validation")
+            verify_worker_confinement(policy)
+            _verify_managed_launch(policy, args.operation, getattr(args, "mode", None))
+            verify_policy_generation_admission(policy)
             if args.operation == "init":
                 result = init_repository(policy, args.confirm_empty_target, _lock_held=True)
                 print(f"OFFSITE_BACKUP_RESULT={result['result']} REPOSITORY_ID={result['repository_id']}")

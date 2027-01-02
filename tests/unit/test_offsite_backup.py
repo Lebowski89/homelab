@@ -3,21 +3,26 @@
 import ast
 import contextlib
 import copy
+import ctypes
 import dataclasses
+import errno
 import fcntl
 import fnmatch
 import hashlib
 import importlib.util
+import inspect
 import io
 import json
 import logging
 import os
+import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -50,6 +55,7 @@ HEX_C = "c" * 64
 POOL_NAME = "syntheticpool"
 POOL_GUID = "1000000000000001"
 DATASET = "syntheticpool/private"
+STAGING_DATASET = "syntheticpool/staging"
 REMOTE_NAME = "gdrive-offsite"
 REPOSITORY_PATH = "offsite/repo"
 REPOSITORY_ENDPOINT = f"rclone:{REMOTE_NAME}:{REPOSITORY_PATH}"
@@ -67,11 +73,37 @@ def load_controller():
     return module
 
 
+def load_probe_module():
+    spec = importlib.util.spec_from_file_location(
+        "offsite_backup_probe",
+        ROLE / "files/offsite-backup-probe.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def load_apply_helper():
     spec = importlib.util.spec_from_file_location("offsite_backup_apply_config", APPLY_HELPER)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_security():
+    spec = importlib.util.spec_from_file_location(
+        "offsite_backup_security_test",
+        ROLE / "files/offsite_backup_security.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_SECURITY = load_security()
+GENERATION = "f" * 64
+STAGING_SNAPSHOT_NAME = "offsite-backup-staging-20260101T000000Z"
+STAGING_SNAPSHOT_GUID = "3000000000000001"
 
 
 def write_text(path: Path, content: str, mode: int = 0o600) -> None:
@@ -82,6 +114,230 @@ def write_text(path: Path, content: str, mode: int = 0o600) -> None:
 
 def write_json(path: Path, value, mode: int = 0o600) -> None:
     write_text(path, json.dumps(value, indent=2) + "\n", mode)
+
+
+def real_mount_id(path: Path) -> int:
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        text = Path(f"/proc/self/fdinfo/{descriptor}").read_text()
+    finally:
+        os.close(descriptor)
+    for line in text.splitlines():
+        if line.startswith("mnt_id:"):
+            value = int(line.split(":", 1)[1].strip())
+            return value
+    raise AssertionError("mount id unavailable")
+
+
+def write_approval(env, scope: str, *, entries, mount_path: Path | None = None, **overrides):
+    mount_path = mount_path or env.mount
+    descriptor = os.open(mount_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        filesystem_id, st_dev, st_ino = _SECURITY.descriptor_filesystem_identity(descriptor)
+    finally:
+        os.close(descriptor)
+    now = int(time.time())
+    approval = {
+        "schema_version": 1,
+        "scope": scope,
+        "policy_generation": env.policy["policy_generation"],
+        "selection_sha256": selection_sha256(entries),
+        "original_snapshot_name": env.snapshot_name,
+        "original_snapshot_guid": env.snapshot_guid,
+        "staging_dataset": env.staging_dataset,
+        "staging_snapshot_name": env.staging_snapshot_name,
+        "staging_snapshot_guid": env.staging_snapshot_guid,
+        "staging_view_path": env.policy["source"]["staging_views"][scope],
+        "staging_filesystem_id": filesystem_id,
+        "staging_st_dev": st_dev,
+        "staging_root_ino": st_ino,
+        "issued_at": now - 60,
+        "expires_at": now + 1_200_000,
+    }
+    approval.update(overrides)
+    approval_dir = Path(env.policy["approval_dir"])
+    approval_dir.mkdir(parents=True, exist_ok=True)
+    approval_dir.chmod(0o750)
+    write_json(approval_dir / f"{scope}.json", approval, 0o640)
+    (approval_dir / f"{scope}.json").chmod(0o640)
+    return approval
+
+
+def write_probe_state(env, **updates):
+    state = getattr(env, "probe_state", None)
+    if state is None:
+        state = {
+            "original_guid": env.snapshot_guid,
+            "original_creation": env.snapshot_creation,
+            "staging_guid": env.staging_snapshot_guid,
+            "staging_creation": env.staging_snapshot_creation,
+            "capacity": 12,
+            "health": "ONLINE",
+            "free_bytes": 1_000_000_000_000,
+        }
+    state.update(updates)
+    env.probe_state = state
+    write_json(env.probe_state_file, state, 0o600)
+
+
+def start_fake_probe_server(env):
+    workspace = env.root
+    proc_root = workspace / "proc"
+    proc_root.mkdir(mode=0o755, exist_ok=True)
+    socket_dir = Path(env.policy["probe_socket"]).parent
+    socket_dir.mkdir(mode=0o750, parents=True, exist_ok=True)
+    ready = workspace / "probe.ready"
+    with contextlib.suppress(FileNotFoundError):
+        ready.unlink()
+    server_script = workspace / "fake_probe_server.py"
+    server_code = f"""#!{sys.executable}
+import importlib.util, json, os, signal, socket, sys
+from pathlib import Path
+
+SOCKET_PATH = {str(env.policy["probe_socket"])!r}
+POLICY_FILE = {str(env.policy_file)!r}
+APPROVAL_DIR = {str(env.policy["approval_dir"])!r}
+STATE_FILE = {str(env.probe_state_file)!r}
+READY = {str(ready)!r}
+CALLS_FILE = {str(env.root / "probe_calls.json")!r}
+SECURITY_PATH = {str(ROLE / "files/offsite_backup_security.py")!r}
+
+spec = importlib.util.spec_from_file_location('security', SECURITY_PATH)
+security = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(security)
+
+def handle(conn):
+    chunks = []
+    total = 0
+    while True:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > security.PROBE_MAX_REQUEST_BYTES:
+            raise ValueError('oversized')
+        chunks.append(chunk)
+        if b'\\n' in chunk:
+            break
+    raw = b''.join(chunks)
+    if not raw.endswith(b'\\n') or raw.count(b'\\n') != 1:
+        raise ValueError('frame')
+    request = security.validate_probe_request(security.strict_json_loads(raw[:-1], max_bytes=security.PROBE_MAX_REQUEST_BYTES))
+    policy = json.loads(Path(POLICY_FILE).read_text())
+    if request['policy_generation'] != policy['policy_generation']:
+        raise ValueError('generation')
+    approval = security.validate_approval(json.loads((Path(APPROVAL_DIR) / (request['scope'] + '.json')).read_text()))
+    state = json.loads(Path(STATE_FILE).read_text())
+    calls = json.loads(Path(CALLS_FILE).read_text()) if Path(CALLS_FILE).exists() else {{}}
+    calls[request['operation']] = calls.get(request['operation'], 0) + 1
+    Path(CALLS_FILE).write_text(json.dumps(calls))
+    if request['operation'] == 'pool_status':
+        reply = {{
+            'schema_version': 1,
+            'operation': 'pool_status',
+            'nonce': request['nonce'],
+            'policy_generation': request['policy_generation'],
+            'scope': request['scope'],
+            'target': dict(request['target']),
+            'pool': policy['source']['pool'],
+            'pool_guid': policy['source']['pool_guid'],
+            'health': state['health'],
+            'capacity_percent': int(state['capacity']),
+            'free_bytes': int(state['free_bytes']),
+        }}
+    else:
+        target = request['target']
+        kind = target['kind']
+        if kind == 'original':
+            dataset = policy['source']['dataset']
+            snapshot = approval['original_snapshot_name']
+            guid = state['original_guid']
+            creation = int(state['original_creation'])
+        else:
+            dataset = approval['staging_dataset']
+            snapshot = approval['staging_snapshot_name']
+            guid = state['staging_guid']
+            creation = int(state['staging_creation'])
+        if target['dataset'] != dataset or target['snapshot'] != snapshot:
+            raise ValueError('target')
+        reply = {{
+            'schema_version': 1,
+            'operation': 'snapshot_identity',
+            'nonce': request['nonce'],
+            'policy_generation': request['policy_generation'],
+            'scope': request['scope'],
+            'target': dict(target),
+            'dataset': dataset,
+            'snapshot': snapshot,
+            'kind': kind,
+            'snapshot_type': 'snapshot',
+            'snapshot_guid': guid,
+            'creation': creation,
+        }}
+    security.validate_probe_reply(reply)
+    conn.sendall(json.dumps(reply, separators=(',', ':'), sort_keys=True).encode() + b'\\n')
+
+path = Path(SOCKET_PATH)
+if path.exists():
+    path.unlink()
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(SOCKET_PATH)
+os.chmod(SOCKET_PATH, 0o660)
+server.listen(16)
+Path(READY).write_text(str(os.getpid()))
+while True:
+    conn, _ = server.accept()
+    try:
+        handle(conn)
+    except Exception:
+        pass
+    finally:
+        conn.close()
+"""
+    write_text(server_script, server_code, 0o700)
+    env.proc_root = proc_root
+    process = subprocess.Popen(
+        [sys.executable, str(server_script)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+    )
+    deadline = time.monotonic() + 10
+    while not ready.exists() and time.monotonic() < deadline:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate()
+            pytest.fail(f"fake probe server exited early: {stdout}\n{stderr}")
+        time.sleep(0.02)
+    if not ready.exists():
+        process.kill()
+        process.communicate()
+        pytest.fail("fake probe server did not become ready")
+    pid = int(ready.read_text())
+    attr_dir = proc_root / str(pid) / "attr"
+    attr_dir.mkdir(parents=True, exist_ok=True)
+    (attr_dir / "current").write_text("system_u:system_r:offsite_backup_probe_t:s0")
+    env.probe_process = process
+    env.probe_pid = pid
+    _FAKE_PROBE_PROCESSES.append(process)
+    return process
+
+
+def stop_fake_probe_server(env):
+    process = getattr(env, "probe_process", None)
+    if process is None:
+        return
+    if process.poll() is None:
+        process.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+    for stream in (process.stdout, process.stderr):
+        if stream is not None:
+            with contextlib.suppress(Exception):
+                stream.close()
 
 
 def build_environment(
@@ -104,15 +360,16 @@ def build_environment(
     tmp_path.mkdir(parents=True, exist_ok=True)
     mount = tmp_path / "source_mount"
     mount.mkdir()
-    approved = mount / "approved_dir"
-    (approved / "nested").mkdir(parents=True)
-    if mount_file_contents:
-        (approved / "doc.txt").write_text(DOC_CONTENT)
-        (approved / "nested" / "photo.bin").write_text(PHOTO_CONTENT)
+    all_entries = set(selection_entries) | set(pilot_selection_entries or selection_entries)
+    if "approved_dir" in all_entries:
+        approved = mount / "approved_dir"
+        approved.mkdir()
+        (approved / "nested").mkdir(parents=True)
+        if mount_file_contents:
+            (approved / "doc.txt").write_text(DOC_CONTENT)
+            (approved / "nested" / "photo.bin").write_text(PHOTO_CONTENT)
+    if "standalone.txt" in all_entries and (mount_file_contents or not (mount / "standalone.txt").exists()):
         (mount / "standalone.txt").write_text(STANDALONE_CONTENT)
-        unselected = mount / "unselected_private"
-        unselected.mkdir()
-        (unselected / "secret.txt").write_text(UNSELECTED_SENTINEL)
     config_dir = tmp_path / "etc_offsite"
     config_dir.mkdir(mode=0o750)
     lock_dir = tmp_path / "var_offsite_lock"
@@ -156,8 +413,14 @@ def build_environment(
     snapshot_name = "offsite-backup-20260101T000000Z"
     snapshot_guid = "2000000000000001"
     snapshot_creation = int(time.time()) - 60
+    mount_id = real_mount_id(mount)
     mountinfo = tmp_path / "mountinfo"
-    mountinfo.write_text(f"4242 1 0:50 / {mount} ro,relatime shared:1 - zfs {source_dataset}@{snapshot_name} ro,noatime\n")
+    mountinfo.write_text(f"{mount_id} 1 0:50 / {mount} ro,relatime shared:1 - zfs {STAGING_DATASET}@{STAGING_SNAPSHOT_NAME} ro,noatime\n")
+    approval_dir = config_dir / "approvals"
+    approval_dir.mkdir(mode=0o750)
+    staging_root = tmp_path / "staging_views"
+    (staging_root / "complete").mkdir(parents=True)
+    (staging_root / "pilot").mkdir(parents=True)
     policy = {
         "schema_version": 1,
         "repository_file": str(repository_file),
@@ -175,6 +438,16 @@ def build_environment(
         "rclone_path": "/usr/bin/rclone",
         "zpool_path": str(tmp_path / "bin" / "zpool"),
         "zfs_path": str(tmp_path / "bin" / "zfs"),
+        "policy_generation": GENERATION,
+        "probe_socket": str(tmp_path / "run_probe" / "probe.sock"),
+        "probe_uid": os.getuid() + 1,
+        "worker_uid": os.getuid(),
+        "unit_prefix": "offsite-backup",
+        "probe_listener_uid": os.getuid(),
+        "approval_dir": str(approval_dir),
+        "selinux_worker_domain": "offsite_backup_worker_t",
+        "selinux_probe_domain": "offsite_backup_probe_t",
+        "selinux_listener_domain": "offsite_backup_listener_test_t",
         "snapshot_host": "offsite-backup",
         "expected_repository_id": expected_repository_id,
         "source": {
@@ -184,6 +457,10 @@ def build_environment(
             "mountpoint": str(mount),
             "view_mode": "snapshot_view",
             "live_mountpoint": "",
+            "staging_views": {
+                "pilot": str(staging_root / "pilot"),
+                "complete": str(staging_root / "complete"),
+            },
             "snapshot_name_pattern": "^offsite-backup-[0-9]{8}T[0-9]{6}Z$",
             "snapshot_max_start_age_seconds": 86400,
             "snapshot_max_retention_age_seconds": 604800,
@@ -207,7 +484,7 @@ def build_environment(
     }
     policy_file = tmp_path / "policy.json"
     write_json(policy_file, policy)
-    return SimpleNamespace(
+    env = SimpleNamespace(
         root=tmp_path,
         mount=mount,
         config_dir=config_dir,
@@ -216,6 +493,11 @@ def build_environment(
         snapshot_name=snapshot_name,
         snapshot_guid=snapshot_guid,
         snapshot_creation=snapshot_creation,
+        staging_dataset=STAGING_DATASET,
+        staging_snapshot_name=STAGING_SNAPSHOT_NAME,
+        staging_snapshot_guid=STAGING_SNAPSHOT_GUID,
+        staging_snapshot_creation=snapshot_creation + 30,
+        mount_id=mount_id,
         state_dir=state_dir,
         cache_dir=cache_dir,
         runtime_dir=runtime_dir,
@@ -231,63 +513,132 @@ def build_environment(
         mountinfo=mountinfo,
         policy=policy,
         policy_file=policy_file,
+        probe_state_file=tmp_path / "probe_state.json",
+        probe_state=None,
+        proc_root=tmp_path / "proc",
     )
+    env.probe_state = {
+        "original_guid": env.snapshot_guid,
+        "original_creation": env.snapshot_creation,
+        "staging_guid": env.staging_snapshot_guid,
+        "staging_creation": env.staging_snapshot_creation,
+        "capacity": 12,
+        "health": "ONLINE",
+        "free_bytes": 1_000_000_000_000,
+    }
+    write_probe_state(env)
+    write_approval(env, "complete", entries=selection_entries)
+    write_approval(env, "pilot", entries=pilot_selection_entries)
+    return env
 
 
-def install_zpool_execute(
-    controller,
-    monkeypatch,
-    policy_env,
-    *,
-    response=None,
-    zfs_response=None,
-    error=None,
-):
+def _decode_pool_response(env, response):
+    text = response.decode("utf-8") if isinstance(response, bytes) else str(response)
+    lines = [line for line in text.splitlines() if line]
+    assert len(lines) == 1
+    fields = lines[0].split("\t")
+    assert len(fields) == 5
+    name, guid, health, capacity, free = fields
+    if capacity.endswith("%"):
+        capacity = capacity[:-1]
+    return {
+        "schema_version": 1,
+        "operation": "pool_status",
+        "nonce": "0" * 64,
+        "policy_generation": env.policy["policy_generation"],
+        "scope": "complete",
+        "target": {"pool": env.policy["source"]["pool"]},
+        "pool": name,
+        "pool_guid": guid,
+        "health": health,
+        "capacity_percent": int(capacity),
+        "free_bytes": int(free),
+    }
+
+
+def install_identity_probe(controller, monkeypatch, env, *, response=None, zfs_response=None, error=None):
     calls = []
 
-    def fake_execute(argv, *, timeout, env=None):
-        calls.append((list(argv), timeout, dict(env or {})))
+    def fake_query(policy, operation, target, *, scope, timeout=None):
+        calls.append((operation, dict(target), scope, timeout))
         if error is not None:
             raise error
-        source = policy_env.policy["source"]
-        assert env is not None
-        assert env.get("RCLONE_CONFIG") == policy_env.policy["rclone_config_file"]
-        assert env.get("RESTIC_CACHE_DIR") == policy_env.policy["cache_dir"]
-        assert timeout == policy_env.policy["probe_timeout_seconds"]
-        if argv[0] == policy_env.policy["zpool_path"]:
-            assert argv[1:] == [
-                "list",
-                "-H",
-                "-p",
-                "-o",
-                "name,guid,health,cap,free",
-                source["pool"],
-            ]
+        if operation == "pool_status":
             if response is not None:
-                return response
-            return f"{source['pool']}\t{source['pool_guid']}\tONLINE\t12%\t1000000000000\n".encode()
-        if argv[0] == policy_env.policy["zfs_path"]:
-            snapshot_name = policy_env.snapshot_name
-            assert argv[1:] == [
-                "get",
-                "-H",
-                "-p",
-                "-o",
-                "property,value",
-                "type,guid,creation",
-                f"{source['dataset']}@{snapshot_name}",
-            ]
+                reply = _decode_pool_response(env, response)
+            else:
+                reply = {
+                    "schema_version": 1,
+                    "operation": "pool_status",
+                    "nonce": "0" * 64,
+                    "policy_generation": policy["policy_generation"],
+                    "scope": scope,
+                    "target": dict(target),
+                    "pool": env.policy["source"]["pool"],
+                    "pool_guid": env.policy["source"]["pool_guid"],
+                    "health": "ONLINE",
+                    "capacity_percent": 12,
+                    "free_bytes": 1_000_000_000_000,
+                }
+            reply["scope"] = scope
+            reply["target"] = dict(target)
+            reply["nonce"] = "0" * 64
+            reply["policy_generation"] = policy["policy_generation"]
+            return reply
+        if operation == "snapshot_identity":
+            kind = target["kind"]
             if zfs_response is not None:
-                return zfs_response
-            return (f"type\tsnapshot\nguid\t{policy_env.snapshot_guid}\ncreation\t{policy_env.snapshot_creation}\n").encode()
-        raise AssertionError(f"Unexpected execute invocation: {argv}")
+                text = zfs_response.decode("utf-8") if isinstance(zfs_response, bytes) else str(zfs_response)
+                props = dict(line.split("\t", 1) for line in text.splitlines() if line)
+                guid = props.get("guid", "")
+                creation = int(props.get("creation", "0"))
+                snapshot_type = props.get("type", "snapshot")
+            elif kind == "original":
+                guid = env.snapshot_guid
+                creation = env.snapshot_creation
+                snapshot_type = "snapshot"
+            else:
+                guid = env.staging_snapshot_guid
+                creation = env.staging_snapshot_creation
+                snapshot_type = "snapshot"
+            return {
+                "schema_version": 1,
+                "operation": "snapshot_identity",
+                "nonce": "0" * 64,
+                "policy_generation": policy["policy_generation"],
+                "scope": scope,
+                "target": dict(target),
+                "dataset": target["dataset"],
+                "snapshot": target["snapshot"],
+                "kind": kind,
+                "snapshot_type": snapshot_type,
+                "snapshot_guid": guid,
+                "creation": creation,
+            }
+        raise AssertionError(f"Unexpected probe operation: {operation}")
 
-    monkeypatch.setattr(controller, "execute", fake_execute)
+    monkeypatch.setattr(controller, "query_metadata_probe", fake_query)
+
+    def fake_fd_mount_id(fd):
+        try:
+            entries = controller.parse_mountinfo(Path(controller.MOUNTINFO_PATH).read_text())
+            matches = [entry for entry in entries if entry.mount_point == env.policy["source"]["mountpoint"]]
+            if len(matches) == 1:
+                return matches[0].mount_id
+        except OSError:
+            pass
+        raise controller.BackupError("source_identity_failed", "Pinned descriptor mount identity is unavailable")
+
+    monkeypatch.setattr(controller, "_fd_mount_id", fake_fd_mount_id)
     return calls
 
 
+def install_zpool_execute(controller, monkeypatch, policy_env, **kwargs):
+    return install_identity_probe(controller, monkeypatch, policy_env, **kwargs)
+
+
 def install_identity_execute(controller, monkeypatch, env, **kwargs):
-    calls = install_zpool_execute(controller, monkeypatch, env, **kwargs)
+    calls = install_identity_probe(controller, monkeypatch, env, **kwargs)
     monkeypatch.setattr(controller, "MOUNTINFO_PATH", env.mountinfo)
     return calls
 
@@ -608,8 +959,45 @@ def render_jinja_literal(template, **context):
 
 
 @pytest.fixture
-def controller():
-    return load_controller()
+def controller(tmp_path_factory, monkeypatch):
+    module = load_controller()
+    synthetic = tmp_path_factory.mktemp("controller-selinux")
+    enforce = synthetic / "enforce"
+    enforce.write_text("1")
+    context = synthetic / "current"
+    context.write_text("system_u:system_r:offsite_backup_worker_t:s0")
+    monkeypatch.setattr(module, "SELINUX_ENFORCE_PATH", enforce)
+    monkeypatch.setattr(module, "SELF_SELINUX_CONTEXT_PATH", context)
+    monkeypatch.setattr(
+        module,
+        "_peer_selinux_context",
+        lambda connection: "system_u:system_r:offsite_backup_listener_test_t:s0",
+    )
+    monkeypatch.setenv(module.POLICY_GENERATION_ENV, GENERATION)
+    return module
+
+
+_FAKE_PROBE_PROCESSES = []
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_fake_probe_processes():
+    _FAKE_PROBE_PROCESSES.clear()
+    yield
+    for process in list(_FAKE_PROBE_PROCESSES):
+        if process.poll() is None:
+            process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=5)
+            if process.poll() is None:
+                process.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=5)
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                with contextlib.suppress(Exception):
+                    stream.close()
+    _FAKE_PROBE_PROCESSES.clear()
 
 
 def test_clean_environment_exposes_writable_home_and_xdg_paths(tmp_path, controller):
@@ -638,7 +1026,7 @@ def test_verify_source_identity_accepts_selected_directory_and_file(tmp_path, co
     assert snapshot.pool_guid == POOL_GUID
     assert snapshot.dataset == DATASET
     assert snapshot.mountpoint == str(env.mount)
-    assert snapshot.mount_id == 4242
+    assert snapshot.mount_id == env.mount_id
     assert snapshot.mount_root == "/"
     assert snapshot.mountpoint_ino == os.lstat(env.mount).st_ino
     assert snapshot.st_dev == os.lstat(env.mount).st_dev
@@ -703,7 +1091,7 @@ def test_phase1rocky_is_rejected_unconditionally_in_controller_and_ansible(tmp_p
 def test_verify_source_identity_rejects_wrong_dataset_or_fstype(tmp_path, controller, monkeypatch, fstype, source):
     env = build_environment(tmp_path)
     install_identity_execute(controller, monkeypatch, env)
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - {fstype} {source} ro,noatime\n")
+    env.mountinfo.write_text(f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - {fstype} {source} ro,noatime\n")
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
     assert error.value.code == "source_identity_mismatch"
@@ -712,7 +1100,9 @@ def test_verify_source_identity_rejects_wrong_dataset_or_fstype(tmp_path, contro
 def test_verify_source_identity_rejects_bind_mounted_subtree_mount_root(tmp_path, controller, monkeypatch):
     env = build_environment(tmp_path)
     install_identity_execute(controller, monkeypatch, env)
-    env.mountinfo.write_text(f"4242 1 0:50 /subdir {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
+    env.mountinfo.write_text(
+        f"{env.mount_id} 1 0:50 /subdir {env.mount} ro,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+    )
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
     assert error.value.code == "source_identity_mismatch"
@@ -723,7 +1113,9 @@ def test_verify_source_identity_rejects_symlink_mountpoint_and_ancestor(tmp_path
     link_mount = tmp_path / "symlink_mount"
     link_mount.symlink_to(env.mount, target_is_directory=True)
     env.policy["source"]["mountpoint"] = str(link_mount)
-    env.mountinfo.write_text(f"4242 1 0:50 / {link_mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
+    env.mountinfo.write_text(
+        f"{env.mount_id} 1 0:50 / {link_mount} ro,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+    )
     install_identity_execute(controller, monkeypatch, env)
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
@@ -740,10 +1132,11 @@ def test_verify_source_identity_rejects_symlink_mountpoint_and_ancestor(tmp_path
     env2.mount = nested
     env2.policy["source"]["mountpoint"] = str(link_parent / "nested")
     env2.mountinfo.write_text(
-        f"4242 1 0:50 / {link_parent / 'nested'} ro,relatime shared:1 - zfs {DATASET}@{env2.snapshot_name} ro,noatime\n"
+        f"{env.mount_id} 1 0:50 / {link_parent / 'nested'} ro,relatime shared:1 - zfs {env2.staging_dataset}@{env2.staging_snapshot_name} ro,noatime\n"
     )
     env2.selection_file.write_text(json.dumps({"version": 1, "entries": ["standalone.txt"]}))
     env2.selection_file.chmod(0o640)
+    write_approval(env2, "complete", entries=("standalone.txt",))
     install_identity_execute(controller, monkeypatch, env2)
     with pytest.raises(controller.BackupError) as error2:
         controller.verify_source_identity(env2.policy)
@@ -751,18 +1144,21 @@ def test_verify_source_identity_rejects_symlink_mountpoint_and_ancestor(tmp_path
 
 
 def test_selection_rejects_symlink_entry_and_escaping_symlinks(tmp_path, controller, monkeypatch):
-    env = build_environment(tmp_path)
+    env = build_environment(tmp_path, selection_entries=("approved_dir",))
     install_identity_execute(controller, monkeypatch, env)
 
     link_file = env.mount / "linked.txt"
     link_file.symlink_to("approved_dir/doc.txt")
     write_text(env.selection_file, json.dumps({"version": 1, "entries": ["linked.txt"]}), 0o640)
+    write_approval(env, "complete", entries=("linked.txt",))
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
     assert error.value.code == "invalid_selection"
     assert "approved_dir" not in str(error.value)
+    link_file.unlink()
 
     write_text(env.selection_file, json.dumps({"version": 1, "entries": ["approved_dir"]}), 0o640)
+    write_approval(env, "complete", entries=("approved_dir",))
     absolute_link = env.mount / "approved_dir" / "absolute_link"
     absolute_link.symlink_to(env.mount / "standalone.txt")
     with pytest.raises(controller.BackupError) as absolute_error:
@@ -795,26 +1191,27 @@ def test_verify_source_identity_rejects_nested_mount_entry_and_device_change(tmp
     install_identity_execute(controller, monkeypatch, env)
     child_mount = env.mount / "approved_dir"
     env.mountinfo.write_text(
-        f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n"
-        f"4343 4242 0:51 / {child_mount} ro,relatime - zfs {DATASET}/child ro,noatime\n"
+        f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+        f"{env.mount_id + 1} {env.mount_id} 0:51 / {child_mount} ro,relatime - zfs {DATASET}/child ro,noatime\n"
     )
     with pytest.raises(controller.BackupError) as error:
         controller.verify_source_identity(env.policy)
     assert error.value.code == "source_identity_mismatch"
 
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
-    real_lstat = os.lstat
-    target_child = env.mount / "approved_dir" / "doc.txt"
+    env.mountinfo.write_text(
+        f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+    )
+    real_stat = os.stat
 
-    def altered_lstat(path, *args, **kwargs):
-        result = real_lstat(path, *args, **kwargs)
-        if Path(path) == target_child:
+    def altered_stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if path == "doc.txt" and "dir_fd" in kwargs:
             values = list(result)
             values[2] = result.st_dev + 1
             return os.stat_result(values)
         return result
 
-    monkeypatch.setattr(controller.os, "lstat", altered_lstat)
+    monkeypatch.setattr(controller.os, "stat", altered_stat)
     with pytest.raises(controller.BackupError) as device_error:
         controller.verify_source_identity(env.policy)
     assert device_error.value.code == "invalid_selection"
@@ -867,7 +1264,7 @@ def test_post_backup_snapshot_guid_or_pin_mismatch_fails_closed_without_promotio
     fake = FakeRestic(env)
     monkeypatch.setattr(controller, "run_restic", fake)
     if scenario == "snapshot_guid":
-        expected_code = "source_changed"
+        expected_code = "source_identity_mismatch"
 
         def rotate_guid(fake_obj):
             env.snapshot_guid = "2000000000000002"
@@ -900,9 +1297,11 @@ def test_post_backup_snapshot_guid_or_pin_mismatch_fails_closed_without_promotio
     assert not list(controller._receipts_dir(env.policy).glob("*.json"))
 
 
-def test_multiday_initial_seeding_succeeds_past_start_age_and_records_retention_metric(tmp_path, controller, monkeypatch):
+def test_multiday_initial_seeding_past_start_age_blocks_promotion_after_retention_expiry(tmp_path, controller, monkeypatch):
     env = build_environment(tmp_path)
     install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
     clock = {"now": float(int(time.time()))}
     fake_clock = SimpleNamespace(
         time=lambda: clock["now"],
@@ -917,16 +1316,18 @@ def test_multiday_initial_seeding_succeeds_past_start_age_and_records_retention_
 
     fake.backup_callback = advance_clock
     monkeypatch.setattr(controller, "run_restic", fake)
-    result = controller.backup(env.policy, "complete")
-    assert result == HEX_C
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(env.policy, "complete")
+    assert error.value.code == "snapshot_retention_exceeded"
     state = read_recovery_state(controller, env)
-    assert state["last_run_success"]["backup"] == 1
+    assert state["last_run_success"]["backup"] == 0
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
     assert state["source_snapshot_age_seconds"] >= 700000
     assert state["source_snapshot_retention_exceeded"] == 1
     metrics = parse_metrics(env.metrics_file.read_text())
     assert metrics["offsite_backup_source_snapshot_age_seconds"] >= 700000
     assert metrics["offsite_backup_source_snapshot_retention_exceeded"] == 1
-    assert len(fake.operation_calls("tag")) == 1
+    assert fake.operation_calls("tag") == []
 
 
 def test_backup_start_age_fails_closed_and_explicit_same_snapshot_resumption_succeeds(tmp_path, controller, monkeypatch):
@@ -981,7 +1382,7 @@ def test_backup_start_age_fails_closed_and_explicit_same_snapshot_resumption_suc
         ("wrong_repository", "resume_binding_mismatch"),
         ("wrong_snapshot_guid", "resume_binding_mismatch"),
         ("wrong_selection", "resume_binding_mismatch"),
-        ("live_dataset", "invalid_resume_approval"),
+        ("live_dataset", "invalid_policy"),
         ("beyond_retention", "snapshot_stale"),
         ("capacity_exceeded", "pool_capacity_exceeded"),
     ],
@@ -1009,7 +1410,7 @@ def test_explicit_resumption_rejects_invalid_unbound_or_unsafe_approval(tmp_path
         kwargs["resume_selection_sha256"] = HEX_C
     elif scenario == "live_dataset":
         env.policy["source"]["view_mode"] = "live_dataset"
-        env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
+        env.mountinfo.write_text(f"{env.mount_id} 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
     elif scenario == "beyond_retention":
         env.snapshot_creation = int(time.time()) - 700000
     elif scenario == "capacity_exceeded":
@@ -1033,6 +1434,41 @@ def test_explicit_resumption_rejects_invalid_unbound_or_unsafe_approval(tmp_path
 
 
 @pytest.mark.parametrize("scenario", ["capacity", "free", "health", "retention"])
+def _probe_reply_pool(policy, env, scope, target, *, capacity=12, health="ONLINE", free=1_000_000_000_000):
+    return {
+        "schema_version": 1,
+        "operation": "pool_status",
+        "nonce": "0" * 64,
+        "policy_generation": policy["policy_generation"],
+        "scope": scope,
+        "target": dict(target),
+        "pool": env.policy["source"]["pool"],
+        "pool_guid": env.policy["source"]["pool_guid"],
+        "health": health,
+        "capacity_percent": capacity,
+        "free_bytes": free,
+    }
+
+
+def _probe_reply_snapshot(policy, env, scope, target):
+    kind = target["kind"]
+    return {
+        "schema_version": 1,
+        "operation": "snapshot_identity",
+        "nonce": "0" * 64,
+        "policy_generation": policy["policy_generation"],
+        "scope": scope,
+        "target": dict(target),
+        "dataset": target["dataset"],
+        "snapshot": target["snapshot"],
+        "kind": kind,
+        "snapshot_type": "snapshot",
+        "snapshot_guid": env.snapshot_guid if kind == "original" else env.staging_snapshot_guid,
+        "creation": env.snapshot_creation if kind == "original" else env.staging_snapshot_creation,
+    }
+
+
+@pytest.mark.parametrize("scenario", ["capacity", "free", "health", "retention", "probe_loss", "identity"])
 def test_mid_backup_watchdog_stops_and_fails_closed_on_pool_or_retention_breach(tmp_path, controller, monkeypatch, scenario):
     env = build_environment(tmp_path)
     if scenario == "free":
@@ -1047,28 +1483,26 @@ def test_mid_backup_watchdog_stops_and_fails_closed_on_pool_or_retention_breach(
         )
     prior = prior_recovery_state(controller)
     seed_recovery_state(controller, env, prior)
-    zpool_calls = []
-    outer_env = env
+    install_identity_execute(controller, monkeypatch, env)
+    pool_calls = []
 
-    def fake_execute(argv, *, timeout, env=None):
-        assert env is not None
-        if argv[0] == outer_env.policy["zpool_path"]:
-            zpool_calls.append(timeout)
-            if len(zpool_calls) == 1:
-                return f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t12%\t1000000000000\n".encode()
+    def fake_query(policy, operation, target, *, scope, timeout=None):
+        if operation == "pool_status":
+            pool_calls.append(timeout)
+            if len(pool_calls) == 1:
+                return _probe_reply_pool(policy, env, scope, target)
+            if scenario == "probe_loss":
+                raise controller.BackupError("metadata_probe_unavailable", "probe connection lost")
             if scenario == "capacity":
-                return f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t85%\t1000000000000\n".encode()
+                return _probe_reply_pool(policy, env, scope, target, capacity=85)
             if scenario == "free":
-                return f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t12%\t1000000\n".encode()
+                return _probe_reply_pool(policy, env, scope, target, free=1_000_000)
             if scenario == "health":
-                return f"{POOL_NAME}\t{POOL_GUID}\tDEGRADED\t12%\t1000000000000\n".encode()
-            return f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t12%\t1000000000000\n".encode()
-        if argv[0] == outer_env.policy["zfs_path"]:
-            return (f"type\tsnapshot\nguid\t{outer_env.snapshot_guid}\ncreation\t{outer_env.snapshot_creation}\n").encode()
-        raise AssertionError(f"Unexpected execute invocation: {argv}")
+                return _probe_reply_pool(policy, env, scope, target, health="DEGRADED")
+            return _probe_reply_pool(policy, env, scope, target)
+        return _probe_reply_snapshot(policy, env, scope, target)
 
-    monkeypatch.setattr(controller, "execute", fake_execute)
-    monkeypatch.setattr(controller, "MOUNTINFO_PATH", env.mountinfo)
+    monkeypatch.setattr(controller, "query_metadata_probe", fake_query)
     real_open = os.open
     mount_fds = []
 
@@ -1086,6 +1520,8 @@ def test_mid_backup_watchdog_stops_and_fails_closed_on_pool_or_retention_breach(
         assert fake_obj.backup_watchdog_interval == 900
         if scenario == "retention":
             clock["now"] += 700000
+        if scenario == "identity":
+            env.snapshot_guid = "2000000000000002"
         fake_obj.backup_watchdog()
 
     fake.backup_callback = trigger_mid_backup_watchdog
@@ -1095,11 +1531,13 @@ def test_mid_backup_watchdog_stops_and_fails_closed_on_pool_or_retention_breach(
         "free": "pool_capacity_exceeded",
         "health": "source_identity_mismatch",
         "retention": "snapshot_retention_exceeded",
+        "probe_loss": "source_identity_failed",
+        "identity": "source_identity_mismatch",
     }
     with pytest.raises(controller.BackupError) as error:
         controller.backup(env.policy, "complete")
     assert error.value.code == expected_codes[scenario]
-    assert len(zpool_calls) >= 2
+    assert len(pool_calls) >= 2
     assert fake.operation_calls("tag") == []
     state = read_recovery_state(controller, env)
     assert state["last_complete_backup"] == prior["last_complete_backup"]
@@ -1132,28 +1570,24 @@ def test_post_backup_pool_capacity_breach_fails_closed_without_promotion(tmp_pat
     env = build_environment(tmp_path)
     prior = prior_recovery_state(controller)
     seed_recovery_state(controller, env, prior)
-    zpool_calls = []
-    outer_env = env
+    install_identity_execute(controller, monkeypatch, env)
+    pool_calls = []
 
-    def fake_execute(argv, *, timeout, env=None):
-        assert env is not None
-        if argv[0] == outer_env.policy["zpool_path"]:
-            zpool_calls.append(timeout)
-            if len(zpool_calls) == 1:
-                return f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t12%\t1000000000000\n".encode()
-            return f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t85%\t1000000000000\n".encode()
-        if argv[0] == outer_env.policy["zfs_path"]:
-            return (f"type\tsnapshot\nguid\t{outer_env.snapshot_guid}\ncreation\t{outer_env.snapshot_creation}\n").encode()
-        raise AssertionError(f"Unexpected execute invocation: {argv}")
+    def fake_query(policy, operation, target, *, scope, timeout=None):
+        if operation == "pool_status":
+            pool_calls.append(timeout)
+            if len(pool_calls) == 1:
+                return _probe_reply_pool(policy, env, scope, target)
+            return _probe_reply_pool(policy, env, scope, target, capacity=85)
+        return _probe_reply_snapshot(policy, env, scope, target)
 
-    monkeypatch.setattr(controller, "execute", fake_execute)
-    monkeypatch.setattr(controller, "MOUNTINFO_PATH", env.mountinfo)
+    monkeypatch.setattr(controller, "query_metadata_probe", fake_query)
     fake = FakeRestic(env)
     monkeypatch.setattr(controller, "run_restic", fake)
     with pytest.raises(controller.BackupError) as error:
         controller.backup(env.policy, "complete")
     assert error.value.code == "pool_capacity_exceeded"
-    assert len(zpool_calls) == 2
+    assert len(pool_calls) == 2
     assert fake.operation_calls("tag") == []
     state = read_recovery_state(controller, env)
     assert state["last_complete_backup"] == prior["last_complete_backup"]
@@ -1175,30 +1609,34 @@ def test_snapshot_view_enforces_read_only_snapshot_freshness_and_capacity(tmp_pa
     assert snapshot.snapshot_age_seconds is not None and snapshot.snapshot_age_seconds >= 0
     assert snapshot.snapshot_retention_exceeded is False
 
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
+    env.mountinfo.write_text(
+        f"{env.mount_id} 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+    )
     with pytest.raises(controller.BackupError) as writable:
         controller.verify_source_identity(env.policy)
     assert writable.value.code == "source_not_read_only"
 
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET} ro,noatime\n")
+    env.mountinfo.write_text(f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET} ro,noatime\n")
     with pytest.raises(controller.BackupError) as live:
         controller.verify_source_identity(env.policy)
     assert live.value.code == "source_identity_mismatch"
 
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@unexpected ro,noatime\n")
+    env.mountinfo.write_text(f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@unexpected ro,noatime\n")
     with pytest.raises(controller.BackupError) as name_error:
         controller.verify_source_identity(env.policy)
     assert name_error.value.code == "snapshot_name_invalid"
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n")
+    env.mountinfo.write_text(
+        f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+    )
 
     now = int(time.time())
     env.snapshot_creation = now - 700000
     with pytest.raises(controller.BackupError) as stale:
         controller.verify_source_identity(env.policy, stage="pre")
     assert stale.value.code == "snapshot_stale"
-    stale_post = controller.verify_source_identity(env.policy, stage="post")
-    assert stale_post.snapshot_retention_exceeded is True
-    assert stale_post.snapshot_age_seconds >= 700000
+    with pytest.raises(controller.BackupError) as stale_post:
+        controller.verify_source_identity(env.policy, stage="post")
+    assert stale_post.value.code == "snapshot_retention_exceeded"
 
     env.snapshot_creation = now + 120
     with pytest.raises(controller.BackupError) as clock_error:
@@ -1233,17 +1671,15 @@ def test_snapshot_view_enforces_read_only_snapshot_freshness_and_capacity(tmp_pa
     assert free_floor.value.code == "pool_capacity_exceeded"
 
 
-def test_live_dataset_mode_preserves_legacy_identity_checks_without_snapshot_probe(tmp_path, controller, monkeypatch):
+def test_live_dataset_mode_is_rejected_for_managed_sources(tmp_path, controller):
     env = build_environment(tmp_path)
     env.policy["source"]["view_mode"] = "live_dataset"
-    env.mountinfo.write_text(f"4242 1 0:50 / {env.mount} rw,relatime shared:1 - zfs {DATASET} rw,noatime\n")
-    calls = install_identity_execute(controller, monkeypatch, env)
-    snapshot = controller.verify_source_identity(env.policy)
-    assert snapshot.view_mode == "live_dataset"
-    assert snapshot.snapshot_name is None and snapshot.snapshot_guid is None
-    assert snapshot.snapshot_creation is None and snapshot.snapshot_age_seconds is None
-    assert snapshot.snapshot_retention_exceeded is False
-    assert all(call[0][0] == env.policy["zpool_path"] for call in calls)
+    with pytest.raises(controller.BackupError) as error:
+        controller.validate_policy(env.policy)
+    assert error.value.code == "invalid_policy"
+    with pytest.raises(controller.BackupError) as verify_error:
+        controller.verify_source_identity(env.policy)
+    assert verify_error.value.code == "invalid_policy"
 
 
 def test_candidate_and_promoted_snapshot_require_snapshot_guid_tag(tmp_path, controller, monkeypatch):
@@ -1488,17 +1924,18 @@ def test_controller_lock_requires_existing_root_safe_lock_file_and_validates_ins
         os.close(holder)
 
 
-def test_main_acquires_lock_before_repository_policy_validation(tmp_path, controller, caplog):
+def test_main_acquires_lock_before_repository_policy_validation(tmp_path, controller, caplog, monkeypatch):
     env = build_environment(tmp_path)
     env.policy["lock_wait_seconds"] = 0
     env.policy["repository_file"] = str(tmp_path / "missing_repository_file")
     write_json(env.policy_file, env.policy)
+    managed_policy = install_managed_runtime(controller, monkeypatch, env)
     holder = os.open(env.lock_file, os.O_RDWR)
     try:
         fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
         caplog.clear()
         with caplog.at_level(logging.ERROR):
-            assert controller.main(["--config", str(env.policy_file), "check"]) == 1
+            assert controller.main(["--config", str(managed_policy), "check"]) == 1
         assert "lock_timeout" in caplog.text
         assert "invalid_policy" not in caplog.text
         assert not controller._recovery_state_path(env.policy).exists()
@@ -1511,19 +1948,18 @@ def test_main_fails_closed_when_lock_path_changes_after_lock_bootstrap(tmp_path,
     env = build_environment(tmp_path)
     drift_lock = env.lock_dir / "drifted.lock"
     write_text(drift_lock, "", 0o660)
-    original_bootstrap = controller._read_lock_bootstrap
+    managed_policy = install_managed_runtime(controller, monkeypatch, env)
+    original_load = controller.load_policy
 
-    def drifting_bootstrap(config_path):
-        result = original_bootstrap(config_path)
-        policy = json.loads(env.policy_file.read_text())
+    def drifting_load(*args, **kwargs):
+        policy = original_load(*args, **kwargs)
         policy["lock_file"] = str(drift_lock)
-        write_json(env.policy_file, policy)
-        return result
+        return policy
 
-    monkeypatch.setattr(controller, "_read_lock_bootstrap", drifting_bootstrap)
+    monkeypatch.setattr(controller, "load_policy", drifting_load)
     caplog.clear()
     with caplog.at_level(logging.ERROR):
-        assert controller.main(["--config", str(env.policy_file), "check"]) == 1
+        assert controller.main(["--config", str(managed_policy), "check"]) == 1
     assert "lock_failed" in caplog.text
     assert "lock path changed during validation" in caplog.text
     assert not controller._recovery_state_path(env.policy).exists()
@@ -1671,8 +2107,9 @@ def test_init_refuses_without_confirm_empty_target(tmp_path, controller, monkeyp
         controller.init_repository(env.policy, False)
     assert error.value.code == "confirmation_required"
     assert fake.calls == []
+    managed_policy = install_managed_runtime(controller, monkeypatch, env, unit="manual-init")
     with caplog.at_level(logging.ERROR):
-        assert controller.main(["--config", str(env.policy_file), "init"]) == 1
+        assert controller.main(["--config", str(managed_policy), "init"]) == 1
     assert "confirmation_required" in caplog.text
     assert fake.calls == []
 
@@ -1708,7 +2145,8 @@ def test_init_does_not_reinitialize_and_checks_expected_id(tmp_path, controller,
     env = build_environment(tmp_path, expected_repository_id=HEX_A)
     fake = FakeRestic(env, repo_id=HEX_A)
     monkeypatch.setattr(controller, "run_restic", fake)
-    assert controller.main(["--config", str(env.policy_file), "init", "--confirm-empty-target"]) == 0
+    managed_policy = install_managed_runtime(controller, monkeypatch, env, unit="manual-init")
+    assert controller.main(["--config", str(managed_policy), "init", "--confirm-empty-target"]) == 0
     assert f"OFFSITE_BACKUP_RESULT=ALREADY_INITIALIZED REPOSITORY_ID={HEX_A}" in capsys.readouterr().out
     assert fake.operation_calls("init") == []
     assert len(fake.probe_calls()) == 1
@@ -1790,7 +2228,8 @@ def test_init_exit10_succeeds_only_after_empty_lsf_and_confirms_identity(tmp_pat
 
     monkeypatch.setattr(controller, "run_restic", fake_restic)
     monkeypatch.setattr(controller, "execute", fake_execute)
-    assert controller.main(["--config", str(env.policy_file), "init", "--confirm-empty-target"]) == 0
+    managed_policy = install_managed_runtime(controller, monkeypatch, env, unit="manual-init")
+    assert controller.main(["--config", str(managed_policy), "init", "--confirm-empty-target"]) == 0
     assert f"OFFSITE_BACKUP_RESULT=INITIALIZED REPOSITORY_ID={HEX_A}" in capsys.readouterr().out
     assert len(lsf_calls) == 1
     assert [call[0] for call in calls] == ["cat", "init", "cat"]
@@ -1828,6 +2267,8 @@ def test_operations_fail_closed_on_repository_probe_errors_without_auto_init(
         fake = FakeRestic(env, probe_sequence=[controller.CommandFailure("restic", 1)] * 4)
     else:
         fake = FakeRestic(env, repo_id=HEX_B)
+    if operation == "backup":
+        install_identity_execute(controller, monkeypatch, env)
     monkeypatch.setattr(controller, "run_restic", fake)
     manifest_file = None
     if operation == "restore-verify":
@@ -1933,7 +2374,7 @@ def test_complete_backup_promotion_receipt_and_metrics(tmp_path, controller, mon
         receipt["selection_sha256"]
         == hashlib.sha256(json.dumps(["approved_dir", "standalone.txt"], separators=(",", ":")).encode()).hexdigest()
     )
-    assert receipt["source_identity"]["mount_id"] == 4242
+    assert receipt["source_identity"]["mount_id"] == env.mount_id
     assert receipt["view_mode"] == "snapshot_view"
     assert receipt["snapshot_guid"] == env.snapshot_guid
     assert receipt["snapshot_creation"] == env.snapshot_creation
@@ -2287,11 +2728,12 @@ def test_expected_manifest_rejects_inline_json_and_unsafe_permissions(tmp_path, 
     target.mkdir(mode=0o700)
     fake = FakeRestic(env)
     monkeypatch.setattr(controller, "run_restic", fake)
+    managed_policy = install_managed_runtime(controller, monkeypatch, env, unit="manual-restore-verify")
     with caplog.at_level(logging.ERROR):
         result = controller.main(
             [
                 "--config",
-                str(env.policy_file),
+                str(managed_policy),
                 "restore-verify",
                 "--snapshot-id",
                 HEX_C,
@@ -2505,9 +2947,10 @@ def test_outputs_logs_exceptions_receipts_and_metrics_are_sanitized(tmp_path, co
     write_json(env.policy_file, env.policy)
     password_fake = FakeRestic(env, probe_sequence=[controller.CommandFailure("restic", 12)])
     monkeypatch.setattr(controller, "run_restic", password_fake)
+    managed_policy = install_managed_runtime(controller, monkeypatch, env)
     caplog.clear()
     with caplog.at_level(logging.ERROR):
-        assert controller.main(["--config", str(env.policy_file), "check"]) == 1
+        assert controller.main(["--config", str(managed_policy), "check"]) == 1
     captured = capsys.readouterr()
     for value in (password, client_secret, "TOKEN_SENTINEL_3b8e", "WRONG_PASSWORD_SENTINEL", selection_dir, selection_file):
         assert value not in caplog.text
@@ -2591,8 +3034,11 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
     context = dict(defaults)
     context["offsite_backup_operation"] = operation
     context["offsite_backup_source_mountpoint"] = "/srv/synthetic-source"
+    context["offsite_backup_source_pilot_staging_view"] = "/srv/staging/pilot"
+    context["offsite_backup_source_complete_staging_view"] = "/srv/staging/complete"
     context["offsite_backup_source_live_mountpoint"] = live_mountpoint
     context["offsite_backup_lock_file"] = "/var/lib/offsite-backup-lock/operation.lock"
+    context["offsite_backup_policy_generation"] = GENERATION
     context["ansible_managed"] = "Ansible managed"
     service = render_template(SERVICE_TEMPLATE, **context)
     lines = service.splitlines()
@@ -2603,10 +3049,11 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
     ):
         assert forbidden_resume not in service
     assert "[Install]" not in service
-    assert "Requires=" not in service
+    assert "Requires=offsite-backup-probe.socket" in lines
     assert "Wants=network-online.target" in lines
     assert "After=network-online.target" in lines
     assert not any("skynet-storage-optional-boot.service" in line for line in lines)
+    assert not any("DeviceAllow=" in line for line in lines)
     expected_lines = [
         "Type=oneshot",
         "User=offsite-backup",
@@ -2617,11 +3064,18 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
         "CacheDirectory=offsite-backup",
         "CacheDirectoryMode=0700",
         "Environment=RESTIC_CACHE_DIR=/var/cache/offsite-backup",
+        f"Environment=OFFSITE_BACKUP_POLICY_GENERATION={GENERATION}",
         "NoNewPrivileges=yes",
         "CapabilityBoundingSet=",
         "AmbientCapabilities=",
         "PrivateTmp=yes",
         "PrivateMounts=yes",
+        "MountFlags=private",
+        "PrivateDevices=yes",
+        "ProtectProc=invisible",
+        "ProcSubset=pid",
+        "RootDirectory=/var/lib/offsite-backup-root",
+        "MountAPIVFS=yes",
         "ProtectSystem=strict",
         "ProtectHome=yes",
         "ProtectKernelTunables=yes",
@@ -2629,17 +3083,38 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
         "ProtectControlGroups=yes",
         "RestrictSUIDSGID=yes",
         "LockPersonality=yes",
+        "RestrictNamespaces=yes",
+        "RestrictRealtime=yes",
         "DevicePolicy=closed",
-        "ReadOnlyPaths=/etc/offsite-backup",
-        "ReadWritePaths=/var/lib/offsite-backup-lock/operation.lock /var/lib/offsite-backup /var/cache/offsite-backup /var/lib/node_exporter/textfile_collector_offsite_backup",
+        "SELinuxContext=system_u:system_r:offsite_backup_worker_t:s0",
         "Nice=10",
         "IOSchedulingClass=best-effort",
         "IOSchedulingPriority=6",
         f"TimeoutStartSec={expected_timeout}",
-        f"ExecStart=/usr/local/sbin/offsite-backup --config /etc/offsite-backup/policy.json {expected_exec}",
+        f"ExecStart=/etc/offsite-backup/generations/{GENERATION}/bin/offsite-backup --config /etc/offsite-backup/current/policy.json {expected_exec}",
     ]
     assert lines.count("Nice=10") == 1
-    assert "Nice=10" in lines
+    bind_paths_line = next(line for line in lines if line.startswith("BindPaths="))
+    assert bind_paths_line.split("=", 1)[1].split() == [
+        "/var/lib/offsite-backup-lock/operation.lock:/var/lib/offsite-backup-lock/operation.lock:norbind",
+        "/var/lib/offsite-backup:/var/lib/offsite-backup:norbind",
+        "/var/cache/offsite-backup:/var/cache/offsite-backup:norbind",
+        "/var/lib/node_exporter/textfile_collector_offsite_backup:/var/lib/node_exporter/textfile_collector_offsite_backup:norbind",
+        "/run/offsite-backup:/run/offsite-backup:norbind",
+    ]
+    readonly_line = next(line for line in lines if line.startswith("BindReadOnlyPaths="))
+    readonly_tokens = readonly_line.split("=", 1)[1].split()
+    assert "/usr:/usr:norbind" in readonly_tokens
+    assert "/etc/offsite-backup:/etc/offsite-backup:norbind" in readonly_tokens
+    assert "/run/offsite-backup-probe:/run/offsite-backup-probe:norbind" in readonly_tokens
+    assert all(":norbind" in token for token in readonly_tokens)
+    if operation == "backup":
+        assert "/srv/staging/complete:/srv/synthetic-source:norbind" in readonly_tokens
+    elif operation == "pilot-backup":
+        assert "/srv/staging/pilot:/srv/synthetic-source:norbind" in readonly_tokens
+    else:
+        assert not any("/srv/staging/" in line for line in lines)
+        assert not any("/srv/synthetic-source" in line for line in lines)
     inaccessible_line = next(line for line in lines if line.startswith("InaccessiblePaths="))
     expected_inaccessible = [
         "-/etc/app-state-backup",
@@ -2648,32 +3123,11 @@ def test_service_and_timer_templates_render_with_strict_undefined(operation, exp
         "-/var/lib/app-state-backup",
         "-/var/lib/postgres-logical-backup-remote",
     ]
-    if operation == "check":
-        expected_inaccessible.append("-/srv/synthetic-source")
     if live_mountpoint:
         expected_inaccessible.append("-" + live_mountpoint)
     assert inaccessible_line.split("=", 1)[1].split() == expected_inaccessible
-    assert "Nice=10" not in inaccessible_line
-    assert not any(token.endswith("Nice=10") for token in inaccessible_line.split("=", 1)[1].split())
-    rw_line = next(line for line in lines if line.startswith("ReadWritePaths="))
-    assert rw_line.split("=", 1)[1].split() == [
-        "/var/lib/offsite-backup-lock/operation.lock",
-        "/var/lib/offsite-backup",
-        "/var/cache/offsite-backup",
-        "/var/lib/node_exporter/textfile_collector_offsite_backup",
-    ]
-    assert "/var/lib/offsite-backup-lock " not in rw_line
-    if operation == "check":
-        assert "DeviceAllow=/dev/zfs r" not in lines
-        assert "ReadOnlyPaths=-/srv/synthetic-source" not in lines
-    else:
-        expected_lines.append("DeviceAllow=/dev/zfs r")
-        expected_lines.append("ReadOnlyPaths=-/srv/synthetic-source")
     for expected in expected_lines:
         assert expected in lines, expected
-    assert "ReadWritePaths=" in service
-    assert "ReadWritePaths=/var/lib/node_exporter/textfile_collector " not in service
-    assert "textfile_collector_offsite_backup" in service
     if operation != "pilot-backup":
         timer = render_template(TIMER_TEMPLATE, **context)
         assert "OnCalendar=" + defaults["offsite_backup_schedules"][operation] in timer.splitlines()
@@ -2752,7 +3206,7 @@ def test_ansible_setup_secret_policy_and_atomic_apply_contracts():
         "Validate existing selection allowlist file is a regular file",
         "Inspect existing pilot selection allowlist file",
         "Validate existing pilot selection allowlist file is a regular file",
-        "Install off-site backup configuration applier helper",
+        "Install current off-site backup configuration applier helper",
         "Build off-site backup configuration apply plan",
         "Apply off-site backup configuration atomically under host operation lock",
     ]
@@ -2779,15 +3233,25 @@ def test_ansible_setup_secret_policy_and_atomic_apply_contracts():
     ):
         assert sentinel in standin_text
 
-    helper_copy = task_named(setup_tasks, "Install off-site backup configuration applier helper")
+    helper_copy = task_named(setup_tasks, "Install current off-site backup configuration applier helper")
     assert helper_copy["when"] == "not ansible_check_mode"
     assert helper_copy["ansible.builtin.copy"]["src"] == "offsite-backup-apply-config.py"
     assert helper_copy["ansible.builtin.copy"]["follow"] is False
+    assert helper_copy["ansible.builtin.copy"].get("force", True) is True
     plan_task = task_named(setup_tasks, "Build off-site backup configuration apply plan")
     assert plan_task["when"] == "not ansible_check_mode"
-    policy_template = plan_task["vars"]["offsite_backup_policy_json"]
+    policy_template = plan_task["vars"]["offsite_backup_policy_base"]
     assert "capacity_check_interval_seconds" in policy_template
     assert "offsite_backup_source_capacity_check_interval_seconds" in policy_template
+    assert "staging_views" in policy_template
+    assert "probe_socket" in policy_template
+    assert "probe_listener_uid" in policy_template
+    plan_text = plan_task["ansible.builtin.set_fact"]["offsite_backup_apply_plan"]
+    assert "'schema_version': 3" in plan_text
+    assert "'generation_files':" in plan_text
+    assert "'probe_gid':" in plan_text
+    assert "'content': lookup('file', role_path ~ '/files/offsite-backup-probe.py'" in plan_text
+    assert "'content': lookup('file', role_path ~ '/files/offsite_backup.cil'" not in plan_text
     for resume_name in (
         "offsite_backup_resume_snapshot_guid",
         "offsite_backup_resume_repository_id",
@@ -2795,6 +3259,23 @@ def test_ansible_setup_secret_policy_and_atomic_apply_contracts():
     ):
         assert resume_name not in policy_template
         assert resume_name not in setup_source
+    for name in (
+        "Link off-site backup controller into the active configuration generation",
+        "Link off-site backup metadata probe into the active configuration generation",
+        "Finalize off-site backup publication after verifying loaded systemd units",
+    ):
+        assert task_named(setup_tasks, name)["when"] == "not ansible_check_mode"
+    assert (
+        task_named(setup_tasks, "Install off-site backup probe socket unit")["ansible.builtin.template"]["src"]
+        == "offsite-backup-probe.socket.j2"
+    )
+    assert (
+        task_named(setup_tasks, "Install off-site backup probe service template")["ansible.builtin.template"]["src"]
+        == "offsite-backup-probe@.service.j2"
+    )
+    assert "OFFSITE_BACKUP_POLICY_GENERATION" in (ROLE / "templates/offsite-backup.service.j2").read_text()
+    assert "MountFlags=private" in (ROLE / "templates/offsite-backup.service.j2").read_text()
+    assert "DeviceAllow=" not in (ROLE / "templates/offsite-backup.service.j2").read_text()
     apply_task = task_named(setup_tasks, "Apply off-site backup configuration atomically under host operation lock")
     assert apply_task["when"] == "not ansible_check_mode"
     apply_command = apply_task["ansible.builtin.command"]
@@ -2885,7 +3366,7 @@ def test_setup_directory_tasks_are_separate_parent_first_and_symlink_safe():
     assert lock_file_args["mode"] == "0660"
     assert lock_file_args["follow"] is False
     assert "become_user" not in lock_file_task
-    helper_position = names.index("Install off-site backup configuration applier helper")
+    helper_position = names.index("Install current off-site backup configuration applier helper")
     assert names.index("Create root-owned off-site backup lock directory") < helper_position
     assert names.index("Create root-owned off-site backup lock file") < helper_position
 
@@ -2965,6 +3446,8 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
     action_source = ACTION_TASKS.read_text()
     action_tasks = yaml.safe_load(action_source)
     assert "become_user" not in action_source
+    assert "DeviceAllow=/dev/zfs" not in action_source
+    assert "MountFlags=private" in action_source
     sandbox_properties = [
         "User=",
         "Group=",
@@ -2974,6 +3457,12 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         "AmbientCapabilities=",
         "PrivateTmp=yes",
         "PrivateMounts=yes",
+        "MountFlags=private",
+        "ProtectProc=invisible",
+        "ProcSubset=pid",
+        "PrivateDevices=yes",
+        "RootDirectory=",
+        "MountAPIVFS=yes",
         "ProtectSystem=strict",
         "ProtectHome=yes",
         "ProtectKernelTunables=yes",
@@ -2981,25 +3470,39 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         "ProtectControlGroups=yes",
         "RestrictSUIDSGID=yes",
         "LockPersonality=yes",
+        "RestrictNamespaces=yes",
+        "RestrictRealtime=yes",
         "DevicePolicy=closed",
-        "ReadOnlyPaths=",
-        "ReadWritePaths=",
+        "SELinuxContext=system_u:system_r:offsite_backup_worker_t:s0",
+        "Requires=offsite-backup-probe.socket",
+        "BindReadOnlyPaths=",
+        "BindPaths=",
         "InaccessiblePaths=-",
         "RuntimeDirectory=offsite-backup",
         "RuntimeDirectoryMode=0700",
         "CacheDirectory=offsite-backup",
         "CacheDirectoryMode=0700",
         "Environment=RESTIC_CACHE_DIR=/var/cache/offsite-backup",
+        "Environment=OFFSITE_BACKUP_POLICY_GENERATION=" + GENERATION,
     ]
     action_context = {
+        "offsite_backup_unit_prefix": "offsite-backup",
         "offsite_backup_user": "offsite-backup",
         "offsite_backup_group": "offsite-backup",
+        "offsite_backup_probe_user": "offsite-backup-probe",
+        "offsite_backup_probe_group": "offsite-backup-probe",
         "offsite_backup_config_dir": "/etc/offsite-backup",
         "offsite_backup_lock_file": "/var/lib/offsite-backup-lock/operation.lock",
         "offsite_backup_state_dir": "/var/lib/offsite-backup",
         "offsite_backup_cache_dir": "/var/cache/offsite-backup",
         "offsite_backup_metrics_dir": "/var/lib/node_exporter/textfile_collector_offsite_backup",
+        "offsite_backup_runtime_dir": "/run/offsite-backup",
+        "offsite_backup_worker_root_dir": "/var/lib/offsite-backup-root",
+        "offsite_backup_selinux_worker_domain": "offsite_backup_worker_t",
+        "offsite_backup_policy_generation": GENERATION,
         "offsite_backup_source_mountpoint": "/srv/synthetic-source",
+        "offsite_backup_source_pilot_staging_view": "/srv/staging/pilot",
+        "offsite_backup_source_complete_staging_view": "/srv/staging/complete",
         "offsite_backup_source_live_mountpoint": "/srv/synthetic-live",
         "offsite_backup_restore_representative": False,
         "offsite_backup_script_path": "/usr/local/sbin/offsite-backup",
@@ -3013,6 +3516,8 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         "offsite_backup_resume_snapshot_guid": "2000000000000001",
         "offsite_backup_resume_repository_id": HEX_A,
         "offsite_backup_resume_selection_sha256": HEX_B,
+        "offsite_backup_probe_socket_dir": "/run/offsite-backup-probe",
+        "offsite_backup_optional_readonly_binds": yaml.safe_load(DEFAULTS.read_text())["offsite_backup_optional_readonly_binds"],
     }
     init_task = task_named(action_tasks, "Initialize encrypted off-site backup repository in hardened transient unit")
     init_argv = render_jinja_literal(init_task["ansible.builtin.command"]["argv"], **action_context)
@@ -3022,11 +3527,15 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         assert flag in init_argv
     for prop in sandbox_properties:
         assert prop in init_argv_text, prop
-    assert any(arg.startswith("--property=InaccessiblePaths=-/srv/synthetic-source") for arg in init_argv)
-    assert any("-/srv/synthetic-live" in arg for arg in init_argv if arg.startswith("--property=InaccessiblePaths="))
-    init_rw = next(arg for arg in init_argv if arg.startswith("--property=ReadWritePaths="))
-    assert "/var/lib/offsite-backup-lock/operation.lock " in init_rw
-    assert "/var/lib/offsite-backup-lock " not in init_rw
+    init_ro = next(arg for arg in init_argv if arg.startswith("--property=BindReadOnlyPaths="))
+    assert "/etc/offsite-backup:/etc/offsite-backup:norbind" in init_ro
+    assert "/run/offsite-backup-probe:/run/offsite-backup-probe:norbind" in init_ro
+    assert "/srv/staging/" not in init_ro
+    assert all(token.endswith(":norbind") for token in init_ro.split("=", 1)[1].split())
+    init_bind = next(arg for arg in init_argv if arg.startswith("--property=BindPaths="))
+    assert "/var/lib/offsite-backup-lock/operation.lock:/var/lib/offsite-backup-lock/operation.lock:norbind " in init_bind
+    assert "/var/lib/offsite-backup-lock:/var/lib/offsite-backup-lock:norbind" not in init_bind
+    assert all(token.endswith(":norbind") for token in init_bind.split("=", 1)[1].split())
     assert "--property=TimeoutStartSec=420s" in init_argv
     assert init_task["register"] == "offsite_backup_init_result"
     assert "OFFSITE_BACKUP_RESULT=INITIALIZED " in init_task["changed_when"]
@@ -3068,36 +3577,14 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         assert flag in resumed_argv
     for prop in sandbox_properties:
         assert prop in resumed_text, prop
-    inferred_properties = [
-        "--property=DevicePolicy=closed",
-        "--property=DeviceAllow=/dev/zfs r",
-        "--property=ReadOnlyPaths=/etc/offsite-backup -/srv/synthetic-source",
-        "--property=ReadWritePaths=/var/lib/offsite-backup-lock/operation.lock "
-        "/var/lib/offsite-backup /var/cache/offsite-backup "
-        "/var/lib/node_exporter/textfile_collector_offsite_backup",
-        "--property=TimeoutStartSec=21900s",
-        "--property=Nice=10",
-        "--property=IOSchedulingClass=best-effort",
-        "--property=IOSchedulingPriority=6",
-    ]
-    for expected_property in inferred_properties:
-        assert expected_property in resumed_argv, expected_property
-    resumed_inaccessible = next(arg for arg in resumed_argv if arg.startswith("--property=InaccessiblePaths="))
-    for hidden in (
-        "-/srv/synthetic-live",
-        "-/etc/app-state-backup",
-        "-/etc/restic",
-        "-/var/backups",
-        "-/var/lib/app-state-backup",
-        "-/var/lib/postgres-logical-backup-remote",
-    ):
-        assert hidden in resumed_inaccessible
-    assert "-/srv/synthetic-source" not in resumed_inaccessible
+    assert any("/srv/staging/complete:/srv/synthetic-source:norbind" in arg for arg in resumed_argv)
+    assert "--property=TimeoutStartSec=21900s" in resumed_argv
+    assert "--property=Nice=10" in resumed_argv
     assert resumed_argv[-13:] == [
         "--",
-        "/usr/local/sbin/offsite-backup",
+        f"/etc/offsite-backup/generations/{GENERATION}/bin/offsite-backup",
         "--config",
-        "/etc/offsite-backup/policy.json",
+        "/etc/offsite-backup/current/policy.json",
         "backup",
         "--mode",
         "complete",
@@ -3113,6 +3600,7 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         **dict(action_context, offsite_backup_backup_mode="pilot"),
     )
     assert pilot_resumed_argv[pilot_resumed_argv.index("--mode") + 1] == "pilot"
+    assert any("/srv/staging/pilot:/srv/synthetic-source:norbind" in arg for arg in pilot_resumed_argv)
     check_task = task_named(action_tasks, "Check encrypted off-site backup repository integrity")
     assert check_task["ansible.builtin.command"]["argv"] == [
         "systemctl",
@@ -3134,13 +3622,13 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         assert flag in verify_argv
     for prop in sandbox_properties:
         assert prop in verify_text, prop
-    assert "--property=ReadOnlyPaths=/etc/offsite-backup /srv/manifest.json" in verify_argv
-    assert (
-        "--property=ReadWritePaths=/var/lib/offsite-backup-lock/operation.lock /var/lib/offsite-backup "
-        "/var/cache/offsite-backup /var/lib/node_exporter/textfile_collector_offsite_backup /srv/verify-target"
-    ) in verify_argv
-    assert any(arg.startswith("--property=InaccessiblePaths=-/srv/synthetic-source") for arg in verify_argv)
-    assert any("-/srv/synthetic-live" in arg for arg in verify_argv if arg.startswith("--property=InaccessiblePaths="))
+    verify_ro = next(arg for arg in verify_argv if arg.startswith("--property=BindReadOnlyPaths="))
+    assert "/srv/manifest.json:/srv/manifest.json:norbind" in verify_ro
+    assert all(token.endswith(":norbind") for token in verify_ro.split("=", 1)[1].split())
+    verify_bind = next(arg for arg in verify_argv if arg.startswith("--property=BindPaths="))
+    assert "/srv:/srv:norbind" in verify_bind
+    assert "/srv/verify-target" not in verify_bind
+    assert all(token.endswith(":norbind") for token in verify_bind.split("=", 1)[1].split())
     assert "--property=TimeoutStartSec=7500s" in verify_argv
     assert verify_argv[-7:] == [
         "restore-verify",
@@ -3151,11 +3639,31 @@ def test_action_manual_execution_uses_systemd_sandbox_not_become_user():
         "--expected-manifest",
         "/srv/manifest.json",
     ]
-    assert verify_argv[verify_argv.index("--expected-manifest") + 1] == "/srv/manifest.json"
     assert "--representative" not in verify_argv
     representative_context = dict(action_context, offsite_backup_restore_representative=True)
     representative_argv = render_jinja_literal(verify_task["ansible.builtin.command"]["argv"], **representative_context)
     assert representative_argv[-1] == "--representative"
+    restore_task = task_named(action_tasks, "Restore encrypted off-site backup in hardened transient unit")
+    assert restore_task["when"] == ["offsite_backup_action == 'restore'", "not ansible_check_mode"]
+    assert restore_task["no_log"] is True
+    assert restore_task["diff"] is False
+    restore_argv = render_jinja_literal(restore_task["ansible.builtin.command"]["argv"], **action_context)
+    restore_text = " ".join(restore_argv)
+    for prop in sandbox_properties:
+        if prop == "Requires=offsite-backup-probe.socket":
+            continue
+        assert prop in restore_text, prop
+    restore_bind = next(arg for arg in restore_argv if arg.startswith("--property=BindPaths="))
+    assert "/srv:/srv:norbind" in restore_bind
+    assert "/srv/verify-target" not in restore_bind
+    assert restore_argv[-5:] == [
+        "restore",
+        "--snapshot-id",
+        HEX_C,
+        "--target",
+        "/srv/verify-target",
+    ]
+    assert "Requires=offsite-backup-probe.socket" not in restore_text
     for task in action_tasks:
         if task.get("name") != "Report deferred off-site backup action in check mode":
             assert "not ansible_check_mode" in task["when"]
@@ -3364,6 +3872,9 @@ def test_pilot_and_complete_use_distinct_selection_files_and_scopes(tmp_path, co
         selection_entries=("approved_dir",),
         pilot_selection_entries=("standalone.txt",),
     )
+    shutil.rmtree(env.mount / "standalone.txt") if (env.mount / "standalone.txt").is_dir() else (env.mount / "standalone.txt").unlink(
+        missing_ok=True
+    )
     install_identity_execute(controller, monkeypatch, env)
     fake = FakeRestic(env)
     monkeypatch.setattr(controller, "run_restic", fake)
@@ -3379,6 +3890,8 @@ def test_pilot_and_complete_use_distinct_selection_files_and_scopes(tmp_path, co
     assert complete_receipt["selection_scope"] == "complete"
     assert complete_receipt["selection_sha256"] == complete_digest
 
+    shutil.rmtree(env.mount / "approved_dir")
+    (env.mount / "standalone.txt").write_text(STANDALONE_CONTENT)
     fake2 = FakeRestic(env)
     monkeypatch.setattr(controller, "run_restic", fake2)
     pilot_id = controller.backup(env.policy, "pilot")
@@ -3618,7 +4131,8 @@ def test_termination_handler_raises_and_main_restores_previous_handler(tmp_path,
 
     monkeypatch.setattr(controller.signal, "signal", fake_signal)
     monkeypatch.setattr(controller.signal, "getsignal", lambda signum: sentinel)
-    assert controller.main(["--config", str(env.policy_file), "check"]) == 0
+    managed_policy = install_managed_runtime(controller, monkeypatch, env)
+    assert controller.main(["--config", str(managed_policy), "check"]) == 0
     assert registrations[0][0] == controller.signal.SIGTERM
     assert callable(registrations[0][1])
     assert registrations[1] == (controller.signal.SIGTERM, sentinel)
@@ -3871,42 +4385,68 @@ def _helper_workspace(tmp_path, *, rclone_mode=0o600, config_mode=0o750):
     )
 
 
-def _helper_plan(workspace, *, uid=None, gid=None, reseed=False, rclone_content="NEW_TOKEN_SENTINEL\n"):
-    uid = os.getuid() if uid is None else uid
-    gid = os.getgid() if gid is None else gid
+def _helper_policy():
     return {
+        "schema_version": 1,
+        "probe_uid": 2001,
+        "worker_uid": 2002,
+        "probe_listener_uid": 0,
+        "selinux_worker_domain": "offsite_backup_worker_t",
+        "selinux_probe_domain": "offsite_backup_probe_t",
+        "selinux_listener_domain": "init_t",
+        "probe_socket": "/run/offsite-backup-probe/probe.sock",
+        "approval_dir": "/etc/offsite-backup/approvals",
+        "zpool_path": "/usr/sbin/zpool",
+        "zfs_path": "/usr/sbin/zfs",
+        "source": {
+            "pool": POOL_NAME,
+            "pool_guid": POOL_GUID,
+            "dataset": DATASET,
+            "snapshot_name_pattern": "^offsite-backup-[0-9]{8}T[0-9]{6}Z$",
+            "staging_views": {"pilot": "/srv/staging/pilot", "complete": "/srv/staging/complete"},
+        },
+    }
+
+
+def _helper_plan(workspace, *, uid=None, gid=None, reseed=False, rclone_content="NEW_TOKEN_SENTINEL\n", generation=None):
+    file_uid = os.getuid() if uid is None else uid
+    file_gid = os.getgid() if gid is None else gid
+    policy_content = json.dumps(_helper_policy(), sort_keys=True) + "\n"
+    return {
+        "schema_version": 3,
         "lock_file": str(workspace.lock_file),
         "state_dir": str(workspace.state),
-        "files": [
+        "config_root": str(workspace.config),
+        "probe_gid": file_gid,
+        "generation_files": [
             {
-                "path": str(workspace.config / "repository"),
+                "path": "repository",
                 "content": "rclone:gdrive-offsite:offsite/repo\n",
-                "uid": uid,
-                "gid": gid,
+                "uid": file_uid,
+                "gid": file_gid,
                 "mode": "0640",
-                "privileged": True,
             },
             {
-                "path": str(workspace.config / "repository.password"),
+                "path": "repository.password",
                 "content": "PASSWORD_SENTINEL_do_not_print\n",
-                "uid": uid,
-                "gid": gid,
+                "uid": file_uid,
+                "gid": file_gid,
                 "mode": "0640",
-                "privileged": True,
             },
             {
-                "path": str(workspace.config / "policy.json"),
-                "content": "{}\n",
-                "uid": uid,
-                "gid": gid,
+                "path": "policy.json",
+                "content": policy_content,
+                "uid": file_uid,
+                "gid": file_gid,
                 "mode": "0640",
-                "privileged": True,
             },
+        ],
+        "files": [
             {
                 "path": str(workspace.state / "rclone" / "rclone.conf"),
                 "content": rclone_content,
-                "uid": uid,
-                "gid": gid,
+                "uid": file_uid,
+                "gid": file_gid,
                 "mode": "0600",
                 "privileged": False,
                 "only_if_absent_or_reseed": True,
@@ -3915,8 +4455,8 @@ def _helper_plan(workspace, *, uid=None, gid=None, reseed=False, rclone_content=
             {
                 "path": str(workspace.bin_dir / "offsite-backup"),
                 "content": "#!/usr/bin/python3\n",
-                "uid": uid,
-                "gid": gid,
+                "uid": file_uid,
+                "gid": file_gid,
                 "mode": "0755",
                 "privileged": True,
             },
@@ -3931,36 +4471,78 @@ def _run_helper_in_process(helper, plan):
     sys.stdin = io.StringIO(json.dumps(plan))
     try:
         with redirect_stdout(stdout), redirect_stderr(stderr):
-            return helper.main(), stdout.getvalue(), stderr.getvalue()
+            return helper.main([]), stdout.getvalue(), stderr.getvalue()
     finally:
         sys.stdin = original_stdin
 
 
-def test_apply_config_helper_atomic_apply_preserve_reseed_and_sanitized_summary(tmp_path):
+def _finish_fixture_publication(helper, workspace, generation, monkeypatch, *, loaded_generation=None):
+    commands = []
+
+    def systemctl(*args):
+        commands.append(args)
+        if args[0] != "show":
+            return ""
+        unit = args[-1]
+        binary = "offsite-backup-probe" if "probe@" in unit else "offsite-backup"
+        effective_generation = loaded_generation or generation
+        return (
+            "LoadState=loaded\nNeedDaemonReload=no\n"
+            f"Environment=OFFSITE_BACKUP_POLICY_GENERATION={effective_generation}\n"
+            f"ExecStart={{ path={workspace.config}/generations/{effective_generation}/bin/{binary} ; }}\n"
+        )
+
+    monkeypatch.setattr(helper, "_systemctl", systemctl)
+    assert helper._finish_publication(str(workspace.config), str(workspace.lock_file), generation, "offsite-backup")
+    assert commands[-1] == ("restart", "offsite-backup-probe.socket")
+
+
+def test_apply_config_helper_atomic_generation_apply_preserve_reseed_and_sanitized_summary(tmp_path):
     helper = load_apply_helper()
     workspace = _helper_workspace(tmp_path)
     code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
     assert code == 0, stderr
     summary = json.loads(stdout)
-    assert summary == {"changed": True, "updated_count": 5}
+    generation_id = summary["generation"]
+    assert summary["changed"] is True
+    assert summary["updated_count"] == 2
+    assert len(generation_id) == 64 and all(ch in "0123456789abcdef" for ch in generation_id)
     assert "PASSWORD_SENTINEL" not in stdout
     assert str(workspace.config) not in stdout
     assert str(workspace.root) not in stdout
-    assert (workspace.config / "repository").read_text() == "rclone:gdrive-offsite:offsite/repo\n"
-    assert stat.S_IMODE((workspace.config / "repository").stat().st_mode) == 0o640
+    current = workspace.config / "current"
+    assert current.is_symlink()
+    assert os.readlink(current) == f"generations/{generation_id}"
+    generation_path = workspace.config / "generations" / generation_id
+    manifest = json.loads((generation_path / "generation.json").read_text())
+    assert manifest["generation"] == generation_id
+    assert set(manifest["files"]) == {"policy.json", "repository", "repository.password", "probe.json"}
+    assert stat.S_IMODE((generation_path / "generation.json").stat().st_mode) == 0o640
+    probe_manifest = json.loads((generation_path / "probe-manifest.json").read_text())
+    assert set(probe_manifest["files"]) == {"probe.json"}
+    assert stat.S_IMODE((generation_path / "probe-manifest.json").stat().st_mode) == 0o640
+    assert stat.S_IMODE((generation_path / "probe.json").stat().st_mode) == 0o640
+    assert (current / "repository").read_text() == "rclone:gdrive-offsite:offsite/repo\n"
+    assert stat.S_IMODE((current / "repository").stat().st_mode) == 0o640
     assert stat.S_IMODE((workspace.state / "rclone" / "rclone.conf").stat().st_mode) == 0o600
     assert (workspace.bin_dir / "offsite-backup").read_text().startswith("#!")
+    assert (workspace.config / ".publication-incomplete").exists()
 
     rclone_config = workspace.state / "rclone" / "rclone.conf"
     rclone_config.write_text("REFRESHED_TOKEN_SENTINEL\n")
     rclone_config.chmod(0o600)
     code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
     assert code == 0, stderr
-    assert json.loads(stdout) == {"changed": False, "updated_count": 0}
+    summary = json.loads(stdout)
+    assert summary["changed"] is False and summary["updated_count"] == 0
+    assert summary["generation"] == generation_id
     assert rclone_config.read_text() == "REFRESHED_TOKEN_SENTINEL\n"
     rclone_config.chmod(0o644)
     code, stdout, _ = _run_helper_in_process(helper, _helper_plan(workspace))
-    assert code == 0 and json.loads(stdout) == {"changed": True, "updated_count": 1}
+    assert code == 0
+    summary = json.loads(stdout)
+    assert summary["changed"] is True and summary["updated_count"] == 1
+    assert summary["generation"] == generation_id
     assert stat.S_IMODE(rclone_config.stat().st_mode) == 0o600
     assert rclone_config.read_text() == "REFRESHED_TOKEN_SENTINEL\n"
     code, stdout, _ = _run_helper_in_process(helper, _helper_plan(workspace, reseed=True))
@@ -3988,30 +4570,36 @@ def test_apply_config_helper_rejects_symlinks_without_mutation(tmp_path, symlink
     outside.mkdir(mode=0o700)
     outside_file = outside / "sensitive.txt"
     write_text(outside_file, "OUTSIDE_UNCHANGED\n", 0o600)
-    protected_target = workspace.config / "repository"
     if symlink_case == "config_dir":
         real_config = tmp_path / "real_config"
         real_config.mkdir(mode=0o750)
         workspace.config.rmdir()
         workspace.config.symlink_to(real_config, target_is_directory=True)
-        protected_target = real_config / "repository"
+        protected_target = real_config / "current"
     elif symlink_case == "state_dir_subdir":
         shutil.rmtree(workspace.state / "state")
         (workspace.state / "state").symlink_to(outside, target_is_directory=True)
+        protected_target = workspace.config / "current"
     elif symlink_case == "receipts_dir":
         shutil.rmtree(workspace.state / "state" / "receipts")
         (workspace.state / "state" / "receipts").symlink_to(outside, target_is_directory=True)
+        protected_target = workspace.config / "current"
     elif symlink_case == "rclone_dir":
         shutil.rmtree(workspace.state / "rclone")
         (workspace.state / "rclone").symlink_to(outside, target_is_directory=True)
+        protected_target = workspace.config / "current"
     elif symlink_case == "repository_target":
-        protected_target.symlink_to(outside_file)
+        generations = workspace.config / "generations"
+        generations.symlink_to(outside, target_is_directory=True)
+        protected_target = outside / "repository"
     elif symlink_case == "rclone_target":
         rclone_config = workspace.state / "rclone" / "rclone.conf"
         rclone_config.symlink_to(outside_file)
+        protected_target = workspace.config / "current"
     elif symlink_case == "script_target":
         script = workspace.bin_dir / "offsite-backup"
         script.symlink_to(outside_file)
+        protected_target = workspace.config / "current"
     else:
         real_parent = tmp_path / "real_parent"
         real_parent.mkdir(mode=0o750)
@@ -4019,16 +4607,16 @@ def test_apply_config_helper_rejects_symlinks_without_mutation(tmp_path, symlink
         link_parent = tmp_path / "link_parent"
         link_parent.symlink_to(real_parent, target_is_directory=True)
         workspace.config = link_parent / "config"
-        protected_target = real_parent / "config" / "repository"
+        protected_target = real_parent / "config" / "current"
         outside.mkdir(exist_ok=True)
     code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
     assert code == 1
     assert stdout == ""
-    assert "symlink" in stderr.lower() or "missing" in stderr.lower()
+    assert "symlink" in stderr.lower() or "missing" in stderr.lower() or "unsafe" in stderr.lower()
     assert outside_file.read_text() == "OUTSIDE_UNCHANGED\n"
-    if symlink_case not in ("repository_target", "rclone_target", "script_target"):
+    if symlink_case != "repository_target":
         assert not protected_target.exists()
-    assert not (workspace.config / "repository.password").exists()
+    assert not (workspace.config / "current").exists() or workspace.config.is_symlink()
     if symlink_case != "rclone_target":
         assert not (workspace.state / "rclone" / "rclone.conf").exists()
     if symlink_case != "script_target":
@@ -4038,9 +4626,9 @@ def test_apply_config_helper_rejects_symlinks_without_mutation(tmp_path, symlink
 def test_apply_config_helper_rejects_hardlinked_targets_without_mutation(tmp_path):
     helper = load_apply_helper()
     workspace = _helper_workspace(tmp_path)
-    target = workspace.config / "repository"
+    target = workspace.bin_dir / "offsite-backup"
     outside = tmp_path / "outside_repository"
-    write_text(outside, "ORIGINAL_HARDLINK_CONTENT\n", 0o640)
+    write_text(outside, "ORIGINAL_HARDLINK_CONTENT\n", 0o600)
     os.link(outside, target)
     code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
     assert code == 1
@@ -4048,10 +4636,9 @@ def test_apply_config_helper_rejects_hardlinked_targets_without_mutation(tmp_pat
     assert "hardlink" in stderr.lower()
     assert outside.read_text() == "ORIGINAL_HARDLINK_CONTENT\n"
     assert target.read_text() == "ORIGINAL_HARDLINK_CONTENT\n"
-    assert not (workspace.config / "policy.json").exists()
-    assert not (workspace.config / "repository.password").exists()
+    assert not (workspace.config / "current").exists()
+    assert not (workspace.config / "generations").exists()
     assert not (workspace.state / "rclone" / "rclone.conf").exists()
-    assert not (workspace.bin_dir / "offsite-backup").exists()
 
 
 @pytest.mark.parametrize("mismatch", ["uid", "gid", "parent_uid"])
@@ -4109,15 +4696,12 @@ def test_apply_config_helper_rejects_unsafe_privileged_ancestor_without_mutation
     helper = load_apply_helper()
     workspace = _helper_workspace(tmp_path)
     workspace.config.chmod(0o777)
-    target = workspace.config / "repository"
-    write_text(target, "ORIGINAL_CONTENT\n", 0o640)
     code, stdout, stderr = _run_helper_in_process(helper, _helper_plan(workspace))
     assert code == 1
     assert stdout == ""
     assert "permissions" in stderr.lower()
-    assert target.read_text() == "ORIGINAL_CONTENT\n"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o640
-    assert not (workspace.config / "policy.json").exists()
+    assert not (workspace.config / "current").exists()
+    assert not (workspace.config / "generations").exists()
     assert workspace.lock_file.exists()
 
     workspace.config.chmod(0o750)
@@ -4140,21 +4724,50 @@ def test_apply_config_helper_rejects_unsafe_privileged_ancestor_without_mutation
     assert code == 1
     assert stdout == ""
     assert "ownership" in stderr.lower()
-    assert target.read_text() == "ORIGINAL_CONTENT\n"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o640
-    assert not (workspace.config / "policy.json").exists()
+    assert not (workspace.config / "current").exists()
+    assert not (workspace.config / "generations").exists()
     assert workspace.lock_file.exists()
 
 
 def test_apply_config_helper_validates_plan_and_entry_shape(tmp_path):
     helper = load_apply_helper()
     workspace = _helper_workspace(tmp_path)
-    for bad_plan in (
+    valid = _helper_plan(workspace)
+    duplicate_generation = copy.deepcopy(valid)
+    duplicate_generation["generation_files"].append(copy.deepcopy(duplicate_generation["generation_files"][0]))
+    duplicate_direct = copy.deepcopy(valid)
+    duplicate_direct["files"].append(copy.deepcopy(duplicate_direct["files"][0]))
+    reserved_generation = copy.deepcopy(valid)
+    reserved_generation["generation_files"].append(
+        {
+            "path": "probe.json",
+            "content": "{}",
+            "uid": os.getuid(),
+            "gid": os.getgid(),
+            "mode": "0640",
+        }
+    )
+    missing_probe_fields = copy.deepcopy(valid)
+    next(entry for entry in missing_probe_fields["generation_files"] if entry["path"] == "policy.json")["content"] = (
+        json.dumps({"schema_version": 1}) + "\n"
+    )
+    unknown_field = copy.deepcopy(valid)
+    unknown_field["unknown"] = True
+    bad_entries = [
         None,
         {"state_dir": str(workspace.state), "files": []},
-        {"state_dir": str(workspace.state), "files": [_helper_plan(workspace)["files"][0], _helper_plan(workspace)["files"][0]]},
-        {"state_dir": str(workspace.state / ".." / "state"), "files": _helper_plan(workspace)["files"]},
-    ):
+        valid | {"schema_version": 2},
+        valid | {"lock_file": "/tmp/../tmp/x"},
+        valid | {"config_root": "/tmp/../config"},
+        valid | {"probe_gid": True},
+        valid | {"probe_gid": -1},
+        duplicate_generation,
+        duplicate_direct,
+        reserved_generation,
+        missing_probe_fields,
+        unknown_field,
+    ]
+    for bad_plan in bad_entries:
         code, stdout, _stderr = _run_helper_in_process(helper, bad_plan)
         assert code == 1
         assert stdout == ""
@@ -4216,6 +4829,1086 @@ def test_sensitive_values_are_absent_from_recovery_state_identity_receipts_metri
     for value in sensitive:
         assert value not in identity_text
     assert set(json.loads(identity_text)) == {"schema_version", "repository_id", "initialized_at"}
+
+
+# ---------------------------------------------------------------------------
+# Package A security hardening: approval binding, probe confinement and generation
+# ---------------------------------------------------------------------------
+
+
+def write_generation_bundle(config_root: Path, policy: dict, generation_id: str = GENERATION) -> Path:
+    config_root.mkdir(mode=0o755, exist_ok=True)
+    config_root.chmod(0o755)
+    generations = config_root / "generations"
+    generations.mkdir(mode=0o755, exist_ok=True)
+    generations.chmod(0o755)
+    generation_dir = generations / generation_id
+    generation_dir.mkdir(mode=0o755, exist_ok=True)
+    generation_dir.chmod(0o755)
+    policy_content = json.dumps(policy, sort_keys=True, indent=2) + "\n"
+    policy_path = generation_dir / "policy.json"
+    write_text(policy_path, policy_content, 0o640)
+    generated_files = {"policy.json": policy_content.encode()}
+    for relative_name, policy_key in (
+        ("repository", "repository_file"),
+        ("repository.password", "password_file"),
+        ("selection.json", "selection_file"),
+        ("pilot-selection.json", "pilot_selection_file"),
+    ):
+        source_value = policy.get(policy_key)
+        if isinstance(source_value, str) and Path(source_value).is_file():
+            content = Path(source_value).read_text()
+            write_text(generation_dir / relative_name, content, 0o640)
+            generated_files[relative_name] = content.encode()
+    probe_metadata = {
+        "schema_version": 1,
+        "probe_uid": policy["probe_uid"],
+        "worker_uid": policy["worker_uid"],
+        "probe_listener_uid": policy["probe_listener_uid"],
+        "selinux_probe_domain": policy["selinux_probe_domain"],
+        "selinux_worker_domain": policy["selinux_worker_domain"],
+        "selinux_listener_domain": policy["selinux_listener_domain"],
+        "probe_socket": policy["probe_socket"],
+        "approval_dir": policy["approval_dir"],
+        "zpool_path": policy["zpool_path"],
+        "zfs_path": policy["zfs_path"],
+        "source": {
+            "pool": policy["source"]["pool"],
+            "pool_guid": policy["source"]["pool_guid"],
+            "dataset": policy["source"]["dataset"],
+            "snapshot_name_pattern": policy["source"]["snapshot_name_pattern"],
+            "staging_views": dict(policy["source"]["staging_views"]),
+        },
+    }
+    probe_content = json.dumps(probe_metadata, sort_keys=True, indent=2) + "\n"
+    write_text(generation_dir / "probe.json", probe_content, 0o640)
+    generated_files["probe.json"] = probe_content.encode()
+    manifest = {
+        "schema_version": 1,
+        "generation": generation_id,
+        "files": {name: hashlib.sha256(content).hexdigest() for name, content in sorted(generated_files.items())},
+    }
+    write_text(generation_dir / "generation.json", json.dumps(manifest, sort_keys=True, indent=2) + "\n", 0o644)
+    probe_manifest = {
+        "schema_version": 1,
+        "generation": generation_id,
+        "files": {"probe.json": hashlib.sha256(probe_content.encode()).hexdigest()},
+    }
+    write_text(
+        generation_dir / "probe-manifest.json",
+        json.dumps(probe_manifest, sort_keys=True, indent=2) + "\n",
+        0o644,
+    )
+    current = config_root / "current"
+    if current.is_symlink() or current.exists():
+        current.unlink()
+    current.symlink_to(f"generations/{generation_id}")
+    return current / "policy.json"
+
+
+def install_managed_runtime(controller, monkeypatch, env, *, config_root=None, policy=None, unit="check"):
+    policy_data = policy if policy is not None else json.loads(Path(env.policy_file).read_text())
+    generation_id = policy_data.get("policy_generation") or GENERATION
+    root = Path(config_root) if config_root is not None else Path(env.root) / "managed_config"
+    managed_policy_path = write_generation_bundle(root, policy_data, generation_id)
+    runtime_root = Path(env.root) / "managed_runtime"
+    runtime_root.mkdir(mode=0o755, exist_ok=True)
+    enforce = runtime_root / "selinux_enforce"
+    enforce.write_text("1")
+    context = runtime_root / "selinux_context"
+    context.write_text("system_u:system_r:offsite_backup_worker_t:s0")
+    cgroup = runtime_root / "cgroup"
+    cgroup.write_text(f"0::/system.slice/offsite-backup-{unit}.service\n")
+    monkeypatch.setattr(controller, "SELINUX_ENFORCE_PATH", enforce)
+    monkeypatch.setattr(controller, "SELF_SELINUX_CONTEXT_PATH", context)
+    monkeypatch.setattr(controller, "MANAGED_CONFIG_PATH", managed_policy_path)
+    monkeypatch.setattr(controller, "MANAGED_ROOT_UID", os.getuid())
+    monkeypatch.setattr(controller, "SELF_CGROUP_PATH", cgroup)
+    monkeypatch.setenv(controller.POLICY_GENERATION_ENV, generation_id)
+    return managed_policy_path
+
+
+def test_approval_publication_binds_staging_view_identity_and_selection(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    published_view = tmp_path / "published_complete"
+    shutil.copytree(env.mount, published_view)
+    staging_live = tmp_path / "staging_live"
+    staging_live.mkdir(mode=0o755)
+    env.policy["source"]["staging_views"]["complete"] = str(published_view)
+    monkeypatch.setattr(
+        controller,
+        "_publication_snapshot_guid",
+        lambda policy, dataset, name: env.staging_snapshot_guid if dataset == env.staging_dataset else env.snapshot_guid,
+    )
+    selection_file = Path(env.policy["selection_file"])
+    write_text(selection_file, json.dumps({"version": 1, "scope": "complete", "entries": list(env.selection_entries)}), 0o640)
+    mount_id = real_mount_id(published_view)
+    live_mount_id = real_mount_id(staging_live)
+    mountinfo = tmp_path / "publish_mountinfo"
+    mountinfo.write_text(
+        f"{mount_id} 1 0:50 / {published_view} ro,relatime shared:1 - zfs "
+        f"{env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+        f"{live_mount_id} 1 0:51 / {staging_live} rw,relatime shared:2 - zfs {env.staging_dataset} rw,noatime\n"
+    )
+    monkeypatch.setattr(controller, "MOUNTINFO_PATH", mountinfo)
+    descriptor = os.open(published_view, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        expected_filesystem_id, _st_dev, _st_ino = _SECURITY.descriptor_filesystem_identity(descriptor)
+    finally:
+        os.close(descriptor)
+    monkeypatch.setattr(
+        controller,
+        "_snapshot_reference_filesystem_identity",
+        lambda live_fd, snapshot_name: expected_filesystem_id,
+    )
+    monkeypatch.setattr(
+        controller,
+        "_load_and_validate_selection_details",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("pathname walker must not be used")),
+    )
+    Path(env.policy["approval_dir"]).mkdir(parents=True, exist_ok=True)
+    Path(env.policy["approval_dir"]).chmod(0o750)
+    for scope in ("complete", "pilot"):
+        approval_file = Path(env.policy["approval_dir"]) / f"{scope}.json"
+        if approval_file.exists():
+            approval_file.unlink()
+    env.policy["_trusted_owner"] = os.getuid()
+    real_geteuid = os.geteuid
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 0)
+    try:
+        approval = controller.publish_approval(
+            env.policy,
+            scope="complete",
+            original_snapshot_name=env.snapshot_name,
+            original_snapshot_guid=env.snapshot_guid,
+            staging_dataset=env.staging_dataset,
+            staging_snapshot_name=env.staging_snapshot_name,
+            staging_snapshot_guid=env.staging_snapshot_guid,
+            staging_live_mountpoint=str(staging_live),
+        )
+    finally:
+        monkeypatch.setattr(controller.os, "geteuid", real_geteuid)
+    approval_path = Path(env.policy["approval_dir"]) / "complete.json"
+    assert stat.S_IMODE(approval_path.stat().st_mode) == 0o640
+    stored = json.loads(approval_path.read_text())
+    assert stored == approval
+    assert stored["staging_filesystem_id"] == expected_filesystem_id
+    assert stored["staging_st_dev"] == os.lstat(published_view).st_dev
+    assert stored["staging_root_ino"] == os.lstat(published_view).st_ino
+    assert stored["selection_sha256"] == selection_sha256(env.selection_entries)
+    assert stored["policy_generation"] == env.policy["policy_generation"]
+    assert stored["original_snapshot_guid"] == env.snapshot_guid
+    assert stored["staging_snapshot_guid"] == env.staging_snapshot_guid
+
+    # Publication requires the host operation lock and fails closed under contention.
+    env.policy["lock_wait_seconds"] = 0
+    lock_descriptor = os.open(env.lock_file, os.O_RDWR)
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 0)
+    try:
+        fcntl.flock(lock_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(controller.BackupError) as lock_error:
+            controller.publish_approval(
+                env.policy,
+                scope="complete",
+                original_snapshot_name=env.snapshot_name,
+                original_snapshot_guid=env.snapshot_guid,
+                staging_dataset=env.staging_dataset,
+                staging_snapshot_name=env.staging_snapshot_name,
+                staging_snapshot_guid=env.staging_snapshot_guid,
+                staging_live_mountpoint=str(staging_live),
+            )
+        assert lock_error.value.code == "lock_timeout"
+    finally:
+        fcntl.flock(lock_descriptor, fcntl.LOCK_UN)
+        os.close(lock_descriptor)
+        monkeypatch.setattr(controller.os, "geteuid", real_geteuid)
+
+
+@pytest.mark.parametrize(
+    ("tamper", "expected_code"),
+    [
+        ("reference_mismatch", "invalid_approval"),
+        ("guid_rebound_after_reference", "invalid_approval"),
+        ("nested_view_mount", "invalid_approval"),
+        ("writable_ancestor", "invalid_approval"),
+        ("same_dataset", "invalid_approval"),
+        ("same_guid", "invalid_approval"),
+        ("extra_staged_entry", "invalid_selection"),
+    ],
+)
+def test_approval_publication_rejects_unbound_or_unsafe_staging(tmp_path, controller, monkeypatch, tamper, expected_code):
+    env = build_environment(tmp_path)
+    base = tmp_path / "publish_case"
+    base.mkdir(mode=0o755)
+    base.chmod(0o755)
+    published_view = base / "published_complete"
+    shutil.copytree(env.mount, published_view)
+    staging_live = base / "staging_live"
+    staging_live.mkdir(mode=0o755)
+    if tamper == "extra_staged_entry":
+        (published_view / "unapproved.txt").write_text(UNSELECTED_SENTINEL)
+    env.policy["source"]["staging_views"]["complete"] = str(published_view)
+    write_text(
+        Path(env.policy["selection_file"]),
+        json.dumps({"version": 1, "scope": "complete", "entries": list(env.selection_entries)}),
+        0o640,
+    )
+    mount_id = real_mount_id(published_view)
+    live_mount_id = real_mount_id(staging_live)
+    mountinfo = base / "mountinfo"
+    lines = [
+        f"{mount_id} 1 0:50 / {published_view} ro,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime",
+        f"{live_mount_id} 1 0:51 / {staging_live} rw,relatime shared:2 - zfs {env.staging_dataset} rw,noatime",
+    ]
+    if tamper == "nested_view_mount":
+        lines.append(f"{mount_id + 1} {mount_id} 0:52 / {published_view / 'approved_dir'} ro,relatime - tmpfs tmpfs ro")
+    if tamper == "writable_ancestor":
+        writable = tmp_path / "writable_parent"
+        writable.mkdir(mode=0o777)
+        writable.chmod(0o777)
+        published_view = writable / "published_complete"
+        shutil.copytree(env.mount, published_view)
+        env.policy["source"]["staging_views"]["complete"] = str(published_view)
+        mount_id = real_mount_id(published_view)
+        lines[0] = (
+            f"{mount_id} 1 0:50 / {published_view} ro,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime"
+        )
+    mountinfo.write_text("\n".join(lines) + "\n")
+    monkeypatch.setattr(controller, "MOUNTINFO_PATH", mountinfo)
+    descriptor = os.open(published_view, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        expected_filesystem_id, _st_dev, _st_ino = _SECURITY.descriptor_filesystem_identity(descriptor)
+    finally:
+        os.close(descriptor)
+    reference_id = "00000000:00000000:00000000" if tamper == "reference_mismatch" else expected_filesystem_id
+    monkeypatch.setattr(controller, "_snapshot_reference_filesystem_identity", lambda live_fd, snapshot_name: reference_id)
+    staging_guids = iter(
+        (env.staging_snapshot_guid, env.snapshot_guid if tamper == "guid_rebound_after_reference" else env.staging_snapshot_guid)
+    )
+    monkeypatch.setattr(
+        controller,
+        "_publication_snapshot_guid",
+        lambda policy, dataset, name: next(staging_guids) if dataset == env.staging_dataset else env.snapshot_guid,
+    )
+    env.policy["_trusted_owner"] = os.getuid()
+    staging_dataset = env.policy["source"]["dataset"] if tamper == "same_dataset" else env.staging_dataset
+    staging_guid = env.snapshot_guid if tamper == "same_guid" else env.staging_snapshot_guid
+    real_geteuid = os.geteuid
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 0)
+    try:
+        with pytest.raises(controller.BackupError) as error:
+            controller.publish_approval(
+                env.policy,
+                scope="complete",
+                original_snapshot_name=env.snapshot_name,
+                original_snapshot_guid=env.snapshot_guid,
+                staging_dataset=staging_dataset,
+                staging_snapshot_name=env.staging_snapshot_name,
+                staging_snapshot_guid=staging_guid,
+                staging_live_mountpoint=str(staging_live),
+            )
+    finally:
+        monkeypatch.setattr(controller.os, "geteuid", real_geteuid)
+    assert error.value.code == expected_code
+
+
+def test_selection_trie_marker_collision_and_digest_before_traversal_are_rejected(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path, selection_entries=("prefix/__selected__/selected.txt",))
+    prefix = env.mount / "prefix"
+    selected_dir = prefix / "__selected__"
+    selected_dir.mkdir(parents=True)
+    write_text(selected_dir / "selected.txt", "selected", 0o600)
+    write_text(prefix / "excluded_sibling.txt", UNSELECTED_SENTINEL, 0o600)
+    write_text(
+        env.selection_file,
+        json.dumps({"version": 1, "scope": "complete", "entries": ["prefix/__selected__/selected.txt"]}),
+        0o640,
+    )
+    write_approval(env, "complete", entries=("prefix/__selected__/selected.txt",))
+    install_identity_execute(controller, monkeypatch, env)
+    with pytest.raises(controller.BackupError) as error:
+        controller.verify_source_identity(env.policy)
+    assert error.value.code == "invalid_selection"
+
+    digest_env = build_environment(tmp_path / "digest")
+    install_identity_execute(controller, monkeypatch, digest_env)
+    write_approval(digest_env, "complete", entries=digest_env.selection_entries, selection_sha256="0" * 64)
+    called = {"walk": False}
+
+    def should_not_walk(*args, **kwargs):
+        called["walk"] = True
+        raise AssertionError("selection traversal must not run before digest validation")
+
+    monkeypatch.setattr(controller, "_resolve_selection_entries_fd", should_not_walk)
+    with pytest.raises(controller.BackupError) as digest_error:
+        controller.verify_source_identity(digest_env.policy)
+    assert digest_error.value.code == "approval_binding_mismatch"
+    assert called["walk"] is False
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_code"),
+    [
+        ("missing_approval", "invalid_approval"),
+        ("wrong_original_guid", "source_identity_mismatch"),
+        ("wrong_staging_guid", "source_identity_mismatch"),
+        ("wrong_selection_digest", "approval_binding_mismatch"),
+        ("expired", "approval_stale"),
+        ("future_issued", "approval_stale"),
+        ("wrong_generation", "approval_stale"),
+        ("wrong_view_path", "approval_binding_mismatch"),
+        ("wrong_scope_file", "approval_scope_mismatch"),
+        ("bad_filesystem_identity", "approval_binding_mismatch"),
+        ("descriptor_mount_mismatch", "approval_binding_mismatch"),
+    ],
+)
+def test_backup_rejects_unapproved_or_changed_source_before_repository_contact(tmp_path, controller, monkeypatch, scenario, expected_code):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    now = int(time.time())
+    if scenario == "missing_approval":
+        (Path(env.policy["approval_dir"]) / "complete.json").unlink()
+    elif scenario == "wrong_original_guid":
+        write_approval(env, "complete", entries=env.selection_entries, original_snapshot_guid="9999999999999999")
+    elif scenario == "wrong_staging_guid":
+        write_approval(env, "complete", entries=env.selection_entries, staging_snapshot_guid="9999999999999999")
+    elif scenario == "wrong_selection_digest":
+        write_approval(env, "complete", entries=env.selection_entries, selection_sha256="0" * 64)
+    elif scenario == "expired":
+        write_approval(
+            env,
+            "complete",
+            entries=env.selection_entries,
+            issued_at=now - 1000,
+            expires_at=now - 1,
+        )
+    elif scenario == "future_issued":
+        write_approval(
+            env,
+            "complete",
+            entries=env.selection_entries,
+            issued_at=now + 3600,
+            expires_at=now + 7200,
+        )
+    elif scenario == "wrong_generation":
+        write_approval(env, "complete", entries=env.selection_entries, policy_generation="e" * 64)
+    elif scenario == "wrong_view_path":
+        write_approval(env, "complete", entries=env.selection_entries, staging_view_path="/srv/other")
+    elif scenario == "wrong_scope_file":
+        approval = write_approval(env, "complete", entries=env.selection_entries)
+        approval["scope"] = "pilot"
+        write_json(Path(env.policy["approval_dir"]) / "complete.json", approval, 0o640)
+    elif scenario == "bad_filesystem_identity":
+        write_approval(env, "complete", entries=env.selection_entries, staging_filesystem_id="00000000:00000000:00000000")
+    elif scenario == "descriptor_mount_mismatch":
+        original_fd_mount_id = controller._fd_mount_id
+        monkeypatch.setattr(controller, "_fd_mount_id", lambda fd: original_fd_mount_id(fd) + 1)
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(env.policy, "complete")
+    assert error.value.code == expected_code
+    assert fake.calls == []
+    assert fake.operation_calls("backup") == []
+    assert fake.operation_calls("tag") == []
+    assert list(controller._receipts_dir(env.policy).glob("*.json")) == []
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "extra_top_level_file",
+        "extra_file_in_prefix_dir",
+        "symlink_extra",
+        "missing_selected",
+        "wrong_mount_source",
+        "original_mount_visible",
+        "nested_mount",
+    ],
+)
+def test_source_rejects_selection_expansion_and_unapproved_mount_topology(tmp_path, controller, monkeypatch, tamper):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    if tamper == "extra_top_level_file":
+        (env.mount / "unselected_private.txt").write_text(UNSELECTED_SENTINEL)
+    elif tamper == "extra_file_in_prefix_dir":
+        nested_env = build_environment(
+            tmp_path / "nested",
+            selection_entries=("prefix/selected.txt",),
+        )
+        env = nested_env
+        install_identity_execute(controller, monkeypatch, env)
+        write_text(env.selection_file, json.dumps({"version": 1, "entries": ["prefix/selected.txt"]}), 0o640)
+        write_approval(env, "complete", entries=("prefix/selected.txt",))
+        write_text(env.mount / "prefix" / "selected.txt", "selected", 0o600)
+        write_text(env.mount / "prefix" / "other.txt", "other", 0o600)
+    elif tamper == "symlink_extra":
+        (env.mount / "extra_symlink").symlink_to("standalone.txt")
+    elif tamper == "missing_selected":
+        (env.mount / "standalone.txt").unlink()
+    elif tamper == "wrong_mount_source":
+        env.mountinfo.write_text(
+            f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{env.snapshot_name} ro,noatime\n"
+        )
+    elif tamper == "original_mount_visible":
+        env.mountinfo.write_text(
+            f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs "
+            f"{env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+            f"{env.mount_id + 1} 1 0:51 / /mnt/original-source ro,relatime - zfs "
+            f"{DATASET}@{env.snapshot_name} ro,noatime\n"
+        )
+    elif tamper == "nested_mount":
+        env.mountinfo.write_text(
+            f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs "
+            f"{env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+            f"{env.mount_id + 1} {env.mount_id} 0:51 / {env.mount / 'approved_dir'} ro,relatime - zfs "
+            f"{DATASET}/child ro,noatime\n"
+        )
+    fake = FakeRestic(env)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.BackupError):
+        controller.backup(env.policy, "complete")
+    assert fake.calls == []
+    assert fake.operation_calls("backup") == []
+    assert list(controller._receipts_dir(env.policy).glob("*.json")) == []
+
+
+def test_worker_entry_points_fail_closed_on_missing_confinement_and_generation(tmp_path, controller, monkeypatch, caplog):
+    env = build_environment(tmp_path)
+    managed_policy = install_managed_runtime(controller, monkeypatch, env)
+    monkeypatch.delenv(controller.POLICY_GENERATION_ENV, raising=False)
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed_policy), "check"]) == 1
+    assert "missing_policy_generation" in caplog.text
+    monkeypatch.setenv(controller.POLICY_GENERATION_ENV, "e" * 64)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed_policy), "check"]) == 1
+    assert "policy_generation_mismatch" in caplog.text
+    monkeypatch.setenv(controller.POLICY_GENERATION_ENV, GENERATION)
+    monkeypatch.setattr(controller, "SELINUX_ENFORCE_PATH", tmp_path / "missing-enforce")
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed_policy), "check"]) == 1
+    assert "worker_confinement_failed" in caplog.text
+    enforce = tmp_path / "enforce-zero"
+    enforce.write_text("0")
+    monkeypatch.setattr(controller, "SELINUX_ENFORCE_PATH", enforce)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed_policy), "check"]) == 1
+    assert "worker_confinement_failed" in caplog.text
+    context = tmp_path / "wrong-domain"
+    context.write_text("system_u:system_r:unconfined_service_t:s0")
+    monkeypatch.setattr(controller, "SELF_SELINUX_CONTEXT_PATH", context)
+    enforce.write_text("1")
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed_policy), "check"]) == 1
+    assert "worker_confinement_failed" in caplog.text
+
+
+def test_direct_entry_requires_fixed_root_owned_managed_config_and_launch(tmp_path, controller, monkeypatch, caplog):
+    env = build_environment(tmp_path)
+    managed = install_managed_runtime(controller, monkeypatch, env)
+
+    # Direct caller-supplied config path is rejected even with valid generation env.
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(env.policy_file), "check"]) == 1
+    assert "untrusted_config_path" in caplog.text
+
+    # Legacy layout at the fixed managed path is rejected.
+    legacy = tmp_path / "legacy_current"
+    legacy.mkdir()
+    write_json(legacy / "policy.json", env.policy)
+    monkeypatch.setattr(controller, "MANAGED_CONFIG_PATH", legacy / "policy.json")
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(legacy / "policy.json"), "check"]) == 1
+    assert "untrusted_config_layout" in caplog.text
+
+    # Wrong configured root ownership is rejected.
+    monkeypatch.setattr(controller, "MANAGED_CONFIG_PATH", managed)
+    monkeypatch.setattr(controller, "MANAGED_ROOT_UID", os.getuid() + 1)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed), "check"]) == 1
+    assert "untrusted_config_layout" in caplog.text
+    monkeypatch.setattr(controller, "MANAGED_ROOT_UID", os.getuid())
+
+    # Wrong effective worker UID is rejected.
+    policy_data = json.loads(Path(env.policy_file).read_text())
+    policy_data["worker_uid"] = os.getuid() + 1
+    policy_data["probe_uid"] = os.getuid() + 2
+    write_json(env.policy_file, policy_data)
+    managed = install_managed_runtime(controller, monkeypatch, env)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed), "check"]) == 1
+    assert "worker_identity_mismatch" in caplog.text
+
+    # An unrelated systemd unit cannot claim admission with the right UID and generation.
+    policy_data["worker_uid"] = os.getuid()
+    env.policy["worker_uid"] = os.getuid()
+    write_json(env.policy_file, env.policy)
+    managed = install_managed_runtime(controller, monkeypatch, env)
+    controller.SELF_CGROUP_PATH.write_text("0::/system.slice/unrelated.service\n")
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed), "check"]) == 1
+    assert "managed_launch_required" in caplog.text
+
+
+def test_publish_approval_entry_point_requires_explicit_root(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    with pytest.raises(controller.BackupError) as error:
+        controller.publish_approval(
+            env.policy,
+            scope="complete",
+            original_snapshot_name=env.snapshot_name,
+            original_snapshot_guid=env.snapshot_guid,
+            staging_dataset=env.staging_dataset,
+            staging_snapshot_name=env.staging_snapshot_name,
+            staging_snapshot_guid=env.staging_snapshot_guid,
+            staging_live_mountpoint=str(tmp_path),
+        )
+    assert error.value.code == "permission_denied"
+
+
+def test_probe_client_rejects_unauthorised_peer_and_malformed_or_bound_replies(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    socket_path = Path(env.policy["probe_socket"])
+    socket_path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+
+    def serve_once(response_builder=None, mode=0o660):
+        if socket_path.exists():
+            socket_path.unlink()
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(socket_path))
+        os.chmod(socket_path, mode)
+        server.listen(1)
+        import threading
+
+        def worker():
+            conn, _ = server.accept()
+            try:
+                chunks = b""
+                while b"\n" not in chunks:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    chunks += chunk
+                if not chunks:
+                    return
+                request = security_strict_validate_request(chunks)
+                payload = response_builder(request) if response_builder is not None else b""
+                if payload:
+                    conn.sendall(payload)
+            finally:
+                conn.close()
+                server.close()
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        return thread
+
+    def security_strict_validate_request(raw: bytes):
+        return json.loads(raw[:-1].decode())
+
+    # success positive control
+    def valid_reply(request):
+        reply = _probe_reply_pool(env.policy, env, request["scope"], request["target"])
+        reply["nonce"] = request["nonce"]
+        reply["target"] = dict(request["target"])
+        return json.dumps(reply, separators=(",", ":")).encode() + b"\n"
+
+    thread = serve_once(valid_reply)
+    result = controller.query_metadata_probe(
+        env.policy,
+        "pool_status",
+        {"pool": POOL_NAME},
+        scope="complete",
+        timeout=2,
+    )
+    thread.join(timeout=2)
+    assert result["pool"] == POOL_NAME
+    assert result["capacity_percent"] == 12
+
+    # Wrong listener UID peer
+    wrong_uid_policy = copy.deepcopy(env.policy)
+    wrong_uid_policy["probe_listener_uid"] = os.getuid() + 1
+    thread = serve_once(valid_reply)
+    with pytest.raises(controller.BackupError) as error:
+        controller.query_metadata_probe(wrong_uid_policy, "pool_status", {"pool": POOL_NAME}, scope="complete", timeout=2)
+    thread.join(timeout=2)
+    assert error.value.code == "metadata_probe_identity_mismatch"
+
+    # Wrong listener SELinux domain
+    monkeypatch.setattr(
+        controller,
+        "_peer_selinux_context",
+        lambda connection: "system_u:system_r:unconfined_service_t:s0",
+    )
+    thread = serve_once(valid_reply)
+    with pytest.raises(controller.BackupError) as error:
+        controller.query_metadata_probe(env.policy, "pool_status", {"pool": POOL_NAME}, scope="complete", timeout=2)
+    thread.join(timeout=2)
+    assert error.value.code == "metadata_probe_identity_mismatch"
+    monkeypatch.setattr(
+        controller,
+        "_peer_selinux_context",
+        lambda connection: "system_u:system_r:offsite_backup_listener_test_t:s0",
+    )
+
+    # Malformed/unknown/duplicate/misbound/oversized frames
+    bad_frames = [
+        b"not-json\n",
+        b'{"schema_version":1,"extra":true}\n',
+        b"",
+    ]
+
+    def malformed(request):
+        return bad_frames[0]
+
+    thread = serve_once(malformed)
+    with pytest.raises(controller.BackupError) as error:
+        controller.query_metadata_probe(env.policy, "pool_status", {"pool": POOL_NAME}, scope="complete", timeout=2)
+    thread.join(timeout=2)
+    assert error.value.code == "metadata_probe_protocol_error"
+
+    def wrong_nonce(request):
+        reply = json.loads(valid_reply(request))
+        reply["nonce"] = "0" * 64
+        return json.dumps(reply, separators=(",", ":")).encode() + b"\n"
+
+    thread = serve_once(wrong_nonce)
+    with pytest.raises(controller.BackupError) as error:
+        controller.query_metadata_probe(env.policy, "pool_status", {"pool": POOL_NAME}, scope="complete", timeout=2)
+    thread.join(timeout=2)
+    assert error.value.code == "metadata_probe_protocol_error"
+
+    def oversized_reply(request):
+        return b"x" * 5000
+
+    thread = serve_once(oversized_reply)
+    with pytest.raises(controller.BackupError) as error:
+        controller.query_metadata_probe(env.policy, "pool_status", {"pool": POOL_NAME}, scope="complete", timeout=2)
+    thread.join(timeout=2)
+    assert error.value.code == "metadata_probe_protocol_error"
+
+    # Protected listener metadata checks happen before connect
+    socket_path.chmod(0o666)
+    with pytest.raises(controller.BackupError) as error:
+        controller.query_metadata_probe(env.policy, "pool_status", {"pool": POOL_NAME}, scope="complete", timeout=2)
+    assert error.value.code == "metadata_probe_identity_mismatch"
+    socket_path.chmod(0o660)
+
+    # Late reply deadline
+    import threading
+
+    def late_server():
+        if socket_path.exists():
+            socket_path.unlink()
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(socket_path))
+        os.chmod(socket_path, 0o660)
+        server.listen(1)
+        conn, _ = server.accept()
+        try:
+            conn.recv(4096)
+            time.sleep(1.5)
+            conn.sendall(b"{}\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            server.close()
+
+    late_thread = threading.Thread(target=late_server, daemon=True)
+    late_thread.start()
+    time.sleep(0.05)
+    with pytest.raises(controller.BackupError) as error:
+        controller.query_metadata_probe(
+            env.policy,
+            "pool_status",
+            {"pool": POOL_NAME},
+            scope="complete",
+            timeout=0.3,
+        )
+    assert error.value.code == "metadata_probe_timeout"
+    late_thread.join(timeout=3)
+
+
+def test_confined_probe_script_validates_frames_auth_and_fixed_getters(tmp_path, controller, monkeypatch):
+    probe = load_probe_module()
+    env = build_environment(tmp_path)
+    config_path = write_generation_bundle(env.config_dir, env.policy, GENERATION).parent / "probe.json"
+    enforce = tmp_path / "enforce"
+    enforce.write_text("1")
+    self_context = tmp_path / "probe-context"
+    self_context.write_text("system_u:system_r:offsite_backup_probe_t:s0")
+    monkeypatch.setattr(probe, "SELINUX_ENFORCE_PATH", enforce)
+    monkeypatch.setattr(probe, "SELF_SELINUX_CONTEXT_PATH", self_context)
+    monkeypatch.setattr(
+        probe,
+        "_peer_selinux_context",
+        lambda connection: "system_u:system_r:offsite_backup_worker_t:s0",
+    )
+    for binary in (env.policy["zpool_path"], env.policy["zfs_path"]):
+        write_text(Path(binary), "#!/bin/sh\n", 0o755)
+    calls = []
+
+    def fake_run_fixed(argv, *, deadline):
+        calls.append(argv)
+        if argv[0] == env.policy["zpool_path"]:
+            return f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t12%\t1000000000000\n".encode()
+        if argv[-1].endswith("@" + env.staging_snapshot_name):
+            return f"type\tsnapshot\nguid\t{env.staging_snapshot_guid}\ncreation\t{env.staging_snapshot_creation}\n".encode()
+        return f"type\tsnapshot\nguid\t{env.snapshot_guid}\ncreation\t{env.snapshot_creation}\n".encode()
+
+    monkeypatch.setattr(probe, "_run_fixed", fake_run_fixed)
+    lock_descriptor = os.open(env.lock_file, os.O_RDWR)
+    try:
+        fcntl.flock(lock_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        policy, generation = probe._load_current_policy(config_path)
+        assert generation == GENERATION
+    finally:
+        fcntl.flock(lock_descriptor, fcntl.LOCK_UN)
+        os.close(lock_descriptor)
+    probe.verify_probe_confinement(policy)
+    left, right = socket.socketpair()
+    try:
+        probe.verify_peer(left, policy)
+        wrong_uid_policy = copy.deepcopy(policy)
+        wrong_uid_policy["worker_uid"] = os.getuid() + 1
+        with pytest.raises(probe.ProbeError):
+            probe.verify_peer(left, wrong_uid_policy)
+    finally:
+        left.close()
+        right.close()
+    monkeypatch.setattr(
+        probe,
+        "_peer_selinux_context",
+        lambda connection: "system_u:system_r:unconfined_service_t:s0",
+    )
+    left, right = socket.socketpair()
+    try:
+        with pytest.raises(probe.ProbeError):
+            probe.verify_peer(left, policy)
+    finally:
+        left.close()
+        right.close()
+    monkeypatch.setattr(
+        probe,
+        "_peer_selinux_context",
+        lambda connection: "system_u:system_r:offsite_backup_worker_t:s0",
+    )
+
+    deadline = time.monotonic() + 5
+    request = {
+        "schema_version": 1,
+        "nonce": "a" * 64,
+        "operation": "pool_status",
+        "policy_generation": GENERATION,
+        "scope": "complete",
+        "target": {"pool": POOL_NAME},
+    }
+    reply = probe.handle_request(
+        None,
+        policy,
+        request_bytes=json.dumps(request, separators=(",", ":")).encode(),
+        deadline=deadline,
+    )
+    assert reply["pool"] == POOL_NAME
+    assert reply["nonce"] == "a" * 64
+    assert calls[-1] == [
+        env.policy["zpool_path"],
+        "list",
+        "-H",
+        "-p",
+        "-o",
+        "name,guid,health,cap,free",
+        POOL_NAME,
+    ]
+    snapshot_request = dict(
+        request,
+        operation="snapshot_identity",
+        target={"dataset": env.staging_dataset, "snapshot": env.staging_snapshot_name, "kind": "staging"},
+    )
+    snapshot_reply = probe.handle_request(
+        None,
+        policy,
+        request_bytes=json.dumps(snapshot_request, separators=(",", ":")).encode(),
+        deadline=deadline,
+    )
+    assert snapshot_reply["snapshot_guid"] == env.staging_snapshot_guid
+    assert calls[-1] == [
+        env.policy["zfs_path"],
+        "get",
+        "-H",
+        "-p",
+        "-o",
+        "property,value",
+        "type,guid,creation",
+        f"{env.staging_dataset}@{env.staging_snapshot_name}",
+    ]
+
+    invalid_requests = [
+        {"extra": 1},
+        dict(request, policy_generation="e" * 64),
+        dict(request, target={"pool": "otherpool"}),
+        dict(request, nonce="short"),
+        dict(snapshot_request, target={"dataset": DATASET, "snapshot": "unapproved", "kind": "staging"}),
+        dict(request, scope="other"),
+    ]
+    before_calls = len(calls)
+    for invalid in invalid_requests:
+        with pytest.raises(probe.ProbeError):
+            probe.handle_request(
+                None,
+                policy,
+                request_bytes=json.dumps(invalid, separators=(",", ":")).encode(),
+                deadline=deadline,
+            )
+    assert len(calls) == before_calls
+
+    # Strict frame reader rejects incomplete, oversized and extra frames.
+    def frame_error(payload: bytes):
+        a, b = socket.socketpair()
+        try:
+            b.sendall(payload)
+            b.shutdown(socket.SHUT_WR)
+            with pytest.raises(probe.ProbeError):
+                probe._read_frame(a, deadline=time.monotonic() + 2)
+        finally:
+            a.close()
+            b.close()
+
+    frame_error(b"{}")
+    frame_error(b"x" * 3000 + b"\n")
+    frame_error(b"{}\n{}\n")
+    frame_error(b"{}\nextra\n")
+    a, b = socket.socketpair()
+    try:
+        valid = json.dumps(request, separators=(",", ":")).encode() + b"\n"
+        b.sendall(valid)
+        b.shutdown(socket.SHUT_WR)
+        assert probe._read_frame(a, deadline=time.monotonic() + 2) == valid[:-1]
+    finally:
+        a.close()
+        b.close()
+
+    # Probe refuses missing/wrong SELinux confinement.
+    enforce.write_text("0")
+    with pytest.raises(probe.ProbeError):
+        probe.verify_probe_confinement(policy)
+    enforce.write_text("1")
+    self_context.write_text("system_u:system_r:unconfined_service_t:s0")
+    with pytest.raises(probe.ProbeError):
+        probe.verify_probe_confinement(policy)
+
+
+def test_probe_templates_and_unit_confine_probe_and_remove_worker_zfs_device(tmp_path):
+    defaults = yaml.safe_load(DEFAULTS.read_text())
+    context = dict(defaults)
+    context["offsite_backup_probe_socket"] = "/run/offsite-backup-probe/probe.sock"
+    context["offsite_backup_script_path"] = "/usr/local/sbin/offsite-backup-probe"
+    context["offsite_backup_config_dir"] = "/etc/offsite-backup"
+    context["offsite_backup_selinux_probe_domain"] = "offsite_backup_probe_t"
+    context["ansible_managed"] = "Ansible managed"
+    socket_unit = render_template(ROLE / "templates/offsite-backup-probe.socket.j2", **context)
+    assert "ListenStream=/run/offsite-backup-probe/probe.sock" in socket_unit
+    assert "SocketMode=0660" in socket_unit
+    assert "SocketUser=root" in socket_unit
+    assert "SocketGroup=offsite-backup" in socket_unit
+    assert "Accept=yes" in socket_unit
+    assert "MaxConnections=32" in socket_unit
+    assert "MaxConnectionsPerSource=8" in socket_unit
+    assert "Backlog=32" in socket_unit
+    assert "TriggerLimitIntervalSec=30s" in socket_unit
+    assert "TriggerLimitBurst=128" in socket_unit
+    service_unit = render_template(ROLE / "templates/offsite-backup-probe@.service.j2", **context)
+    assert "User=offsite-backup-probe" in service_unit
+    assert "Group=offsite-backup-probe" in service_unit
+    assert "NoNewPrivileges=yes" in service_unit
+    assert "CapabilityBoundingSet=" in service_unit
+    assert "DevicePolicy=closed" in service_unit
+    assert "DeviceAllow=/dev/zfs rw" in service_unit
+    assert "DeviceAllow=/dev/zfs r\n" not in service_unit
+    assert "SELinuxContext=system_u:system_r:offsite_backup_probe_t:s0" in service_unit
+    assert "RestrictAddressFamilies=AF_UNIX" in service_unit
+    assert "StandardInput=socket" in service_unit
+    assert "TimeoutStartSec=30s" in service_unit
+    assert "CollectMode=inactive-or-failed" in service_unit
+    assert "ProtectProc=invisible" in service_unit
+    assert "ProcSubset=pid" in service_unit
+    assert (
+        f"ExecStart=/etc/offsite-backup/generations/{context['offsite_backup_policy_generation']}/bin/offsite-backup-probe --config /etc/offsite-backup/current/probe.json --socket-peer"
+        in service_unit
+    )
+    for path in (
+        ROLE / "templates/offsite-backup.service.j2",
+        ROLE / "tasks/action.yml",
+    ):
+        assert "DeviceAllow=/dev/zfs" not in path.read_text()
+    cil = (ROLE / "files/offsite_backup.cil").read_text()
+    assert "(type offsite_backup_worker_t)" in cil
+    assert "(type offsite_backup_probe_t)" in cil
+    assert "(type offsite_backup_staging_t)" in cil
+    assert "(type offsite_backup_probe_config_t)" in cil
+    assert "offsite_backup_zfs_device_t" not in cil
+    assert "(allow offsite_backup_probe_t device_t (chr_file" in cil
+    assert "(allow offsite_backup_worker_t device_t" not in cil
+    assert "(typeattributeset chr_file" not in cil
+    assert "(allow offsite_backup_worker_t self (process (fork" in cil
+    assert "(neverallow offsite_backup_probe_t shadow_t" in cil
+    assert "(neverallow offsite_backup_probe_t offsite_backup_config_t (file (read open)))" in cil
+    setup_source = SETUP_TASKS.read_text()
+    assert "offsite-backup-probe.conf" in setup_source
+    assert "d {{ offsite_backup_probe_socket_dir }} 0750 root {{ offsite_backup_group }} -" in setup_source
+    assert "setype: offsite_backup_staging_t" not in setup_source
+    assert "setype: offsite_backup_zfs_device_t" not in setup_source
+    assert "- name: Restore staged view SELinux labels" not in setup_source
+    security_source = (ROLE / "files/offsite_backup_security.py").read_text()
+    for ioctl_number in ("0x5A04", "0x5A05", "0x5A12", "0x5A27", "0x5A33"):
+        assert ioctl_number in security_source
+    for forbidden in ("0x5A47", "0x5A18", "0x5A1C", "0x5A23", "0x5A42", "0x5A16", "0x5A26"):
+        assert forbidden not in security_source
+    probe_source = (ROLE / "files/offsite-backup-probe.py").read_text()
+    assert "SO_PEERSEC" in probe_source
+    assert "PEER_PROC_ROOT" not in probe_source
+    assert "def verify_peer(connection" in probe_source
+
+
+def test_config_generation_publication_is_atomic_and_admission_refuses_mixed_state(tmp_path, controller, monkeypatch):
+    helper = load_apply_helper()
+    security = load_security()
+    workspace = _helper_workspace(tmp_path)
+    first_plan = _helper_plan(workspace)
+    code, stdout, stderr = _run_helper_in_process(helper, first_plan)
+    assert code == 0, stderr
+    first_id = json.loads(stdout)["generation"]
+    assert (workspace.config / "current").is_symlink()
+    assert os.readlink(workspace.config / "current") == f"generations/{first_id}"
+
+    second_plan = _helper_plan(workspace)
+    second_plan["generation_files"].append(
+        {
+            "path": "extra.txt",
+            "content": "SECOND_GENERATION\n",
+            "uid": os.getuid(),
+            "gid": os.getgid(),
+            "mode": "0640",
+        }
+    )
+    real_replace = helper.os.replace
+
+    def failing_replace(src, dst, *args, **kwargs):
+        if str(dst).endswith("/current"):
+            raise OSError("simulated interruption before pointer switch")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(helper.os, "replace", failing_replace)
+    code, stdout, stderr = _run_helper_in_process(helper, second_plan)
+    assert code == 1
+    assert stdout == ""
+    assert "could not be published" in stderr.lower()
+    assert os.readlink(workspace.config / "current") == f"generations/{first_id}"
+    assert (workspace.config / "current" / "repository").read_text() == "rclone:gdrive-offsite:offsite/repo\n"
+    assert (workspace.config / ".publication-incomplete").exists()
+    with pytest.raises(security.ContractError) as error:
+        security.load_generation_bundle(workspace.config / "current" / "policy.json", require_layout=True)
+    assert "incomplete" in str(error.value).lower()
+    monkeypatch.setattr(helper.os, "replace", real_replace)
+    code, stdout, stderr = _run_helper_in_process(helper, second_plan)
+    assert code == 0, stderr
+    second_id = json.loads(stdout)["generation"]
+    assert second_id != first_id
+    assert json.loads(stdout)["changed"] is True
+    assert os.readlink(workspace.config / "current") == f"generations/{second_id}"
+    assert (workspace.config / "current" / "repository").read_text() == "rclone:gdrive-offsite:offsite/repo\n"
+    assert (workspace.config / ".publication-incomplete").exists()
+    assert (workspace.config / "generations" / second_id / "extra.txt").read_text() == "SECOND_GENERATION\n"
+
+    with pytest.raises(helper.ApplyError, match="did not load"):
+        _finish_fixture_publication(helper, workspace, second_id, monkeypatch, loaded_generation=first_id)
+    assert (workspace.config / ".publication-incomplete").exists()
+    with pytest.raises(security.ContractError, match="incomplete"):
+        security.load_generation_bundle(
+            workspace.config / "current" / "probe.json", manifest_name="probe-manifest.json", required_files={"probe.json"}
+        )
+    _finish_fixture_publication(helper, workspace, second_id, monkeypatch)
+    config_policy = workspace.config / "current" / "policy.json"
+    config_policy.write_text(config_policy.read_text() + " ")
+    with pytest.raises(security.ContractError):
+        security.load_generation_bundle(config_policy, require_layout=True)
+
+    # Unit reload admission requires exact unit/policy generation agreement.
+    policy = {"policy_generation": first_id}
+    monkeypatch.setenv("OFFSITE_BACKUP_POLICY_GENERATION", second_id)
+    with pytest.raises(controller.BackupError) as error:
+        controller.verify_policy_generation_admission(policy)
+    assert error.value.code == "policy_generation_mismatch"
+    monkeypatch.delenv("OFFSITE_BACKUP_POLICY_GENERATION", raising=False)
+    with pytest.raises(controller.BackupError) as error:
+        controller.verify_policy_generation_admission(policy)
+    assert error.value.code == "missing_policy_generation"
+    monkeypatch.setenv("OFFSITE_BACKUP_POLICY_GENERATION", first_id)
+    controller.verify_policy_generation_admission(policy)
+
+
+def test_config_generation_transaction_rejects_concurrent_start_and_recovers_marker(tmp_path, monkeypatch):
+    helper = load_apply_helper()
+    workspace = _helper_workspace(tmp_path)
+    plan = _helper_plan(workspace)
+    lock_descriptor = os.open(workspace.lock_file, os.O_RDWR)
+    try:
+        fcntl.flock(lock_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, stdout, stderr = _run_helper_in_process(helper, plan)
+        assert code == 1
+        assert "active off-site backup" in stderr.lower()
+        assert not (workspace.config / "current").exists()
+        assert not (workspace.config / "generations").exists()
+    finally:
+        fcntl.flock(lock_descriptor, fcntl.LOCK_UN)
+        os.close(lock_descriptor)
+    marker = workspace.config / ".publication-incomplete"
+    marker.write_text("0" * 64 + "\n")
+    marker.chmod(0o600)
+    code, stdout, stderr = _run_helper_in_process(helper, plan)
+    assert code == 0, stderr
+    assert marker.exists()
+    _finish_fixture_publication(helper, workspace, json.loads(stdout)["generation"], monkeypatch)
+    assert not marker.exists()
+    assert (workspace.config / "current").is_symlink()
+
+
+def test_final_pre_promotion_probe_loss_or_identity_change_blocks_promotion(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    fake = FakeRestic(env)
+    calls = {"n": 0}
+    original_verify = controller.verify_source_identity
+
+    def fail_on_final_check(policy, **kwargs):
+        if kwargs.get("validate_selection") is False and kwargs.get("stage") == "post":
+            raise controller.BackupError("source_identity_mismatch", "Probe identity changed in final interval")
+        calls["n"] += 1
+        return original_verify(policy, **kwargs)
+
+    monkeypatch.setattr(controller, "verify_source_identity", fail_on_final_check)
+    monkeypatch.setattr(controller, "run_restic", fake)
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(env.policy, "complete")
+    assert error.value.code == "source_identity_mismatch"
+    assert fake.operation_calls("tag") == []
+    assert calls["n"] >= 2
+    state = read_recovery_state(controller, env)
+    assert state["last_complete_backup"] == prior["last_complete_backup"]
+    assert list(controller._receipts_dir(env.policy).glob("*.json")) == []
 
 
 # ---------------------------------------------------------------------------
@@ -4336,6 +6029,7 @@ os.execv(REAL_RESTIC, [REAL_RESTIC, *args])
     env.policy["zfs_path"] = str(zfs_script)
     env.policy["restic_path"] = str(shim)
     write_json(env.policy_file, env.policy)
+    start_fake_probe_server(env)
     return SimpleNamespace(
         bin_dir=bin_dir,
         rclone_script=rclone_script,
@@ -4377,27 +6071,763 @@ def _isolated_ansible_environment(root):
     return environment
 
 
-def _run_controller_cli(policy_path, *args, timeout=120, mountinfo_path=None):
-    command = [sys.executable]
-    if mountinfo_path is None:
-        command.extend([str(SCRIPT), "--config", str(policy_path), *args])
-    else:
-        launcher = (
-            "import importlib.util, sys\n"
-            "from pathlib import Path\n"
-            f"spec = importlib.util.spec_from_file_location('offsite_backup_cli', {str(SCRIPT)!r})\n"
-            "module = importlib.util.module_from_spec(spec)\n"
-            "spec.loader.exec_module(module)\n"
-            f"module.MOUNTINFO_PATH = Path({str(mountinfo_path)!r})\n"
-            f"sys.exit(module.main({['--config', str(policy_path), *args]!r}))\n"
+def _run_local_tasks(tmp_path, tasks, variables):
+    if not ANSIBLE_PLAYBOOK.is_file():
+        pytest.skip("ansible-playbook is not available in the verification environment")
+    playbook = tmp_path / "tasks.yml"
+    playbook.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": variables, "tasks": tasks}]))
+    return subprocess.run(
+        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", "-e", "ansible_become=false", str(playbook)],
+        cwd=ROOT,
+        env=_isolated_ansible_environment(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def _stub_unit_manager(unit_paths, units, *args, version="257.6-1.el10"):
+    assert args[:2] == ("--system", "--no-pager")
+    if args[2:5] == ("--no-legend", "--plain", "list-units"):
+        return "".join(f"{unit} loaded active running Synthetic probe\n" for unit in units if "@connection-" in unit)
+    assert args[2] == "show"
+    if args[3] != "--all":
+        assert args[3:] == ("--property", "UnitPath", "--property", "Version")
+        return f"UnitPath={' '.join(unit_paths)}\nVersion={version}\n"
+    unit = args[-1]
+    reply = {
+        "Id": unit,
+        "Names": unit,
+        "LoadState": "not-found",
+        "ActiveState": "inactive",
+        "FragmentPath": "",
+        "DropInPaths": "",
+        "NeedDaemonReload": "no",
+        **dict.fromkeys(
+            [
+                "Requires",
+                "Requisite",
+                "Wants",
+                "BindsTo",
+                "PartOf",
+                "Upholds",
+                "Conflicts",
+                "Triggers",
+                "OnFailure",
+                "OnSuccess",
+                "PropagatesReloadTo",
+                "PropagatesStopTo",
+                "JoinsNamespaceOf",
+                "RequiredBy",
+                "RequisiteOf",
+                "WantedBy",
+                "BoundBy",
+                "UpheldBy",
+                "ConsistsOf",
+                "ConflictedBy",
+                "Before",
+                "TriggeredBy",
+                "OnFailureOf",
+                "OnSuccessOf",
+                "ReloadPropagatedFrom",
+                "StopPropagatedFrom",
+                "After",
+                "RequiresMountsFor",
+                "WantsMountsFor",
+            ],
+            "",
+        ),
+        **dict.fromkeys(("FailureAction", "SuccessAction", "StartLimitAction", "JobTimeoutAction"), "none"),
+        **units.get(unit, {}),
+    }
+    return "".join(f"{name}={reply[name]}\n" for name in args[5:-1:2] if name in reply and reply[name] is not None)
+
+
+def _setup_unit_preflight_stub(tmp_path, task, unit_directory, loaded, additional_unit_paths=()):
+    stub = tmp_path / "systemctl"
+    unit_paths = [str(path) for path in (unit_directory, *additional_unit_paths)]
+    write_text(
+        stub,
+        f"#!{sys.executable}\nimport sys\n{inspect.getsource(_stub_unit_manager)}\n"
+        f"sys.stdout.write(_stub_unit_manager({unit_paths!r}, {loaded!r}, *sys.argv[1:]))\n",
+        0o700,
+    )
+    helper = tmp_path / "preflight.py"
+    write_text(
+        helper,
+        APPLY_HELPER.read_text()
+        .replace('"/usr/bin/systemctl"', repr(str(stub)))
+        .replace('Path("/etc/systemd/system")', f"Path({str(unit_directory)!r})"),
+    )
+    task["ansible.builtin.command"]["stdin"] = "{{ lookup('file', " + repr(str(helper)) + ", rstrip=False) }}"
+    task["ansible.builtin.command"]["argv"][0] = sys.executable
+
+
+@pytest.mark.integration
+def test_setup_runs_worker_links_and_selinux_label_tasks_on_localhost(tmp_path):
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    root = tmp_path / "root"
+    root.mkdir()
+    config = tmp_path / "config"
+    config.mkdir()
+    executable = tmp_path / "offsite-backup"
+    executable.symlink_to(config / "controller")
+    events = tmp_path / "label-events"
+    command = tmp_path / "label-command"
+    write_text(
+        command,
+        f"""#!{sys.executable}
+import json
+import sys
+
+args = sys.argv[1:]
+with open({str(events)!r}, "a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args == ["fcontext", "-a", "-t", "offsite_backup_config_t", {str(config)!r}]:
+    print("already defined", file=sys.stderr)
+    sys.exit(1)
+""",
+        0o700,
+    )
+    create_links, add_labels, reconcile, stat_labels, apply_labels = (
+        task_named(setup_tasks, name)
+        for name in (
+            "Create minimal worker root library compatibility links",
+            "Declare SELinux labels for off-site backup managed paths",
+            "Reconcile existing SELinux labels for off-site backup managed paths",
+            "Inspect SELinux relabel targets for off-site backups",
+            "Apply SELinux labels to off-site backup managed paths",
         )
-        command.extend(["-c", launcher])
+    )
+    add_labels["loop"] = [
+        {"target": str(config), "setype": "offsite_backup_config_t"},
+        {"target": str(executable), "setype": "offsite_backup_worker_exec_t"},
+    ]
+    for task in (add_labels, reconcile, apply_labels):
+        task["ansible.builtin.command"]["argv"][0] = str(command)
+    variables = {
+        "ansible_facts": {"selinux": {"status": "enabled"}},
+        "offsite_backup_config_dir": str(config),
+        "offsite_backup_worker_root_dir": str(root),
+        "offsite_backup_script_path": str(executable),
+        **{
+            f"offsite_backup_{name}": str(tmp_path / name)
+            for name in ("approval_dir", "state_dir", "cache_dir", "metrics_dir", "lock_dir", "probe_socket_dir", "probe_script_path")
+        },
+    }
+    result = _run_local_tasks(tmp_path, [create_links, add_labels, reconcile, stat_labels, apply_labels], variables)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for name, source in {"bin": "usr/bin", "sbin": "usr/sbin", "lib": "usr/lib", "lib64": "usr/lib64"}.items():
+        assert os.readlink(root / name) == source
+    assert [json.loads(line) for line in events.read_text().splitlines()] == [
+        ["fcontext", "-a", "-t", "offsite_backup_config_t", str(config)],
+        ["fcontext", "-a", "-t", "offsite_backup_worker_exec_t", str(executable)],
+        ["fcontext", "-m", "-t", "offsite_backup_config_t", str(config)],
+        ["-RF", str(config)],
+        ["-F", str(executable)],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("installation", "error"),
+    [
+        ("fresh", ""),
+        ("package_a", ""),
+        ("interrupted_package_a", ""),
+        ("legacy_policy", "Pre-Package A off-site backup files prevent safe publication"),
+        ("legacy_controller", "Pre-Package A off-site backup files prevent safe publication"),
+        ("legacy_link", "Pre-Package A off-site backup files prevent safe publication"),
+        ("legacy_alternate_paths", "offsite-backup-check.service on disk: Legacy or unrecognised systemd launch command"),
+        ("legacy_dependency_on_disk", "Unrecognised systemd dependency directory offsite-backup-check.service.requires"),
+        ("legacy_dependency_stale", "offsite-backup-check.service in systemd: Unrecognised loaded systemd launch relationship Requires"),
+        ("legacy_alias_dependency", "Unrecognised systemd alias for a role-owned unit"),
+    ],
+)
+@pytest.mark.integration
+def test_setup_refuses_legacy_offsite_backup_before_any_mutation(tmp_path, installation, error):
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    first_mutation = setup_tasks.index(task_named(setup_tasks, "Ensure off-site backup system group exists"))
+    config = tmp_path / "config"
+    config.mkdir(mode=0o755)
+    executable = tmp_path / "offsite-backup"
+    state = tmp_path / "state"
+    preserved = {
+        state / "rclone" / "rclone.conf": "synthetic refreshable configuration",
+        state / "state" / "recovery.json": "synthetic recovery evidence",
+        tmp_path / "backend" / "config": "synthetic repository",
+    }
+    marker = config / ".publication-incomplete"
+    unit_directory = tmp_path / "system-units"
+    unit_directory.mkdir(mode=0o755)
+    additional_unit_paths = []
+    loaded = {}
+    if installation == "package_a":
+        generation = config / "generations" / GENERATION
+        write_text(generation / "bin" / "offsite-backup", "synthetic managed controller")
+        (config / "current").symlink_to(generation.relative_to(config))
+        executable.symlink_to(config / "current" / "bin" / "offsite-backup")
+    elif installation in {"interrupted_package_a", "legacy_dependency_on_disk", "legacy_dependency_stale", "legacy_alias_dependency"}:
+        _unit_guard_generation(config, HEX_A)
+        _unit_guard_generation(config, GENERATION)
+        (config / "current").symlink_to(f"generations/{GENERATION}")
+        executable.symlink_to(config / "current" / "bin" / "offsite-backup")
+        preserved[marker] = GENERATION + "\n"
+        service = unit_directory / "offsite-backup-check.service"
+        preserved[service] = _unit_guard_rendered_unit(SERVICE_TEMPLATE, config, GENERATION)
+        loaded[service.name] = _unit_guard_loaded_service(service, _unit_guard_rendered_unit(SERVICE_TEMPLATE, config, HEX_A))
+        loaded[service.name]["NeedDaemonReload"] = "yes"
+        if installation != "interrupted_package_a":
+            dependency_owner = service.name
+            if installation == "legacy_alias_dependency":
+                vendor = tmp_path / "vendor-units"
+                vendor.mkdir(mode=0o755)
+                additional_unit_paths.append(vendor)
+                dependency_owner = "retired-check-alias.service"
+                alias = unit_directory / dependency_owner
+                alias.symlink_to(vendor / service.name)
+                assert alias.is_symlink() and not alias.exists()
+            retired_unit = unit_directory / "retired-offsite-check.service"
+            preserved[retired_unit] = "[Service]\nType=oneshot\nExecStart=/opt/retired/offsite-backup check\n"
+            dependency = unit_directory / f"{dependency_owner}.requires" / retired_unit.name
+            dependency.parent.mkdir(mode=0o755)
+            dependency.symlink_to(retired_unit)
+            if installation == "legacy_dependency_stale":
+                loaded[service.name]["Requires"] += " " + retired_unit.name
+                dependency.unlink()
+                dependency.parent.rmdir()
+    elif installation == "legacy_policy":
+        preserved[config / "policy.json"] = "synthetic legacy policy"
+        preserved[config / "repository.password"] = "synthetic legacy credential"
+    elif installation == "legacy_controller":
+        preserved[executable] = "synthetic legacy controller"
+    elif installation == "legacy_link":
+        executable.symlink_to(tmp_path / "legacy-controller")
+    elif installation == "legacy_alternate_paths":
+        legacy_executable = tmp_path / "old-bin" / "offsite-backup"
+        legacy_policy = tmp_path / "old-config" / "policy.json"
+        preserved[legacy_executable] = "synthetic legacy controller"
+        preserved[legacy_policy] = "synthetic legacy policy"
+        service = unit_directory / "offsite-backup-check.service"
+        preserved[service] = f"[Service]\nType=oneshot\nNoNewPrivileges=yes\nExecStart={legacy_executable} --config {legacy_policy} check\n"
+        loaded[service.name] = {
+            "LoadState": "loaded",
+            "FragmentPath": str(service),
+            "ExecStartEx": f"{{ path={legacy_executable} ; argv[]={legacy_executable} --config {legacy_policy} check ; flags= ; pid=0 }}",
+        }
+    for path, content in preserved.items():
+        write_text(path, content)
+    before = {path: path.stat().st_mtime_ns for path in preserved}
+    mutation = tmp_path / "first-mutation"
+    guard = task_named(setup_tasks, "Verify existing off-site backup unit launches before setup")
+    _setup_unit_preflight_stub(tmp_path, guard, unit_directory, loaded, additional_unit_paths)
+    result = _run_local_tasks(
+        tmp_path,
+        [
+            *setup_tasks[:first_mutation],
+            {"name": "Record that setup would begin mutation", "ansible.builtin.copy": {"dest": str(mutation), "content": "started"}},
+        ],
+        {
+            "offsite_backup_config_dir": str(config),
+            "offsite_backup_script_path": str(executable),
+            "offsite_backup_unit_prefix": "offsite-backup",
+        },
+    )
+    if error:
+        assert not mutation.exists(), result.stdout + result.stderr
+        assert result.returncode != 0
+        assert error in result.stdout + result.stderr
+        if installation == "legacy_alternate_paths":
+            assert not executable.exists()
+            assert not (config / "policy.json").exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mutation.exists()
+    assert marker.exists() == (marker in preserved)
+    assert {path: path.read_text() for path in preserved} == preserved
+    assert {path: path.stat().st_mtime_ns for path in preserved} == before
+
+
+def _unit_guard_generation(config, generation_id):
+    root = config / "generations" / generation_id
+    for path in (config, root.parent, root, root / "bin"):
+        path.mkdir(mode=0o755, exist_ok=True)
+    files = {}
+    for binary in ("offsite-backup", "offsite-backup-probe"):
+        name = f"bin/{binary}"
+        content = f"synthetic {binary}\n"
+        write_text(root / name, content, 0o755)
+        files[name] = hashlib.sha256(content.encode()).hexdigest()
+    write_json(root / "generation.json", {"schema_version": 1, "generation": generation_id, "files": files}, 0o640)
+
+
+def _unit_guard_rendered_unit(template, config, generation_id, operation="check"):
+    return render_template(
+        template,
+        **(
+            yaml.safe_load(DEFAULTS.read_text())
+            | {
+                "ansible_managed": "Synthetic unit",
+                "offsite_backup_operation": operation,
+                "offsite_backup_policy_generation": generation_id,
+                "offsite_backup_config_dir": str(config),
+                "offsite_backup_source_mountpoint": "/srv/synthetic-source",
+                "offsite_backup_source_pilot_staging_view": "/srv/staging/pilot",
+                "offsite_backup_source_complete_staging_view": "/srv/staging/complete",
+                "offsite_backup_probe_socket": "/run/offsite-backup-probe/probe.sock",
+                "offsite_backup_lock_file": "/var/lib/offsite-backup-lock/operation.lock",
+            }
+        ),
+    )
+
+
+def _unit_guard_loaded_service(fragment, text):
+    directives = [line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#")]
+    fields = dict(directives)
+    command = fields["ExecStart"]
+    probe = command.endswith(" --socket-peer")
+    slice_unit = r'"system-offsite\\x2dbackup\\x2dprobe.slice"' if probe else "system.slice"
+    requires = ["sysinit.target", slice_unit]
+    if not probe:
+        requires.extend(["-.mount", *fields["Requires"].split()])
+    wants = ["tmp.mount", "var-tmp.mount", *fields.get("Wants", "").split()]
+    required_mounts_for = "" if probe else "/run/offsite-backup /var/cache/offsite-backup"
+    wanted_mounts_for = " ".join(["/tmp", "/var/tmp", *fields.get("RootDirectory", "").split()])
+    return dict.fromkeys(
+        (
+            "PassEnvironment",
+            "UnsetEnvironment",
+            "RootImage",
+            "TemporaryFileSystem",
+            "MountImages",
+            "ExtensionImages",
+            "ExtensionDirectories",
+        ),
+        "",
+    ) | {
+        "LoadState": "loaded",
+        "FragmentPath": str(fragment),
+        "ExecStartEx": f"{{ path={command.split()[0]} ; argv[]={command} ; flags= ; start_time=[n/a] ; pid=0 }}",
+        "Environment": " ".join(value for key, value in directives if key == "Environment"),
+        "Type": fields["Type"],
+        "NoNewPrivileges": fields["NoNewPrivileges"],
+        "PrivateTmp": fields["PrivateTmp"],
+        "RuntimeDirectory": fields.get("RuntimeDirectory", ""),
+        "CacheDirectory": fields.get("CacheDirectory", ""),
+        "Restart": "no",
+        "RemainAfterExit": "no",
+        "DefaultDependencies": "yes",
+        "StopWhenUnneeded": "no",
+        "Requires": " ".join(requires),
+        "Wants": " ".join(wants),
+        "After": " ".join(
+            ["sysinit.target", "basic.target", slice_unit, "systemd-journald.socket", "systemd-tmpfiles-setup.service", "var-tmp.mount"]
+            + [value for key, value in directives if key == "After"]
+        ),
+        "Before": "shutdown.target",
+        "Conflicts": "shutdown.target",
+        "RequiresMountsFor": required_mounts_for,
+        "WantsMountsFor": wanted_mounts_for,
+        "RootDirectory": fields.get("RootDirectory", ""),
+        "BindPaths": fields.get("BindPaths", "").replace(":norbind", ""),
+        "BindReadOnlyPaths": fields.get("BindReadOnlyPaths", "").replace(":norbind", ""),
+    }
+
+
+@pytest.mark.parametrize(
+    ("scenario", "error"),
+    [
+        ("interrupted", ""),
+        ("disk_only", ""),
+        ("stale_loaded_legacy", "in systemd: Legacy or unrecognised"),
+        ("legacy_on_disk", "on disk: Legacy or unrecognised"),
+        ("wrong_publication_root", "different publication root"),
+        ("unknown_manager", "lookup directories could not be identified"),
+        ("incomplete_properties", "did not return all launch properties"),
+        ("stale_removed_dropin", "Unrecognised systemd unit drop-in"),
+        ("pending_prefix_dropin", "Unrecognised systemd unit drop-in"),
+        ("pending_type_dropin", "Unrecognised systemd unit drop-in"),
+        ("pending_probe_dropin", "Unrecognised systemd unit drop-in"),
+        ("loaded_extra_command", "Unrecognised loaded systemd service launch settings"),
+        ("loaded_probe_instance_override", "Unrecognised loaded systemd service launch settings"),
+        ("unmanaged_alias", "Unrecognised systemd alias"),
+        ("cross_directory_alias_chain", "Unrecognised systemd alias"),
+        ("shadowed_role_alias", "Unrecognised systemd alias"),
+        ("normalised_role_alias", "Unrecognised systemd alias"),
+        ("probe_instance_alias", "Unrecognised systemd alias"),
+        ("stale_alias_names", "Systemd could not identify the role-owned unit"),
+        ("unrelated_alias_chain", ""),
+        ("tampered_generation", "trusted Package A generation"),
+    ],
+)
+def test_existing_systemd_units_require_recognised_disk_and_loaded_launches(tmp_path, monkeypatch, scenario, error):
+    helper = load_apply_helper()
+    unit_directory, vendor, config = (tmp_path / directory for directory in ("units", "vendor", "config"))
+    for directory in (unit_directory, vendor):
+        directory.mkdir(mode=0o755)
+    monkeypatch.setattr(helper, "_UNIT_DIRECTORY", unit_directory)
+    _unit_guard_generation(config, HEX_A)
+    _unit_guard_generation(config, HEX_B)
+    (config / "current").symlink_to(f"generations/{HEX_B}")
+    marker = config / ".publication-incomplete"
+    write_text(marker, HEX_B + "\n")
+    fragment = unit_directory / "offsite-backup-check.service"
+    old = _unit_guard_rendered_unit(SERVICE_TEMPLATE, config, HEX_A)
+    new = _unit_guard_rendered_unit(SERVICE_TEMPLATE, config, HEX_B)
+    write_text(fragment, new, 0o644)
+    # On interruption the manager may still hold the previous immutable generation.
+    props = _unit_guard_loaded_service(fragment, old) | {"NeedDaemonReload": "yes"}
+    manager = {fragment.name: props}
+    directories = [str(unit_directory), str(vendor)]
+    if scenario in {"interrupted", "loaded_probe_instance_override"}:
+        (vendor / "service.d").mkdir(mode=0o755)
+        dropin = vendor / "service.d" / "10-timeout-abort.conf"
+        write_text(dropin, "[Service]\nTimeoutStopFailureMode=abort\n", 0o644)
+        props["DropInPaths"] = str(dropin)
+        # Exercise the other executable and triggering units from the shipped templates.
+        for operation in ("backup", "pilot-backup"):
+            worker = unit_directory / f"offsite-backup-{operation}.service"
+            text = _unit_guard_rendered_unit(SERVICE_TEMPLATE, config, HEX_B, operation)
+            write_text(worker, text, 0o644)
+            manager[worker.name] = _unit_guard_loaded_service(worker, text)
+        for operation in ("backup", "check"):
+            timer = unit_directory / f"offsite-backup-{operation}.timer"
+            write_text(timer, _unit_guard_rendered_unit(TIMER_TEMPLATE, config, HEX_B, operation), 0o644)
+            target = f"offsite-backup-{operation}.service"
+            manager[timer.name] = {
+                "LoadState": "loaded",
+                "FragmentPath": str(timer),
+                "Unit": target,
+                "Persistent": "yes",
+                "Triggers": target,
+                "DefaultDependencies": "yes",
+                "StopWhenUnneeded": "no",
+                "Requires": "sysinit.target var-lib.mount",
+                "RequiresMountsFor": "/var/lib/systemd/timers",
+                "Conflicts": "shutdown.target",
+                "WantedBy": "timers.target",
+            }
+            manager[target]["TriggeredBy"] = timer.name
+            enabled_timers = unit_directory / "timers.target.wants"
+            enabled_timers.mkdir(mode=0o755, exist_ok=True)
+            (enabled_timers / timer.name).symlink_to(timer)
+        socket_unit = unit_directory / "offsite-backup-probe.socket"
+        socket_template = ROLE / "templates/offsite-backup-probe.socket.j2"
+        write_text(socket_unit, _unit_guard_rendered_unit(socket_template, config, HEX_B), 0o644)
+        enabled_sockets = unit_directory / "sockets.target.wants"
+        enabled_sockets.mkdir(mode=0o755)
+        (enabled_sockets / socket_unit.name).symlink_to(socket_unit)
+        manager[socket_unit.name] = {
+            "LoadState": "loaded",
+            "FragmentPath": str(socket_unit),
+            "Accept": "yes",
+            "Listen": "/run/offsite-backup-probe/probe.sock (Stream)",
+            "DefaultDependencies": "yes",
+            "StopWhenUnneeded": "no",
+            "WantedBy": "sockets.target",
+            "Requires": "system.slice sysinit.target run.mount",
+            "RequiresMountsFor": "/run/offsite-backup-probe/probe.sock",
+            "RequiredBy": "offsite-backup-check.service offsite-backup-backup.service offsite-backup-manual-init.service",
+            "Conflicts": "shutdown.target",
+            "Triggers": "offsite-backup-probe@connection-1.service",
+        }
+        probe = unit_directory / "offsite-backup-probe@.service"
+        probe_template = ROLE / "templates/offsite-backup-probe@.service.j2"
+        text = _unit_guard_rendered_unit(probe_template, config, HEX_A)
+        write_text(probe, _unit_guard_rendered_unit(probe_template, config, HEX_B), 0o644)
+        manager["offsite-backup-probe@readiness-check.service"] = _unit_guard_loaded_service(probe, text)
+        actual_probe = _unit_guard_loaded_service(probe, text) | {"TriggeredBy": socket_unit.name}
+        if scenario == "loaded_probe_instance_override":
+            actual_probe["ExecStartPre"] = "{ path=/usr/bin/false }"
+        manager["offsite-backup-probe@connection-1.service"] = actual_probe
+    elif scenario == "disk_only":
+        manager.clear()
+    elif scenario in {"stale_loaded_legacy", "legacy_on_disk"}:
+        old_exec = "/opt/previous/offsite-backup --config /etc/previous/policy.json check"
+        legacy = re.sub(r"(?m)^ExecStart=.*$", f"ExecStart={old_exec}", old)
+        if scenario == "stale_loaded_legacy":
+            props.update(_unit_guard_loaded_service(fragment, legacy))
+        else:
+            write_text(fragment, legacy, 0o644)
+    elif scenario == "wrong_publication_root":
+        other = tmp_path / "previous-config"
+        props.update(_unit_guard_loaded_service(fragment, _unit_guard_rendered_unit(SERVICE_TEMPLATE, other, HEX_A)))
+    elif scenario == "unknown_manager":
+        directories = []
+    elif scenario == "incomplete_properties":
+        props.pop("ExecStartEx")
+    elif scenario == "stale_removed_dropin":
+        props["DropInPaths"] = str(unit_directory / f"{fragment.name}.d" / "removed.conf")
+    elif scenario.startswith("pending_"):
+        name = {
+            "pending_prefix_dropin": "offsite-.service.d",
+            "pending_type_dropin": "service.d",
+            "pending_probe_dropin": "offsite-backup-probe@123.service.d",
+        }[scenario]
+        dropin_dir = vendor / name
+        dropin_dir.mkdir(mode=0o755)
+        write_text(dropin_dir / "unexpected.conf", "[Service]\nExecStartPre=/usr/bin/false\n", 0o644)
+    elif scenario == "loaded_extra_command":
+        props["ExecStartPre"] = "{ path=/usr/bin/false }"
+    elif scenario == "unmanaged_alias":
+        (vendor / "another-check.service").symlink_to(fragment)
+    elif scenario in {"cross_directory_alias_chain", "unrelated_alias_chain"}:
+        name = fragment.name if scenario == "cross_directory_alias_chain" else "unrelated.service"
+        (unit_directory / "inner-alias.service").symlink_to(Path("../vendor") / name)
+        (unit_directory / "outer-alias.service").symlink_to(vendor / "inner-alias.service")
+        dependency = vendor / "outer-alias.service.upholds" / "unrelated.service"
+        target = unit_directory / dependency.name
+        write_text(target, "[Service]\nType=oneshot\nExecStart=/usr/bin/true\n", 0o644)
+        dependency.parent.mkdir(mode=0o755)
+        dependency.symlink_to(target)
+        if scenario == "unrelated_alias_chain":
+            linked_unit = tmp_path / "linked-units" / fragment.name
+            write_text(linked_unit, target.read_text(), 0o644)
+            (vendor / "unrelated-linked.service").symlink_to(linked_unit)
+    elif scenario == "shadowed_role_alias":
+        write_text(unit_directory / "another-check.service", "[Service]\nExecStart=/usr/bin/true\n", 0o644)
+        (vendor / "another-check.service").symlink_to("nested/offsite-backup-check.service")
+    elif scenario == "normalised_role_alias":
+        (vendor / "nested" / fragment.name / "optional").mkdir(parents=True)
+        (unit_directory / "another-check.service").symlink_to(vendor / "nested" / fragment.name / "optional" / "..")
+    elif scenario == "probe_instance_alias":
+        probe = unit_directory / "offsite-backup-probe@.service"
+        probe_template = ROLE / "templates/offsite-backup-probe@.service.j2"
+        write_text(probe, _unit_guard_rendered_unit(probe_template, config, HEX_B), 0o644)
+        (unit_directory / "another-probe@peer.service").symlink_to("../vendor/offsite-backup-probe@peer.service")
+    elif scenario == "stale_alias_names":
+        alias = vendor / "another-check.service"
+        alias.symlink_to(fragment)
+        props["Names"] = f"{fragment.name} {alias.name}"
+        dependency = vendor / f"{alias.name}.wants" / "unrelated.service"
+        dependency.parent.mkdir(mode=0o755)
+        dependency.symlink_to(unit_directory / dependency.name)
+        alias.unlink()
+    elif scenario == "tampered_generation":
+        write_text(config / "generations" / HEX_A / "bin/offsite-backup", "changed synthetic file", 0o755)
+
+    monkeypatch.setattr(helper, "_systemctl", lambda *args: _stub_unit_manager(directories, manager, *args))
+    if error:
+        with pytest.raises(helper.ApplyError, match=error):
+            helper._preflight_existing_units(str(config), "offsite-backup")
+    else:
+        helper._preflight_existing_units(str(config), "offsite-backup")
+    assert marker.read_text() == HEX_B + "\n"
+    assert (config / "current").readlink() == Path(f"generations/{HEX_B}")
+
+
+@pytest.mark.parametrize(
+    ("source", "setting", "value", "message"),
+    [
+        pytest.param("disk", "Requires", "offsite-backup-probe.socket retired.service", "Unit.Requires", id="fragment-requires"),
+        pytest.param("disk", "Wants", "network-online.target retired.service", "Unit.Wants", id="fragment-wants"),
+        pytest.param("disk", "After", "retired.service", "Unit.After", id="fragment-order"),
+        pytest.param("disk", "WantedBy", "multi-user.target", "Install.WantedBy", id="fragment-install-target"),
+        *[
+            pytest.param("disk", key, "retired.service", "Unrecognised systemd unit directive", id=f"fragment-{key.lower()}")
+            for key in ("BindsTo", "Upholds", "OnFailure", "OnSuccess", "Requisite", "PartOf", "RequiresMountsFor", "WantsMountsFor")
+        ],
+        pytest.param("directory", "offsite-backup-check.service", "requires", "dependency directory", id="worker-requires-dir"),
+        pytest.param("directory", "offsite-backup-backup.timer", "wants", "dependency directory", id="timer-wants-dir"),
+        pytest.param("directory", "offsite-backup-probe.socket", "upholds", "dependency directory", id="socket-upholds-dir"),
+        pytest.param("directory", "offsite-backup-probe@.service", "wants", "dependency directory", id="probe-template-dir"),
+        pytest.param("directory", "offsite-backup-probe@123.service", "requires", "dependency directory", id="probe-instance-dir"),
+        pytest.param("directory", "offsite-backup-@123.service", "wants", "dependency directory", id="probe-instance-prefix-dir"),
+        pytest.param("directory", "offsite-@.service", "upholds", "dependency directory", id="probe-template-prefix-dir"),
+        pytest.param("directory", "offsite-.service", "wants", "dependency directory", id="dash-prefix-dir"),
+        pytest.param("directory", "service", "upholds", "dependency directory", id="type-wide-dir"),
+        pytest.param("incoming", "multi-user.target", "wants", "activation link", id="unexpected-enable-link"),
+        pytest.param("incoming", "retired.service", "upholds", "activation link", id="unexpected-upholder-link"),
+        pytest.param("dropin", "OnFailure", "retired.service", "Unrecognised systemd unit drop-in", id="dependency-in-dropin"),
+        *[
+            pytest.param("loaded", key, "retired.service", f"relationship {key}", id=f"stale-{key.lower()}")
+            for key in (
+                "Requires",
+                "Wants",
+                "BindsTo",
+                "Upholds",
+                "OnFailure",
+                "OnSuccess",
+                "Requisite",
+                "PartOf",
+                "Conflicts",
+                "PropagatesReloadTo",
+                "PropagatesStopTo",
+                "JoinsNamespaceOf",
+                "Triggers",
+                "TriggeredBy",
+                "RequiredBy",
+                "WantedBy",
+                "UpheldBy",
+                "OnFailureOf",
+                "OnSuccessOf",
+            )
+        ],
+        pytest.param("loaded", "Requires", "unrelated.mount", "relationship Requires", id="unrelated-requires-mount"),
+        pytest.param("loaded", "Wants", "unrelated.mount", "relationship Wants", id="unrelated-wants-mount"),
+        pytest.param("loaded", "Requires", "", "relationship Requires", id="missing-role-socket"),
+        pytest.param("loaded", "After", "network-online.target", "relationship After", id="missing-role-order"),
+        pytest.param(
+            "loaded", "After", "network-online.target offsite-backup-probe.socket retired.service", "relationship After", id="stale-after"
+        ),
+        pytest.param("loaded", "Before", "shutdown.target retired.service", "relationship Before", id="stale-before"),
+        pytest.param("loaded", "WantsMountsFor", "/unrelated", "relationship WantsMountsFor", id="unrelated-wants-path"),
+        pytest.param("loaded", "RequiresMountsFor", "/unrelated", "relationship RequiresMountsFor", id="unrelated-requires-path"),
+        pytest.param("loaded", "SuccessAction", "reboot", "launch action SuccessAction", id="stale-emergency-action"),
+        pytest.param("loaded", "OnSuccess", None, "did not return all launch relationships", id="missing-manager-property"),
+        pytest.param("loaded", "WantsMountsFor", None, "did not return all launch properties", id="missing-manager-mount-property"),
+        pytest.param("unrelated", "another.service", "requires", "", id="unrelated-directory"),
+        pytest.param("platform", "v257.6", "", "", id="platform-mounts-modern"),
+        pytest.param("platform", "252-46.el9", "", "", id="platform-mounts-older"),
+        pytest.param("manager", "unidentified", "", "manager version could not be identified", id="unknown-manager-version"),
+    ],
+)
+def test_existing_systemd_units_verify_launch_relationships(tmp_path, monkeypatch, source, setting, value, message):
+    helper = load_apply_helper()
+    unit_directory, config = tmp_path / "units", tmp_path / "config"
+    unit_directory.mkdir(mode=0o755)
+    monkeypatch.setattr(helper, "_UNIT_DIRECTORY", unit_directory)
+    _unit_guard_generation(config, HEX_A)
+    _unit_guard_generation(config, HEX_B)
+    fragment = unit_directory / "offsite-backup-check.service"
+    disk = _unit_guard_rendered_unit(SERVICE_TEMPLATE, config, HEX_B)
+    cached = _unit_guard_rendered_unit(SERVICE_TEMPLATE, config, HEX_A)
+    props = _unit_guard_loaded_service(fragment, cached) | {"NeedDaemonReload": "yes"}
+    version = "257.6-1.el10"
+    if source == "disk":
+        if setting == "WantedBy":
+            disk += f"\n[Install]\n{setting}={value}\n"
+        elif re.search(rf"(?m)^{setting}=", disk):
+            disk = re.sub(rf"(?m)^{setting}=.*$", f"{setting}={value}", disk, count=1)
+        else:
+            disk = disk.replace("[Unit]\n", f"[Unit]\n{setting}={value}\n")
+    elif source in {"directory", "incoming", "unrelated"}:
+        directory = unit_directory / f"{setting}.{value}"
+        directory.mkdir(mode=0o755)
+        if source == "incoming":
+            (directory / fragment.name).symlink_to(fragment)
+        else:
+            retired = unit_directory / "retired.service"
+            write_text(retired, "[Service]\nExecStart=/opt/retired/offsite-backup check\n", 0o644)
+            (directory / retired.name).symlink_to(retired)
+    elif source == "dropin":
+        write_text(unit_directory / (fragment.name + ".d") / "dependency.conf", f"[Unit]\n{setting}={value}\n", 0o644)
+    elif source == "loaded":
+        props[setting] = f"{props[setting]} {value}" if value and setting in {"Requires", "Wants"} else value
+    elif source in {"platform", "manager"}:
+        version = setting
+    if source == "platform":
+        # This mount is generated for the loaded worker's RootDirectory, even while the disk unit points elsewhere.
+        props["RootDirectory"] = "/worker-root/chroot"
+        if version.startswith("v257"):
+            props["WantsMountsFor"] = "/tmp /var/tmp /worker-root/chroot"
+            props["Wants"] += r' "worker\\x2droot.mount"'
+        else:
+            props["RequiresMountsFor"] += " /var/tmp /worker-root/chroot"
+            props["Requires"] += r' var-tmp.mount "worker\\x2droot.mount"'
+            props["Wants"] = "network-online.target tmp.mount"
+    write_text(fragment, disk, 0o644)
+    monkeypatch.setattr(
+        helper, "_systemctl", lambda *args: _stub_unit_manager([str(unit_directory)], {fragment.name: props}, *args, version=version)
+    )
+    if message:
+        with pytest.raises(helper.ApplyError, match=re.escape(message)):
+            helper._preflight_existing_units(str(config), "offsite-backup")
+    else:
+        helper._preflight_existing_units(str(config), "offsite-backup")
+
+
+def _controller_runtime_paths(workspace: Path):
+    selinux_root = workspace / "selinux"
+    selinux_root.mkdir(exist_ok=True)
+    enforce = selinux_root / "enforce"
+    enforce.write_text("1")
+    context = selinux_root / "current"
+    context.write_text("system_u:system_r:offsite_backup_worker_t:s0")
+    proc_root = workspace / "proc"
+    proc_root.mkdir(exist_ok=True)
+    return enforce, context, proc_root, selinux_root / "cgroup"
+
+
+def _prepare_managed_bundle(policy_path, root: Path) -> Path:
+    policy_data = json.loads(Path(policy_path).read_text())
+    config_root = Path(root) / "managed_config"
+    managed = write_generation_bundle(config_root, policy_data, GENERATION)
+    generation_dir = managed.resolve().parent
+    policy_document = json.loads(managed.read_text())
+    policy_document.pop("policy_generation", None)
+    legacy_config_dir = Path(policy_data["repository_file"]).parent
+    for key, relative in (
+        ("repository_file", "repository"),
+        ("password_file", "repository.password"),
+        ("selection_file", "selection.json"),
+        ("pilot_selection_file", "pilot-selection.json"),
+    ):
+        value = policy_data.get(key)
+        if isinstance(value, str) and Path(value).parent == legacy_config_dir:
+            policy_document[key] = str(config_root / "current" / relative)
+    managed.write_text(json.dumps(policy_document, sort_keys=True, indent=2) + "\n")
+    manifest_document = json.loads((generation_dir / "generation.json").read_text())
+    manifest_document["files"]["policy.json"] = hashlib.sha256(managed.read_bytes()).hexdigest()
+    (generation_dir / "generation.json").write_text(json.dumps(manifest_document, sort_keys=True, indent=2) + "\n")
+    return managed
+
+
+def _controller_launcher_code(policy_path, args, mountinfo_path=None, runtime_paths=None):
+    runtime_paths = runtime_paths or _controller_runtime_paths(Path(policy_path).parent)
+    enforce, context, proc_root, cgroup = runtime_paths
+    operation = args[0]
+    if operation == "backup":
+        mode = args[args.index("--mode") + 1]
+        unit = "pilot-backup" if mode == "pilot" else "backup"
+    else:
+        unit = "check" if operation == "check" else f"manual-{operation}"
+    cgroup.write_text(f"0::/system.slice/offsite-backup-{unit}.service\n")
+    policy_path = Path(policy_path)
+    if policy_path.parent.name != "current":
+        policy_path = _prepare_managed_bundle(policy_path, Path(policy_path).parent)
+    lines = [
+        "import importlib.util, sys",
+        "from pathlib import Path",
+        f"spec = importlib.util.spec_from_file_location('offsite_backup_cli', {str(SCRIPT)!r})",
+        "module = importlib.util.module_from_spec(spec)",
+        "spec.loader.exec_module(module)",
+        f"module.MOUNTINFO_PATH = Path({str(mountinfo_path)!r})" if mountinfo_path is not None else "",
+        f"module.SELINUX_ENFORCE_PATH = Path({str(enforce)!r})",
+        f"module.SELF_SELINUX_CONTEXT_PATH = Path({str(context)!r})",
+        f"module.MANAGED_CONFIG_PATH = Path({str(policy_path)!r})",
+        f"module.MANAGED_ROOT_UID = {os.getuid()}",
+        f"module.SELF_CGROUP_PATH = Path({str(cgroup)!r})",
+        f"module.PEER_PROC_ROOT = Path({str(proc_root)!r})",
+        "module._peer_selinux_context = lambda connection: 'system_u:system_r:offsite_backup_listener_test_t:s0'",
+        f"sys.exit(module.main({['--config', str(policy_path), *args]!r}))",
+    ]
+    return "\n".join(line for line in lines if line)
+
+
+def _run_controller_cli(policy_path, *args, timeout=120, mountinfo_path=None, workspace=None):
+    command = [sys.executable]
+    if mountinfo_path is None and workspace is None:
+        root = Path(policy_path).parent
+        managed_policy = _prepare_managed_bundle(policy_path, root)
+    else:
+        root = Path(workspace) if workspace is not None else Path(mountinfo_path).parent
+        managed_policy = _prepare_managed_bundle(policy_path, root)
+    launcher = _controller_launcher_code(
+        managed_policy,
+        args,
+        mountinfo_path=mountinfo_path if mountinfo_path is not None else root / "mountinfo",
+        runtime_paths=_controller_runtime_paths(root),
+    )
+    command.extend(["-c", launcher])
+    environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    environment["OFFSITE_BACKUP_POLICY_GENERATION"] = GENERATION
     return subprocess.run(
         command,
         capture_output=True,
         text=True,
         timeout=timeout,
-        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        env=environment,
         check=False,
     )
 
@@ -4430,15 +6860,17 @@ def test_real_restic_end_to_end_encrypted_offsite_workflow(tmp_path):
     approved_doc = source / "approved_dir" / "doc.txt"
     approved_photo = source / "approved_dir" / "nested" / "photo.bin"
     standalone = source / "standalone.txt"
-    unselected = source / "unselected_private" / "secret.txt"
+    excluded_source = tmp_path / "original_source" / "unselected_private"
+    excluded_source.mkdir(parents=True)
+    excluded_canary = excluded_source / "secret.txt"
+    excluded_canary.write_text(UNSELECTED_SENTINEL)
     for directory in [
         source,
         source / "approved_dir",
         source / "approved_dir" / "nested",
-        source / "unselected_private",
     ]:
         directory.chmod(0o555)
-    for file_path in [approved_doc, approved_photo, standalone, unselected]:
+    for file_path in [approved_doc, approved_photo, standalone]:
         file_path.chmod(0o444)
     restore_target = None
     verify_target = None
@@ -4721,30 +7153,30 @@ def test_real_restic_multisnapshot_rotation_paths_tags_and_representative_restor
 
     second_snapshot_name = "offsite-backup-20260102T000000Z"
     second_snapshot_guid = "2000000000000002"
+    second_staging_name = "offsite-backup-staging-20260102T000000Z"
+    second_staging_guid = "3000000000000002"
     second_creation = int(time.time()) - 60
     standalone.write_text(updated_standalone_content)
-    (source / "unselected_private" / "new_secret.txt").write_text(new_secret_content)
-    env.mountinfo.write_text(f"4343 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {DATASET}@{second_snapshot_name} ro,noatime\n")
-    zfs_code = f"""#!{sys.executable}
-import sys
-snapshot = {second_snapshot_name!r}
-expected = [
-    "get",
-    "-H",
-    "-p",
-    "-o",
-    "property,value",
-    "type,guid,creation",
-    {DATASET!r} + "@" + snapshot,
-]
-if sys.argv[1:] != expected:
-    print("unexpected zfs arguments", file=sys.stderr)
-    raise SystemExit(1)
-print("type\\tsnapshot")
-print("guid\\t" + {second_snapshot_guid!r})
-print("creation\\t" + str({second_creation!r}))
-"""
-    write_text(scripts.zfs_script, zfs_code, 0o755)
+    excluded_source = tmp_path / "original_source" / "unselected_private"
+    excluded_source.mkdir(parents=True, exist_ok=True)
+    (excluded_source / "new_secret.txt").write_text(new_secret_content)
+    env.snapshot_name = second_snapshot_name
+    env.snapshot_guid = second_snapshot_guid
+    env.snapshot_creation = second_creation
+    env.staging_snapshot_name = second_staging_name
+    env.staging_snapshot_guid = second_staging_guid
+    env.staging_snapshot_creation = second_creation + 20
+    write_probe_state(
+        env,
+        original_guid=second_snapshot_guid,
+        original_creation=second_creation,
+        staging_guid=second_staging_guid,
+        staging_creation=env.staging_snapshot_creation,
+    )
+    write_approval(env, "complete", entries=env.selection_entries)
+    env.mountinfo.write_text(
+        f"{env.mount_id} 1 0:50 / {env.mount} ro,relatime shared:1 - zfs {env.staging_dataset}@{env.staging_snapshot_name} ro,noatime\n"
+    )
 
     second = run_cli(env.policy_file, "backup", "--mode", "complete")
     assert second.returncode == 0, second.stderr
@@ -4850,7 +7282,7 @@ def test_real_restic_explicit_same_snapshot_resumption_past_start_age(tmp_path):
     if not REAL_RESTIC.is_file():
         pytest.skip("real restic is not installed")
     env = build_environment(tmp_path, expected_repository_id="")
-    scripts = _integration_scripts(env, tmp_path)
+    _integration_scripts(env, tmp_path)
 
     def run_cli(policy_path, *arguments):
         return _run_controller_cli(policy_path, *arguments, mountinfo_path=env.mountinfo)
@@ -4869,26 +7301,8 @@ def test_real_restic_explicit_same_snapshot_resumption_past_start_age(tmp_path):
     assert prior_complete is not None and prior_timestamp > 0
 
     old_creation = int(time.time()) - 100000
-    zfs_code = f"""#!{sys.executable}
-import sys
-snapshot = {env.snapshot_name!r}
-expected = [
-    "get",
-    "-H",
-    "-p",
-    "-o",
-    "property,value",
-    "type,guid,creation",
-    {DATASET!r} + "@" + snapshot,
-]
-if sys.argv[1:] != expected:
-    print("unexpected zfs arguments", file=sys.stderr)
-    raise SystemExit(1)
-print("type\\tsnapshot")
-print("guid\\t" + {env.snapshot_guid!r})
-print("creation\\t" + str({old_creation!r}))
-"""
-    write_text(scripts.zfs_script, zfs_code, 0o755)
+    env.snapshot_creation = old_creation
+    write_probe_state(env, original_creation=old_creation)
 
     stale = run_cli(env.policy_file, "backup", "--mode", "complete")
     assert stale.returncode != 0
@@ -5024,6 +7438,8 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
         "offsite_backup_source_pool_guid": POOL_GUID,
         "offsite_backup_source_dataset": DATASET,
         "offsite_backup_source_mountpoint": str(env.mount),
+        "offsite_backup_source_pilot_staging_view": str(tmp_path / "staging_pilot"),
+        "offsite_backup_source_complete_staging_view": str(tmp_path / "staging_complete"),
         "offsite_backup_repository": REPOSITORY_ENDPOINT,
         "offsite_backup_expected_repository_id": HEX_A,
         "offsite_backup_config_dir": str(tmp_path / "absent_config"),
@@ -5129,6 +7545,12 @@ def test_local_ansible_check_mode_and_invalid_input_validation(tmp_path):
         {"offsite_backup_rclone_dir": str(absent_state / "state")},
         {"offsite_backup_rclone_config_file": str(absent_state / "rclone" / ".." / "rclone.conf")},
         {"offsite_backup_source_view_mode": "writable_snapshot"},
+        {"offsite_backup_source_view_mode": "live_dataset"},
+        {"offsite_backup_source_pilot_staging_view": str(tmp_path / "staging_complete")},
+        {"offsite_backup_source_pilot_staging_view": ""},
+        {"offsite_backup_source_pilot_staging_view": str(env.mount)},
+        {"offsite_backup_probe_socket": "/run/offsite-backup-probe/../evil.sock"},
+        {"offsite_backup_approval_dir": str(env.mount / "approvals")},
         {"offsite_backup_source_snapshot_name_pattern": "offsite-backup-[0-9]{8}T[0-9]{6}Z"},
         {"offsite_backup_source_snapshot_name_pattern": "^[invalid$"},
         {"offsite_backup_source_snapshot_name_pattern": "^offsite\nbackup$"},
@@ -5208,12 +7630,22 @@ def test_real_ansible_apply_plan_policy_and_repository_use_real_lf(tmp_path):
     assert plan_task["vars"]["offsite_backup_lf"] == "\n"
     assert "offsite_backup_lf" in plan_task["ansible.builtin.set_fact"]["offsite_backup_apply_plan"]
     config_dir = tmp_path / "config"
+    generation_bin = config_dir / "generations" / GENERATION / "bin"
+    write_text(generation_bin / "offsite-backup", "#!/usr/bin/python3\n", 0o755)
+    write_text(generation_bin / "offsite-backup-probe", "#!/usr/bin/python3\n", 0o755)
+    (config_dir / "current").symlink_to(f"generations/{GENERATION}")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
     state_dir = tmp_path / "state"
     lock_dir = tmp_path / "lock"
     variables = yaml.safe_load(DEFAULTS.read_text())
+    variables.pop("offsite_backup_policy_generation", None)
     variables.update(
         {
             "offsite_backup_config_dir": str(config_dir),
+            "offsite_backup_script_path": str(bin_dir / "offsite-backup"),
+            "offsite_backup_probe_script_path": str(bin_dir / "offsite-backup-probe"),
+            "offsite_backup_policy_generation": GENERATION,
             "offsite_backup_state_dir": str(state_dir),
             "offsite_backup_cache_dir": str(tmp_path / "cache"),
             "offsite_backup_runtime_dir": str(tmp_path / "run"),
@@ -5232,7 +7664,13 @@ def test_real_ansible_apply_plan_policy_and_repository_use_real_lf(tmp_path):
             "offsite_backup_source_dataset": DATASET,
             "offsite_backup_source_mountpoint": "/srv/synthetic-source",
             "offsite_backup_source_live_mountpoint": "/srv/synthetic-live",
+            "offsite_backup_source_pilot_staging_view": "/srv/staging/pilot",
+            "offsite_backup_source_complete_staging_view": "/srv/staging/complete",
+            "offsite_backup_probe_uid": 424,
+            "offsite_backup_probe_group_gid": os.getgid(),
             "offsite_backup_resolved_password": "SYNTHETIC_PASSWORD",
+            "offsite_backup_host_selection_content": json.dumps({"version": 1, "entries": ["approved_dir"]}) + "\n",
+            "offsite_backup_host_pilot_selection_content": json.dumps({"version": 1, "entries": ["standalone.txt"]}) + "\n",
             "offsite_backup_rclone_config_stat": {"stat": {"exists": True}},
             "offsite_backup_rclone_reseed_config": False,
             "offsite_backup_selection_source": "host_file",
@@ -5248,11 +7686,7 @@ def test_real_ansible_apply_plan_policy_and_repository_use_real_lf(tmp_path):
             "tasks": [
                 {
                     "name": "Evaluate actual apply plan expressions",
-                    "vars": {
-                        "offsite_backup_lf": plan_task["vars"]["offsite_backup_lf"],
-                        "offsite_backup_policy_json": plan_task["vars"]["offsite_backup_policy_json"],
-                        "offsite_backup_rclone_config_content": plan_task["vars"]["offsite_backup_rclone_config_content"],
-                    },
+                    "vars": plan_task["vars"],
                     "ansible.builtin.set_fact": {
                         "offsite_backup_apply_plan": plan_task["ansible.builtin.set_fact"]["offsite_backup_apply_plan"],
                     },
@@ -5265,6 +7699,15 @@ def test_real_ansible_apply_plan_policy_and_repository_use_real_lf(tmp_path):
                         "mode": "0600",
                     },
                 },
+                *[
+                    task_named(setup_tasks, name)
+                    for name in (
+                        "Link off-site backup controller into the active configuration generation",
+                        "Link off-site backup metadata probe into the active configuration generation",
+                        "Inspect off-site backup executable generation links",
+                        "Verify off-site backup executable links target the active generation",
+                    )
+                ],
             ],
         }
     ]
@@ -5291,10 +7734,15 @@ def test_real_ansible_apply_plan_policy_and_repository_use_real_lf(tmp_path):
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert (bin_dir / "offsite-backup").resolve() == generation_bin / "offsite-backup"
+    assert (bin_dir / "offsite-backup-probe").resolve() == generation_bin / "offsite-backup-probe"
     plan = json.loads(plan_output.read_text())
-    contents = {entry["path"]: entry["content"] for entry in plan["files"]}
-    policy_content = contents[str(config_dir / "policy.json")]
-    repository_content = contents[str(config_dir / "repository")]
+    assert plan["schema_version"] == 3
+    assert plan["config_root"] == str(config_dir)
+    assert plan["probe_gid"] == os.getgid()
+    generation_files = {entry["path"]: entry["content"] for entry in plan["generation_files"]}
+    policy_content = generation_files["policy.json"]
+    repository_content = generation_files["repository"]
     assert policy_content.endswith("\n")
     assert not policy_content.endswith("\\n")
     assert "\\n" not in policy_content
@@ -5303,8 +7751,24 @@ def test_real_ansible_apply_plan_policy_and_repository_use_real_lf(tmp_path):
     assert "\\n" not in repository_content
     parsed_policy = json.loads(policy_content)
     assert parsed_policy["schema_version"] == 1
+    assert "policy_generation" not in parsed_policy
     assert parsed_policy["source"]["capacity_check_interval_seconds"] == 900
-    assert parsed_policy["repository_file"] == str(config_dir / "repository")
+    assert parsed_policy["repository_file"] == str(config_dir / "current/repository")
+    assert parsed_policy["source"]["staging_views"] == {
+        "pilot": "/srv/staging/pilot",
+        "complete": "/srv/staging/complete",
+    }
+    assert parsed_policy["approval_dir"] == str(config_dir / "approvals")
+    assert parsed_policy["probe_uid"] == 424
+    assert json.loads(generation_files["selection.json"])["entries"] == ["approved_dir"]
+    assert json.loads(generation_files["pilot-selection.json"])["entries"] == ["standalone.txt"]
+    assert "bin/offsite-backup" in generation_files
+    assert "bin/offsite-backup-probe" in generation_files
+    assert "bin/offsite_backup_security.py" in generation_files
+    assert "probe.json" not in generation_files
+    direct_paths = {entry["path"] for entry in plan["files"]}
+    assert str(config_dir / "rclone.conf") in direct_paths
+    assert str(tmp_path / "absent_bin" / "offsite-backup") not in direct_paths
 
 
 @pytest.mark.integration
@@ -5379,7 +7843,9 @@ def test_real_ansible_rclone_validation_rejects_real_newlines_and_accepts_single
 
 @pytest.mark.integration
 def test_ansible_routine_rerun_preserves_refreshed_rclone_token(tmp_path):
-    root = Path(tempfile.mkdtemp(prefix="ob-preserve-", dir="/tmp"))
+    root = tmp_path / "ob-preserve"
+    root.mkdir(mode=0o755)
+    root.chmod(0o755)
     try:
         state = root / "state"
         config_dir = root / "config"
@@ -5411,17 +7877,28 @@ def test_ansible_routine_rerun_preserves_refreshed_rclone_token(tmp_path):
 
         def run_helper(reseed):
             plan = {
+                "schema_version": 3,
                 "lock_file": str(lock_file),
                 "state_dir": str(state),
-                "files": [
+                "config_root": str(config_dir),
+                "probe_gid": gid,
+                "generation_files": [
                     {
-                        "path": str(config_dir / "repository"),
+                        "path": "policy.json",
+                        "content": json.dumps(_helper_policy()) + "\n",
+                        "uid": uid,
+                        "gid": gid,
+                        "mode": "0640",
+                    },
+                    {
+                        "path": "repository",
                         "content": REPOSITORY_ENDPOINT + "\n",
                         "uid": uid,
                         "gid": gid,
                         "mode": "0640",
-                        "privileged": True,
                     },
+                ],
+                "files": [
                     {
                         "path": str(rclone_config),
                         "content": new_content,
@@ -5457,7 +7934,10 @@ def test_ansible_routine_rerun_preserves_refreshed_rclone_token(tmp_path):
 
         rerun = run_helper(False)
         assert rerun.returncode == 0, rerun.stderr
-        assert json.loads(rerun.stdout)["changed"] is True
+        rerun_summary = json.loads(rerun.stdout)
+        assert rerun_summary["changed"] is True
+        generation_id = rerun_summary["generation"]
+        assert len(generation_id) == 64 and all(ch in "0123456789abcdef" for ch in generation_id)
         assert rclone_config.read_text() == refreshed_content
         assert stat.S_IMODE(rclone_config.stat().st_mode) == 0o600
         assert "REFRESHED_OAUTH_TOKEN_SENTINEL" in rclone_config.read_text()
@@ -5467,7 +7947,10 @@ def test_ansible_routine_rerun_preserves_refreshed_rclone_token(tmp_path):
 
         again = run_helper(False)
         assert again.returncode == 0
-        assert json.loads(again.stdout) == {"changed": False, "updated_count": 0}
+        again_summary = json.loads(again.stdout)
+        assert again_summary["changed"] is False
+        assert again_summary["updated_count"] == 0
+        assert again_summary["generation"] == generation_id
 
         reseeded = run_helper(True)
         assert reseeded.returncode == 0, reseeded.stderr
@@ -5552,39 +8035,8 @@ def test_controller_mid_backup_capacity_watchdog_stops_active_backup_and_cleans_
     seed_recovery_state(controller, env, prior)
     bin_dir = tmp_path / "watchdog_bin"
     bin_dir.mkdir(mode=0o755)
-    counter_file = tmp_path / "zpool_count"
     started_marker = tmp_path / "backup.started"
     terminated_marker = tmp_path / "backup.terminated"
-    zpool_script = bin_dir / "zpool"
-    zpool_code = f"""#!{sys.executable}
-import sys
-from pathlib import Path
-assert sys.argv[1:] == ["list", "-H", "-p", "-o", "name,guid,health,cap,free", {POOL_NAME!r}]
-counter = Path({str(counter_file)!r})
-count = int(counter.read_text()) if counter.exists() else 0
-count += 1
-counter.write_text(str(count))
-capacity = "12%" if count == 1 else "85%"
-print(f"{POOL_NAME}\t{POOL_GUID}\tONLINE\t{{capacity}}\t1000000000000")
-"""
-    write_text(zpool_script, zpool_code, 0o755)
-    zfs_script = bin_dir / "zfs"
-    zfs_code = f"""#!{sys.executable}
-import sys
-assert sys.argv[1:] == [
-    "get",
-    "-H",
-    "-p",
-    "-o",
-    "property,value",
-    "type,guid,creation",
-    {DATASET!r} + "@" + {env.snapshot_name!r},
-]
-print("type\tsnapshot")
-print("guid\t" + {env.snapshot_guid!r})
-print("creation\t" + str({env.snapshot_creation!r}))
-"""
-    write_text(zfs_script, zfs_code, 0o755)
     restic_script = bin_dir / "restic"
     restic_code = f"""#!{sys.executable}
 import json
@@ -5607,37 +8059,51 @@ if "backup" in args:
 raise SystemExit(0)
 """
     write_text(restic_script, restic_code, 0o755)
-    env.policy["zpool_path"] = str(zpool_script)
-    env.policy["zfs_path"] = str(zfs_script)
     env.policy["restic_path"] = str(restic_script)
     env.policy["source"]["capacity_check_interval_seconds"] = 1
     env.policy["backup_timeout_seconds"] = 30
     write_json(env.policy_file, env.policy)
-    launcher = (
-        "import importlib.util, sys\n"
-        "from pathlib import Path\n"
-        f"spec = importlib.util.spec_from_file_location('offsite_backup_cli', {str(SCRIPT)!r})\n"
-        "module = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(module)\n"
-        f"module.MOUNTINFO_PATH = Path({str(env.mountinfo)!r})\n"
-        f"sys.exit(module.main(['--config', {str(env.policy_file)!r}, 'backup', '--mode', 'complete']))\n"
+    start_fake_probe_server(env)
+    launcher = _controller_launcher_code(
+        env.policy_file,
+        ["backup", "--mode", "complete"],
+        mountinfo_path=env.mountinfo,
+        runtime_paths=_controller_runtime_paths(env.root),
+    )
+    environment = dict(
+        os.environ,
+        PYTHONDONTWRITEBYTECODE="1",
+        OFFSITE_BACKUP_POLICY_GENERATION=GENERATION,
     )
     start = time.monotonic()
-    result = subprocess.run(
+    process = subprocess.Popen(
         [sys.executable, "-c", launcher],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=20,
-        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
-        check=False,
+        env=environment,
     )
+    try:
+        deadline = time.monotonic() + 10
+        while not started_marker.exists() and time.monotonic() < deadline:
+            if process.poll() is not None:
+                stdout, stderr = process.communicate()
+                pytest.fail(f"controller exited before backup started: {stdout}\n{stderr}")
+            time.sleep(0.05)
+        assert started_marker.exists()
+        write_probe_state(env, capacity=85)
+        stdout, stderr = process.communicate(timeout=20)
+        assert process.returncode != 0, stdout + stderr
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
     elapsed = time.monotonic() - start
-    assert result.returncode != 0
-    assert "pool_capacity_exceeded" in result.stderr
+    assert "pool_capacity_exceeded" in stderr
     assert elapsed < 15
-    assert started_marker.exists()
     assert terminated_marker.exists()
-    assert int(counter_file.read_text()) >= 2
+    calls = json.loads((env.root / "probe_calls.json").read_text())
+    assert calls.get("pool_status", 0) >= 2
     state = read_recovery_state(controller, env)
     assert state["last_complete_backup"] == prior["last_complete_backup"]
     assert state["last_complete_success_timestamp"] == prior["last_complete_success_timestamp"]
@@ -5656,6 +8122,102 @@ raise SystemExit(0)
 
 
 @pytest.mark.integration
+def test_stalled_observation_leaves_active_upload_its_reserved_shutdown_time(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    prior = prior_recovery_state(controller)
+    seed_recovery_state(controller, env, prior)
+    env.policy["source"]["capacity_check_interval_seconds"] = 1
+    grace = 1.3
+    descendant_grace = 0.2
+    monkeypatch.setattr(controller, "GRACEFUL_STOP_TIMEOUT_SECONDS", grace)
+    monkeypatch.setattr(controller, "DESCENDANT_STOP_TIMEOUT_SECONDS", descendant_grace)
+    observing = threading.Event()
+    release_observer = threading.Event()
+    observer_done = threading.Event()
+    verify = controller.verify_source_identity
+
+    def stall_observation(policy, **kwargs):
+        if kwargs["stage"] != "monitor":
+            return verify(policy, **kwargs)
+        observing.set()
+        try:
+            release_observer.wait(timeout=6)
+            return verify(policy, **kwargs)
+        finally:
+            observer_done.set()
+
+    monkeypatch.setattr(controller, "verify_source_identity", stall_observation)
+    restic = tmp_path / "restic"
+    writes = tmp_path / "upload-writes"
+    ended = tmp_path / "upload-end"
+    tags = tmp_path / "tagged"
+    write_text(
+        restic,
+        f"""#!{sys.executable}
+import json
+from pathlib import Path
+import signal
+import sys
+import time
+
+args = sys.argv[1:]
+if "cat" in args and "config" in args:
+    print(json.dumps({{"id": {HEX_A!r}}}))
+    raise SystemExit(0)
+if "tag" in args:
+    Path({str(tags)!r}).touch()
+    raise SystemExit(0)
+if "backup" not in args:
+    raise SystemExit(1)
+
+def terminate(_signum, _frame):
+    received = time.time()
+    time.sleep(0.4)
+    Path({str(ended)!r}).write_text(json.dumps([received, time.time()]))
+    raise SystemExit(143)
+
+signal.signal(signal.SIGTERM, terminate)
+with Path({str(writes)!r}).open("w", buffering=1) as stream:
+    while True:
+        print(time.time(), file=stream)
+        time.sleep(0.05)
+""",
+        0o700,
+    )
+    env.policy["restic_path"] = str(restic)
+    issued = int(time.time())
+    expires = issued + 4
+    write_approval(env, "complete", entries=env.selection_entries, issued_at=issued - 60, expires_at=expires)
+    try:
+        with pytest.raises(controller.BackupError) as error:
+            controller.backup(env.policy, "complete")
+        assert observing.is_set()
+        assert not observer_done.is_set()
+        assert error.value.code == "approval_stale"
+        received, finished = json.loads(ended.read_text())
+        cutoff = expires - grace - descendant_grace
+        assert cutoff - 0.25 <= received <= cutoff + 0.25
+        assert 0.35 <= finished - received < grace
+        assert finished < expires
+        upload_writes = [float(value) for value in writes.read_text().splitlines()]
+        assert len(upload_writes) > 10
+        assert upload_writes[-1] <= received
+        assert not tags.exists()
+        assert not list(env.runtime_dir.glob("paths-*"))
+        state = read_recovery_state(controller, env)
+        assert state["last_complete_backup"] == prior["last_complete_backup"]
+        assert state["operation_failed"]["backup"] == 1
+        assert state["in_progress"]["backup"] == 0
+        with controller.operation_lock(env.policy):
+            pass
+    finally:
+        release_observer.set()
+        if observing.is_set():
+            assert observer_done.wait(5)
+
+
+@pytest.mark.integration
 def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(tmp_path, controller, monkeypatch):
     env = build_environment(tmp_path)
     prior = prior_recovery_state(controller)
@@ -5663,26 +8225,6 @@ def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(
     bin_dir = tmp_path / "live_bin"
     bin_dir.mkdir(mode=0o755)
     marker = tmp_path / "backup.started"
-    zpool_script = bin_dir / "zpool"
-    write_text(
-        zpool_script,
-        f"#!{sys.executable}\n"
-        "import sys\n"
-        "assert sys.argv[1:] == ['list', '-H', '-p', '-o', 'name,guid,health,cap,free', 'syntheticpool']\n"
-        "print('syntheticpool\\t1000000000000001\\tONLINE\\t12%\\t1000000000000')\n",
-        0o755,
-    )
-    zfs_script = bin_dir / "zfs"
-    write_text(
-        zfs_script,
-        f"#!{sys.executable}\n"
-        "import sys\n"
-        f"assert sys.argv[1:] == ['get', '-H', '-p', '-o', 'property,value', 'type,guid,creation', {DATASET!r} + '@' + {env.snapshot_name!r}]\n"
-        "print('type\\tsnapshot')\n"
-        f"print('guid\\t{env.snapshot_guid}')\n"
-        f"print('creation\\t{env.snapshot_creation}')\n",
-        0o755,
-    )
     restic_script = bin_dir / "restic"
     write_text(
         restic_script,
@@ -5690,7 +8232,7 @@ def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(
         "import json, pathlib, sys, time\n"
         "args = sys.argv[1:]\n"
         "if 'cat' in args and 'config' in args:\n"
-        "    print(json.dumps({'id': 'a' * 64}))\n"
+        f"    print(json.dumps({{'id': {HEX_A!r}}}))\n"
         "    raise SystemExit(0)\n"
         "if 'backup' in args:\n"
         f"    pathlib.Path({str(marker)!r}).write_text('started')\n"
@@ -5699,25 +8241,26 @@ def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(
         "raise SystemExit(0)\n",
         0o755,
     )
-    env.policy["zpool_path"] = str(zpool_script)
-    env.policy["zfs_path"] = str(zfs_script)
     env.policy["restic_path"] = str(restic_script)
     write_json(env.policy_file, env.policy)
-    launcher = (
-        "import importlib.util, sys\n"
-        "from pathlib import Path\n"
-        f"spec = importlib.util.spec_from_file_location('offsite_backup_cli', {str(SCRIPT)!r})\n"
-        "module = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(module)\n"
-        f"module.MOUNTINFO_PATH = Path({str(env.mountinfo)!r})\n"
-        f"sys.exit(module.main(['--config', {str(env.policy_file)!r}, 'backup', '--mode', 'complete']))\n"
+    start_fake_probe_server(env)
+    launcher = _controller_launcher_code(
+        env.policy_file,
+        ["backup", "--mode", "complete"],
+        mountinfo_path=env.mountinfo,
+        runtime_paths=_controller_runtime_paths(env.root),
+    )
+    environment = dict(
+        os.environ,
+        PYTHONDONTWRITEBYTECODE="1",
+        OFFSITE_BACKUP_POLICY_GENERATION=GENERATION,
     )
     process = subprocess.Popen(
         [sys.executable, "-c", launcher],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        env=environment,
     )
     try:
         deadline = time.monotonic() + 10
@@ -5752,6 +8295,43 @@ def test_controller_sigterm_during_active_backup_cleans_up_state_paths_and_lock(
 
 
 @pytest.mark.integration
+def test_probe_ioctl_allowlist_denies_mutating_requests_and_allows_metadata(tmp_path):
+    script = tmp_path / "ioctl_probe.py"
+    script.write_text(
+        "import ctypes, errno, importlib.util, os, sys\n"
+        f"spec = importlib.util.spec_from_file_location('probe', {str(ROLE / 'files/offsite-backup-probe.py')!r})\n"
+        "probe = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(probe)\n"
+        "probe.apply_ioctl_allowlist()\n"
+        "libc = ctypes.CDLL(None, use_errno=True)\n"
+        "libc.ioctl.restype = ctypes.c_int\n"
+        "fd = os.open('/dev/null', os.O_RDONLY)\n"
+        "results = {}\n"
+        "for name, request in [('pool_stats', 0x5a05), ('pool_sync', 0x5a47), ('destroy', 0x5a18), ('send', 0x5a1c)]:\n"
+        "    ctypes.set_errno(0)\n"
+        "    rc = libc.ioctl(fd, request, 0)\n"
+        "    results[name] = (rc, ctypes.get_errno())\n"
+        "os.close(fd)\n"
+        "print(results)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    results = eval(result.stdout.strip())
+    assert results["pool_stats"][0] == -1
+    assert results["pool_stats"][1] == errno.ENOTTY
+    for denied in ("pool_sync", "destroy", "send"):
+        assert results[denied][0] == -1
+        assert results[denied][1] == errno.EPERM
+
+
+@pytest.mark.integration
 def test_apply_config_helper_lock_contention_blocks_all_writes(tmp_path):
     workspace = _helper_workspace(tmp_path)
     plan = _helper_plan(workspace)
@@ -5771,9 +8351,8 @@ def test_apply_config_helper_lock_contention_blocks_all_writes(tmp_path):
         assert result.returncode == 1
         assert result.stdout == ""
         assert "active off-site backup operation holds host lock; refusing configuration update" in result.stderr
-        assert not (workspace.config / "repository").exists()
-        assert not (workspace.config / "repository.password").exists()
-        assert not (workspace.config / "policy.json").exists()
+        assert not (workspace.config / "current").exists()
+        assert not (workspace.config / "generations").exists()
         assert not (workspace.state / "rclone" / "rclone.conf").exists()
         assert not (workspace.bin_dir / "offsite-backup").exists()
     finally:
@@ -5789,7 +8368,11 @@ def test_apply_config_helper_lock_contention_blocks_all_writes(tmp_path):
         check=False,
     )
     assert unlocked.returncode == 0, unlocked.stderr
-    assert json.loads(unlocked.stdout) == {"changed": True, "updated_count": 5}
+    unlocked_summary = json.loads(unlocked.stdout)
+    assert unlocked_summary["changed"] is True
+    assert unlocked_summary["updated_count"] == 2
+    assert len(unlocked_summary["generation"]) == 64
+    assert all(ch in "0123456789abcdef" for ch in unlocked_summary["generation"])
 
 
 @pytest.mark.integration
@@ -5812,5 +8395,772 @@ def test_apply_config_helper_real_symlink_refusal_and_reseed_flow(tmp_path):
     )
     assert result.returncode == 1
     assert "symlink" in result.stderr.lower()
-    assert not (real_config / "repository").exists()
+    assert not (real_config / "current").exists()
+    assert not (real_config / "generations").exists()
     assert outside.read_text() == "OUTSIDE\n"
+
+
+def test_probe_metadata_view_is_secret_blind_and_identities_are_separated(tmp_path, monkeypatch):
+    probe = load_probe_module()
+    helper = load_apply_helper()
+    env = build_environment(tmp_path)
+    probe_path = write_generation_bundle(env.config_dir, env.policy, GENERATION).parent / "probe.json"
+    generation_dir = probe_path.parent
+    for secret_name in ("policy.json", "repository", "repository.password", "selection.json", "pilot-selection.json"):
+        secret_path = generation_dir / secret_name
+        assert secret_path.exists()
+        secret_path.chmod(0o000)
+    try:
+        metadata, generation = probe._load_current_policy(probe_path)
+        assert generation == GENERATION
+        assert metadata["probe_uid"] != metadata["worker_uid"]
+        assert "repository_file" not in metadata
+        assert "password_file" not in metadata
+        assert "selection_file" not in metadata
+        with pytest.raises(probe.ProbeError):
+            probe._load_current_policy(generation_dir / "policy.json")
+    finally:
+        for secret_name in ("policy.json", "repository", "repository.password", "selection.json", "pilot-selection.json"):
+            (generation_dir / secret_name).chmod(0o640)
+
+    # Probe metadata generation refuses equal UIDs.
+    equal_uid_policy = copy.deepcopy(env.policy)
+    equal_uid_policy["probe_uid"] = equal_uid_policy["worker_uid"]
+    with pytest.raises(helper.ApplyError):
+        helper._probe_metadata_from_policy(equal_uid_policy)
+    equal_root = tmp_path / "equal_uid_config"
+    equal_probe_path = write_generation_bundle(equal_root, equal_uid_policy, GENERATION).parent / "probe.json"
+    with pytest.raises(probe.ProbeError):
+        probe._load_current_policy(equal_probe_path)
+    controller = load_controller()
+    with pytest.raises(controller.BackupError) as error:
+        controller.validate_policy(equal_uid_policy)
+    assert error.value.code == "invalid_policy"
+
+    setup_tasks = yaml.safe_load(SETUP_TASKS.read_text())
+    worker_user_task = task_named(setup_tasks, "Ensure off-site backup system user exists")
+    probe_user_task = task_named(setup_tasks, "Ensure off-site backup probe system user exists")
+    assert worker_user_task["ansible.builtin.user"]["groups"] == ["{{ offsite_backup_probe_group }}"]
+    assert probe_user_task["ansible.builtin.user"]["groups"] == []
+    assert probe_user_task["ansible.builtin.user"]["group"] == "{{ offsite_backup_probe_group }}"
+    config_dir_task = task_named(setup_tasks, "Create immutable off-site backup configuration directory")
+    assert config_dir_task["ansible.builtin.file"]["mode"] == "0755"
+    assert config_dir_task["ansible.builtin.file"]["group"] == "root"
+    approval_dir_task = task_named(setup_tasks, "Create root-owned off-site backup approval directory")
+    assert approval_dir_task["ansible.builtin.file"]["group"] == "{{ offsite_backup_probe_group }}"
+    plan_task = task_named(setup_tasks, "Build off-site backup configuration apply plan")
+    plan_text = plan_task["ansible.builtin.set_fact"]["offsite_backup_apply_plan"]
+    for secret_path in (
+        "'path': 'repository'",
+        "'path': 'repository.password'",
+        "'path': 'selection.json'",
+        "'path': 'pilot-selection.json'",
+        "'path': 'policy.json'",
+    ):
+        position = plan_text.index(secret_path)
+        snippet = plan_text[position : position + 250]
+        assert "'gid': offsite_backup_group_gid | int" in snippet
+    assert "'probe_gid': offsite_backup_probe_group_gid | int" in plan_text
+    assert "offsite_backup_probe_uid | int" in plan_task["vars"]["offsite_backup_policy_base"]
+
+
+def test_cil_policy_structure_is_balanced_scoped_and_free_of_invalid_constructs():
+    source = (ROLE / "files/offsite_backup.cil").read_text()
+    depth = 0
+    for ch in source:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            assert depth >= 0
+    assert depth == 0
+    assert "typeattributeset chr_file" not in source
+    assert "(type shadow_t)" not in source
+    for line in source.splitlines():
+        if "(allow " in line and "(process" in line:
+            assert " exec " not in line
+            assert " exec)" not in line
+    assert "(allow offsite_backup_probe_t init_t (unix_stream_socket (read write getattr ioctl shutdown)))" in source
+    assert "(allow offsite_backup_worker_t init_t (unix_stream_socket (connectto)))" in source
+    assert "(allow init_t offsite_backup_probe_t (fd (use)))" in source
+    assert "(allow init_t offsite_backup_probe_t (process (transition" in source
+    assert "(allow offsite_backup_worker_t offsite_backup_code_t (file (execute execute_no_trans entrypoint" in source
+    assert "(allow offsite_backup_worker_t offsite_backup_config_t (lnk_file (read getattr open)))" in source
+    assert "(allow offsite_backup_probe_t offsite_backup_config_t (lnk_file (read getattr open)))" in source
+    assert "(neverallow offsite_backup_probe_t shadow_t" in source
+    assert "(neverallow offsite_backup_probe_t offsite_backup_config_t (file (read open)))" in source
+    setup_source = SETUP_TASKS.read_text()
+    assert "/dev/zfs" not in setup_source
+    setup_tasks = yaml.safe_load(setup_source)
+    stat_task = next(task for task in setup_tasks if task.get("name") == "Inspect SELinux relabel targets for off-site backups")
+    loop_items = "\n".join(str(item) for item in stat_task["loop"])
+    assert "source_pilot_staging_view" not in loop_items
+    assert "source_complete_staging_view" not in loop_items
+    assert "setype: offsite_backup_staging_t" not in setup_source
+    assert "setype: offsite_backup_zfs_device_t" not in setup_source
+
+
+def test_cil_compiles_with_linux_access_vectors():
+    try:
+        compiler = ctypes.CDLL("libsepol.so.2")
+    except OSError:
+        pytest.skip("libsepol CIL compiler is unavailable")
+    compiler.cil_db_init.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    compiler.cil_db_destroy.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    compiler.cil_add_file.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+    compiler.cil_compile.argtypes = [ctypes.c_void_p]
+    # Kernel classmap access vectors used by this module, with a minimal base policy.
+    file_perms = "ioctl read write create getattr setattr lock relabelfrom relabelto append map unlink link rename execute quotaon mounton audit_access open"
+    socket_perms = "ioctl read write create getattr setattr lock relabelfrom relabelto append map bind connect listen accept getopt setopt shutdown recvfrom sendto name_bind"
+    classes = {
+        "process": "fork transition sigchld sigkill sigstop signull signal ptrace getsched setsched getsession getpgid setpgid getcap setcap share getattr setexec setfscreate noatsecure siginh setrlimit rlimitinh dyntransition setcurrent execmem execstack execheap setkeycreate setsockcreate getrlimit",
+        "process2": "nnp_transition nosuid_transition",
+        "file": file_perms + " execute_no_trans entrypoint",
+        "dir": file_perms + " add_name remove_name reparent search rmdir",
+        "lnk_file": file_perms,
+        "sock_file": file_perms,
+        "chr_file": file_perms,
+        "fifo_file": file_perms,
+        "unix_stream_socket": socket_perms + " connectto",
+        "netlink_socket": socket_perms,
+        "tcp_socket": socket_perms + " node_bind name_connect",
+        "udp_socket": socket_perms + " node_bind",
+        "fd": "use",
+    }
+    platform_types = [
+        "init_t",
+        "tmp_t",
+        "var_t",
+        "etc_t",
+        "proc_t",
+        "sysfs_t",
+        "selinuxfs_t",
+        "lib_t",
+        "ld_so_t",
+        "ld_so_cache_t",
+        "null_device_t",
+        "random_device_t",
+        "bin_t",
+        "usr_t",
+        "device_t",
+        "shadow_t",
+    ]
+    base = "\n".join(
+        [f"(class {name} ({perms}))" for name, perms in classes.items()]
+        + [f"(classorder ({' '.join(classes)}))", "(typeattribute domain)", "(typeattribute file_type)"]
+        + [f"(type {name})" for name in platform_types]
+        + [
+            "(sid kernel)",
+            "(sidorder (kernel))",
+            "(role r)",
+            "(user u)",
+            "(roletype r init_t)",
+            "(userrole u r)",
+            "(sensitivity s0)",
+            "(sensitivityorder (s0))",
+            "(userlevel u (s0))",
+            "(userrange u ((s0) (s0)))",
+            "(sidcontext kernel (u r init_t ((s0) (s0))))",
+        ]
+    ).encode()
+    source = (ROLE / "files/offsite_backup.cil").read_bytes()
+    database = ctypes.c_void_p()
+    compiler.cil_db_init(ctypes.byref(database))
+    try:
+        assert compiler.cil_add_file(database, b"linux-base.cil", base, len(base)) == 0
+        assert compiler.cil_add_file(database, b"offsite_backup.cil", source, len(source)) == 0
+        assert compiler.cil_compile(database) == 0
+    finally:
+        compiler.cil_db_destroy(ctypes.byref(database))
+
+
+def test_restore_bind_preflight_checks_the_host_parent_and_staging_roots(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    monkeypatch.setattr(controller, "MANAGED_ROOT_UID", os.getuid())
+    anchor = tmp_path / "recovery-anchor"
+    anchor.mkdir(mode=0o755)
+    parent = anchor / "private"
+    target = parent / "target"
+    parent.mkdir(mode=0o700)
+    target.mkdir(mode=0o700)
+    controller._validate_restore_bind(env.policy, str(target))
+    alias = anchor / "alias"
+    alias.symlink_to(parent, target_is_directory=True)
+    with pytest.raises(controller.BackupError, match="symlinks|ancestors|parent"):
+        controller._validate_restore_bind(env.policy, str(alias / "target"))
+    env.policy["source"]["staging_views"]["pilot"] = str(parent / "other-child")
+    with pytest.raises(controller.BackupError, match="overlaps a protected path"):
+        controller._validate_restore_bind(env.policy, str(target))
+
+
+@pytest.mark.parametrize("tamper", ["ancestor_symlink", "hardlink", "writable_parent", "broad_mode", "protected_path"])
+def test_host_manifest_preflight_refuses_unsafe_bind_sources(tmp_path, controller, monkeypatch, tamper):
+    env = build_environment(tmp_path)
+    monkeypatch.setattr(controller, "MANAGED_ROOT_UID", os.getuid())
+    anchor = tmp_path / "recovery-anchor"
+    anchor.mkdir(mode=0o755)
+    manifest = anchor / "manifest.json"
+    write_text(manifest, "{}")
+    if tamper == "ancestor_symlink":
+        alias = tmp_path / "alias"
+        alias.symlink_to(anchor)
+        manifest = alias / manifest.name
+    elif tamper == "hardlink":
+        os.link(manifest, anchor / "other")
+    elif tamper == "writable_parent":
+        anchor.chmod(0o775)
+    elif tamper == "broad_mode":
+        manifest.chmod(0o644)
+    else:
+        env.policy["source"]["staging_views"]["pilot"] = str(anchor)
+    with pytest.raises(controller.BackupError) as error:
+        controller._validate_restore_manifest_bind(env.policy, str(manifest))
+    assert error.value.code == "invalid_expected_manifest"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("action", ["restore", "restore-verify", "restore-verify-symlink"])
+def test_restore_action_preflights_the_host_manifest_before_launch(tmp_path, action):
+    env = build_environment(tmp_path / "host")
+    managed = write_generation_bundle(env.config_dir, env.policy, GENERATION)
+    anchor = tmp_path / "recovery-anchor"
+    anchor.mkdir(mode=0o755)
+    target = anchor / "private" / "target"
+    target.parent.mkdir(mode=0o700, parents=True)
+    target.mkdir(mode=0o700)
+    manifest = anchor / "manifest.json"
+    write_text(manifest, "{}")
+    path = manifest
+    if action in {"restore", "restore-verify-symlink"}:
+        path = anchor / "symlink.json"
+        path.symlink_to(manifest)
+    shim = tmp_path / "controller"
+    errors = tmp_path / "preflight-errors"
+    write_text(
+        shim,
+        f"""#!{sys.executable}
+import importlib.util
+import logging
+import os
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("offsite_backup_cli", {str(SCRIPT)!r})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.MANAGED_CONFIG_PATH = Path({str(managed)!r})
+module.MANAGED_ROOT_UID = os.getuid()
+module._require_root_operator = lambda: None
+logging.basicConfig(filename={str(errors)!r}, level=logging.ERROR)
+raise SystemExit(module.main())
+""",
+        0o700,
+    )
+    tasks = yaml.safe_load(ACTION_TASKS.read_text())
+    preflight = task_named(tasks, "Validate the host restore bind before creating a transient namespace")
+    launch = task_named(
+        tasks,
+        "Restore encrypted off-site backup in hardened transient unit"
+        if action == "restore"
+        else "Verify encrypted off-site backup restore in hardened transient unit",
+    )
+    launched = tmp_path / "launch"
+    # Keep the same task order while replacing systemd with a harmless launch witness.
+    launch["ansible.builtin.command"]["argv"] = [str(sys.executable), "-c", f"open({str(launched)!r}, 'w').close()"]
+    result = _run_local_tasks(
+        tmp_path,
+        [task for task in tasks if task is preflight or task is launch],
+        {
+            "offsite_backup_action": "restore" if action == "restore" else "restore-verify",
+            "offsite_backup_config_dir": str(env.config_dir),
+            "offsite_backup_script_path": str(shim),
+            "offsite_backup_restore_target_dir": str(target),
+            "offsite_backup_restore_expected_manifest": str(path),
+            "offsite_backup_policy_generation": GENERATION,
+        },
+    )
+    if action == "restore-verify-symlink":
+        assert result.returncode != 0
+        assert "invalid_expected_manifest" in errors.read_text()
+        assert not launched.exists()
+    else:
+        assert result.returncode == 0, (result.stdout, result.stderr, errors.read_text() if errors.exists() else "")
+        assert launched.exists()
+
+
+def test_direct_entry_rejects_incomplete_generation_publication_marker(tmp_path, controller, monkeypatch, caplog):
+    env = build_environment(tmp_path)
+    managed = install_managed_runtime(controller, monkeypatch, env)
+    marker = Path(managed).parent.parent / ".publication-incomplete"
+    marker.write_text(GENERATION + "\n")
+    marker.chmod(0o600)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed), "check"]) == 1
+    assert "configuration_publication_incomplete" in caplog.text
+    marker.unlink()
+    # Malformed generation pointer target is also rejected.
+    current = Path(managed).parent
+    current.unlink()
+    current.symlink_to("../outside")
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert controller.main(["--config", str(managed), "check"]) == 1
+    assert "untrusted_config_layout" in caplog.text
+
+
+def test_generation_paths_are_pinned_per_operation_and_selection_independent_for_check_and_recovery(tmp_path, controller):
+    env = build_environment(tmp_path)
+    managed = write_generation_bundle(env.config_dir, env.policy, GENERATION)
+    generation_dir = managed.resolve().parent
+    # write_generation_bundle resolves current-relative inputs from the legacy source paths.
+    policy_document = json.loads(managed.read_text())
+    policy_document.pop("policy_generation", None)
+    for key, relative in (
+        ("repository_file", "repository"),
+        ("password_file", "repository.password"),
+        ("selection_file", "selection.json"),
+        ("pilot_selection_file", "pilot-selection.json"),
+    ):
+        policy_document[key] = str(env.config_dir / "current" / relative)
+    managed.write_text(json.dumps(policy_document, sort_keys=True, indent=2) + "\n")
+    manifest_document = json.loads((generation_dir / "generation.json").read_text())
+    manifest_document["files"]["policy.json"] = hashlib.sha256(managed.read_bytes()).hexdigest()
+    (generation_dir / "generation.json").write_text(json.dumps(manifest_document, sort_keys=True, indent=2) + "\n")
+    policy = controller.load_policy(
+        managed,
+        require_layout=True,
+        required_files=controller._required_generation_files("check"),
+        resolve_generation_paths=True,
+    )
+    assert policy["repository_file"] == str(generation_dir / "repository")
+    assert policy["password_file"] == str(generation_dir / "repository.password")
+    assert policy["selection_file"] == str(generation_dir / "selection.json")
+    assert policy["policy_generation"] == GENERATION
+    assert policy["_trusted_owner"] == os.getuid()
+    for operation in ("init", "check", "restore", "restore-verify"):
+        assert "selection.json" not in controller._required_generation_files(operation)
+        assert "pilot-selection.json" not in controller._required_generation_files(operation)
+    assert "selection.json" in controller._required_generation_files("backup")
+    assert "pilot-selection.json" in controller._required_generation_files("backup")
+    assert "selection.json" in controller._required_generation_files("publish-approval")
+
+    # A second current pointer switch after load cannot change paths already loaded.
+    second_id = "1" * 64
+    second_dir = env.config_dir / "generations" / second_id
+    shutil.copytree(generation_dir, second_dir)
+    second_manifest = json.loads((second_dir / "generation.json").read_text())
+    second_manifest["generation"] = second_id
+    write_json(second_dir / "generation.json", second_manifest, 0o644)
+    current = env.config_dir / "current"
+    current.unlink()
+    current.symlink_to(f"generations/{second_id}")
+    assert Path(policy["repository_file"]).read_text() == REPOSITORY_ENDPOINT + "\n"
+    assert Path(policy["repository_file"]).parent == generation_dir
+    reloaded = controller.load_policy(
+        managed,
+        require_layout=True,
+        required_files=controller._required_generation_files("check"),
+        resolve_generation_paths=True,
+    )
+    assert reloaded["repository_file"] == str(second_dir / "repository")
+    assert reloaded["policy_generation"] == second_id
+
+    # Selection files absent from the generation do not block check/recovery admission.
+    manifest_path = generation_dir / "generation.json"
+    manifest = json.loads(manifest_path.read_text())
+    for selection_name in ("selection.json", "pilot-selection.json"):
+        manifest["files"].pop(selection_name)
+        (generation_dir / selection_name).unlink()
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    manifest_path.chmod(0o644)
+    current.unlink()
+    current.symlink_to(f"generations/{GENERATION}")
+    for operation in ("check", "init", "restore", "restore-verify"):
+        loaded = controller.load_policy(
+            managed,
+            require_layout=True,
+            required_files=controller._required_generation_files(operation),
+            resolve_generation_paths=True,
+        )
+        assert loaded["repository_file"] == str(generation_dir / "repository")
+    with pytest.raises(controller.BackupError) as error:
+        controller.load_policy(
+            managed,
+            require_layout=True,
+            required_files=controller._required_generation_files("backup"),
+            resolve_generation_paths=True,
+        )
+    assert error.value.code == "invalid_policy"
+
+
+def test_probe_frame_reader_confirms_end_of_frame_under_deadline(tmp_path):
+    probe = load_probe_module()
+    request = {
+        "schema_version": 1,
+        "nonce": "a" * 64,
+        "operation": "pool_status",
+        "policy_generation": GENERATION,
+        "scope": "complete",
+        "target": {"pool": POOL_NAME},
+    }
+    wire = json.dumps(request, separators=(",", ":")).encode() + b"\n"
+    a, b = socket.socketpair()
+    try:
+        b.sendall(wire)
+        started = time.monotonic()
+        with pytest.raises(probe.ProbeError) as error:
+            probe._read_frame(a, deadline=time.monotonic() + 0.25)
+        assert "deadline" in str(error.value).lower()
+        assert time.monotonic() - started < 2.0
+    finally:
+        a.close()
+        b.close()
+    a, b = socket.socketpair()
+    try:
+        b.sendall(wire)
+        b.shutdown(socket.SHUT_WR)
+        assert probe._read_frame(a, deadline=time.monotonic() + 1) == wire[:-1]
+    finally:
+        a.close()
+        b.close()
+    a, b = socket.socketpair()
+    try:
+        b.sendall(b'{"partial"')
+        with pytest.raises(probe.ProbeError):
+            probe._read_frame(a, deadline=time.monotonic() + 0.25)
+    finally:
+        a.close()
+        b.close()
+
+
+def test_probe_client_requires_reply_end_of_frame_before_deadline(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    socket_path = Path(env.policy["probe_socket"])
+    socket_path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    import threading
+
+    def stalling_server():
+        if socket_path.exists():
+            socket_path.unlink()
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(socket_path))
+        os.chmod(socket_path, 0o660)
+        server.listen(1)
+        conn, _ = server.accept()
+        try:
+            conn.recv(4096)
+            conn.sendall(b'{"schema_version":1}\n')
+            time.sleep(1.0)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            server.close()
+
+    thread = threading.Thread(target=stalling_server, daemon=True)
+    thread.start()
+    time.sleep(0.05)
+    with pytest.raises(controller.BackupError) as error:
+        controller.query_metadata_probe(
+            env.policy,
+            "pool_status",
+            {"pool": POOL_NAME},
+            scope="complete",
+            timeout=0.25,
+        )
+    assert error.value.code == "metadata_probe_timeout"
+    thread.join(timeout=3)
+
+
+def test_single_observation_deadline_covers_probe_sequence_and_final_promotion(tmp_path, controller, monkeypatch):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    base_query = controller.query_metadata_probe
+    clock = SimpleNamespace(value=float(int(time.time())), time=lambda: clock.value, monotonic=lambda: clock.value, sleep=lambda _s: None)
+    monkeypatch.setattr(controller, "time", clock)
+    env.policy["probe_timeout_seconds"] = 5
+    write_approval(env, "complete", entries=env.selection_entries)
+    calls = []
+
+    def advancing_query(policy, operation, target, *, scope, timeout=None):
+        calls.append((operation, timeout))
+        result = base_query(policy, operation, target, scope=scope, timeout=timeout)
+        clock.value += 6.0
+        return result
+
+    monkeypatch.setattr(controller, "query_metadata_probe", advancing_query)
+    with pytest.raises(controller.BackupError) as error:
+        controller.verify_source_identity(env.policy)
+    assert error.value.code == "metadata_probe_timeout"
+    assert len(calls) == 1
+    assert calls[0][1] <= 5.0
+
+    # Approval expiry is part of the same observation deadline.
+    clock.value = float(int(time.time()))
+    now = int(time.time())
+    write_approval(env, "complete", entries=env.selection_entries, issued_at=now - 60, expires_at=now + 20)
+    calls.clear()
+
+    def slow_query(policy, operation, target, *, scope, timeout=None):
+        calls.append((operation, timeout))
+        result = base_query(policy, operation, target, scope=scope, timeout=timeout)
+        clock.value += 30.0
+        return result
+
+    monkeypatch.setattr(controller, "query_metadata_probe", slow_query)
+    with pytest.raises(controller.BackupError) as error:
+        controller.verify_source_identity(env.policy)
+    assert error.value.code == "metadata_probe_timeout"
+    assert len(calls) == 1
+    assert calls[0][1] <= 20.0
+
+    # Final promotion is bounded by the same approval/retention validity window.
+    monkeypatch.setattr(
+        controller,
+        "time",
+        SimpleNamespace(
+            value=lambda: float(int(time.time())),
+            time=lambda: float(int(time.time())),
+            monotonic=lambda: float(time.monotonic()),
+            sleep=time.sleep,
+        ),
+    )
+    install_identity_execute(controller, monkeypatch, env)
+    now = int(time.time())
+    write_approval(env, "complete", entries=env.selection_entries, issued_at=now - 60, expires_at=now + 60)
+    fake = FakeRestic(env)
+    promotion_clock = {"now": float(now)}
+
+    def run_with_promotion_clock(policy, *args, timeout, **kwargs):
+        if args and args[0] == "tag":
+            promotion_clock["now"] += 120.0
+        return fake(policy, *args, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(controller.time, "time", lambda: promotion_clock["now"])
+    monkeypatch.setattr(controller.time, "monotonic", lambda: promotion_clock["now"])
+    monkeypatch.setattr(controller, "run_restic", run_with_promotion_clock)
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(env.policy, "complete")
+    assert error.value.code in {"approval_stale", "snapshot_retention_exceeded"}
+    state = read_recovery_state(controller, env)
+    assert state["last_run_success"]["backup"] == 0
+    assert state["operation_failed"]["backup"] == 1
+
+
+@pytest.mark.parametrize("expiry", ["approval", "retention"])
+def test_active_upload_reserves_shutdown_time_before_source_validity_ends(tmp_path, controller, monkeypatch, expiry):
+    env = build_environment(tmp_path)
+    install_identity_execute(controller, monkeypatch, env)
+    now = int(time.time())
+    remaining = 90
+    clock = SimpleNamespace(time=lambda: float(now), monotonic=lambda: 100.0)
+    monkeypatch.setattr(controller, "time", clock)
+    if expiry == "retention":
+        env.snapshot_creation = now - env.policy["source"]["snapshot_max_retention_age_seconds"] + remaining
+    write_approval(
+        env,
+        "complete",
+        entries=env.selection_entries,
+        issued_at=now - 60,
+        expires_at=now + (remaining if expiry == "approval" else 300),
+    )
+    fake = FakeRestic(env)
+
+    def run(policy, *args, timeout, **kwargs):
+        if args[0] == "backup":
+            assert timeout == remaining - controller.GRACEFUL_STOP_TIMEOUT_SECONDS - controller.DESCENDANT_STOP_TIMEOUT_SECONDS
+            raise controller.CommandTimeout("restic", timeout)
+        return fake(policy, *args, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(controller, "run_restic", run)
+    with pytest.raises(controller.BackupError) as error:
+        controller.backup(
+            env.policy,
+            "complete",
+            resume_snapshot_guid=env.snapshot_guid,
+            resume_repository_id=HEX_A,
+            resume_selection_sha256=selection_sha256(env.selection_entries),
+        )
+    assert error.value.code == ("approval_stale" if expiry == "approval" else "snapshot_retention_exceeded")
+    assert fake.operation_calls("tag") == []
+
+
+def test_seccomp_filter_explicit_abi_x32_rejection_and_exec_getter_boundary(tmp_path):
+    probe = load_probe_module()
+    if probe.platform.machine() not in {"x86_64", "aarch64"}:
+        pytest.skip("supported architecture required")
+    program, _filter_type = probe._build_ioctl_seccomp_program(probe.platform.machine())
+    arch = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}[probe.platform.machine()]
+    ioctl_nr = {"x86_64": 16, "aarch64": 29}[probe.platform.machine()]
+    allow = 0x7FFF0000
+    kill = 0x80000000
+    eperm = 0x00050000 | errno.EPERM
+
+    def evaluate(nr, sys_arch, request):
+        fields = {0: nr, 4: sys_arch, 24: request}
+        pc = 0
+        while True:
+            ins = program[pc]
+            if ins.code == 0x20:
+                value = fields[ins.k]
+                pc += 1
+            elif ins.code == 0x15:
+                pc += 1 + (ins.jt if value == ins.k else ins.jf)
+            elif ins.code == 0x35:
+                pc += 1 + (ins.jt if value >= ins.k else ins.jf)
+            elif ins.code == 0x06:
+                return ins.k
+            else:
+                raise AssertionError(ins.code)
+
+    assert evaluate(ioctl_nr, arch, 0x5A05) == allow
+    assert evaluate(ioctl_nr, arch, 0x5A47) == eperm
+    assert evaluate(1, arch, 0) == allow
+    assert evaluate(ioctl_nr, arch ^ 1, 0x5A05) == kill
+    assert evaluate(ioctl_nr | 0x40000000, arch, 0x5A05) == kill
+    assert evaluate(0xFFFFFFFF, arch, 0x5A05) == kill
+
+    probe_source = (ROLE / "files/offsite-backup-probe.py").read_text()
+    main_source = probe_source[probe_source.index("def main(") :]
+    apply_position = main_source.index("apply_ioctl_allowlist()")
+    assert apply_position < main_source.index("verify_peer(")
+    assert apply_position < main_source.index("_read_frame(")
+    assert apply_position < main_source.index("handle_request(")
+    service_template = (ROLE / "templates/offsite-backup-probe@.service.j2").read_text()
+    assert "SystemCallArchitectures=native" in service_template
+
+
+def test_installed_and_transient_mount_policy_are_consistent():
+    defaults = yaml.safe_load(DEFAULTS.read_text())
+    context = dict(defaults)
+    context.update(
+        {
+            "offsite_backup_operation": "check",
+            "offsite_backup_source_mountpoint": "/srv/synthetic-source",
+            "offsite_backup_source_pilot_staging_view": "/srv/staging/pilot",
+            "offsite_backup_source_complete_staging_view": "/srv/staging/complete",
+            "offsite_backup_source_live_mountpoint": "",
+            "offsite_backup_lock_file": "/var/lib/offsite-backup-lock/operation.lock",
+            "offsite_backup_policy_generation": GENERATION,
+            "ansible_managed": "Ansible managed",
+        }
+    )
+    service_check = render_template(SERVICE_TEMPLATE, **context)
+    check_ro = next(line for line in service_check.splitlines() if line.startswith("BindReadOnlyPaths=")).split("=", 1)[1].split()
+    check_rw = next(line for line in service_check.splitlines() if line.startswith("BindPaths=")).split("=", 1)[1].split()
+    context_backup = dict(context, offsite_backup_operation="backup")
+    service_backup = render_template(SERVICE_TEMPLATE, **context_backup)
+    backup_ro = next(line for line in service_backup.splitlines() if line.startswith("BindReadOnlyPaths=")).split("=", 1)[1].split()
+    backup_rw = next(line for line in service_backup.splitlines() if line.startswith("BindPaths=")).split("=", 1)[1].split()
+    action_tasks = yaml.safe_load(ACTION_TASKS.read_text())
+    action_context = {
+        "offsite_backup_unit_prefix": "offsite-backup",
+        "offsite_backup_user": defaults["offsite_backup_user"],
+        "offsite_backup_group": defaults["offsite_backup_group"],
+        "offsite_backup_config_dir": defaults["offsite_backup_config_dir"],
+        "offsite_backup_lock_file": "/var/lib/offsite-backup-lock/operation.lock",
+        "offsite_backup_state_dir": defaults["offsite_backup_state_dir"],
+        "offsite_backup_cache_dir": defaults["offsite_backup_cache_dir"],
+        "offsite_backup_metrics_dir": defaults["offsite_backup_metrics_dir"],
+        "offsite_backup_runtime_dir": defaults["offsite_backup_runtime_dir"],
+        "offsite_backup_worker_root_dir": defaults["offsite_backup_worker_root_dir"],
+        "offsite_backup_probe_socket_dir": defaults["offsite_backup_probe_socket_dir"],
+        "offsite_backup_optional_readonly_binds": defaults["offsite_backup_optional_readonly_binds"],
+        "offsite_backup_selinux_worker_domain": defaults["offsite_backup_selinux_worker_domain"],
+        "offsite_backup_policy_generation": GENERATION,
+        "offsite_backup_source_mountpoint": "/srv/synthetic-source",
+        "offsite_backup_source_pilot_staging_view": "/srv/staging/pilot",
+        "offsite_backup_source_complete_staging_view": "/srv/staging/complete",
+        "offsite_backup_source_live_mountpoint": "",
+        "offsite_backup_script_path": "/usr/local/sbin/offsite-backup",
+        "offsite_backup_backup_mode": "complete",
+        "offsite_backup_resume_snapshot_guid": "2000000000000001",
+        "offsite_backup_resume_repository_id": HEX_A,
+        "offsite_backup_resume_selection_sha256": HEX_B,
+        "offsite_backup_probe_timeout_seconds": 60,
+        "offsite_backup_restore_timeout_seconds": 7200,
+        "offsite_backup_backup_timeout_seconds": 21600,
+        "offsite_backup_restore_representative": False,
+        "offsite_backup_restore_snapshot_id": HEX_C,
+        "offsite_backup_restore_target_dir": "/srv/verify-target",
+        "offsite_backup_restore_expected_manifest": "/srv/manifest.json",
+    }
+    init_task = task_named(action_tasks, "Initialize encrypted off-site backup repository in hardened transient unit")
+    init_argv = render_jinja_literal(init_task["ansible.builtin.command"]["argv"], **action_context)
+    init_ro = next(arg for arg in init_argv if arg.startswith("--property=BindReadOnlyPaths=")).split("BindReadOnlyPaths=", 1)[1].split()
+    init_rw = next(arg for arg in init_argv if arg.startswith("--property=BindPaths=")).split("BindPaths=", 1)[1].split()
+    assert init_ro == check_ro
+    assert init_rw == check_rw
+    resumed_task = task_named(action_tasks, "Run explicitly resumed encrypted off-site backup in hardened transient unit")
+    resumed_argv = render_jinja_literal(resumed_task["ansible.builtin.command"]["argv"], **action_context)
+    resumed_ro = (
+        next(arg for arg in resumed_argv if arg.startswith("--property=BindReadOnlyPaths=")).split("BindReadOnlyPaths=", 1)[1].split()
+    )
+    resumed_rw = next(arg for arg in resumed_argv if arg.startswith("--property=BindPaths=")).split("BindPaths=", 1)[1].split()
+    assert resumed_ro == backup_ro
+    assert resumed_rw == backup_rw
+    assert all(token.endswith(":norbind") for token in [*init_ro, *init_rw, *resumed_ro, *resumed_rw])
+
+
+def test_setup_reload_retry_and_restore_action_are_coordinated():
+    setup_source = SETUP_TASKS.read_text()
+    setup_tasks = yaml.safe_load(setup_source)
+    reload_task = task_named(setup_tasks, "Finalize off-site backup publication after verifying loaded systemd units")
+    reload_argv = reload_task["ansible.builtin.command"]["argv"]
+    assert reload_argv[2] == "--finalize"
+    assert reload_argv[5] == "{{ offsite_backup_policy_generation }}"
+    preflight = "Validate the host restore bind before creating a transient namespace"
+    setup_action_names = [task["name"] for task in yaml.safe_load(ACTION_TASKS.read_text())]
+    assert setup_action_names.index(preflight) < setup_action_names.index("Restore encrypted off-site backup in hardened transient unit")
+    assert task_named(setup_tasks, "Inspect off-site backup executable generation links")
+    assert task_named(setup_tasks, "Verify off-site backup executable links target the active generation")
+    validate_source = VALIDATE_TASKS.read_text()
+    assert "'restore', 'restore-verify'" in validate_source
+    action_tasks = yaml.safe_load(ACTION_TASKS.read_text())
+    restore_task = task_named(action_tasks, "Restore encrypted off-site backup in hardened transient unit")
+    assert restore_task["when"] == ["offsite_backup_action == 'restore'", "not ansible_check_mode"]
+    defaults = yaml.safe_load(DEFAULTS.read_text())
+    assert defaults["offsite_backup_probe_socket_max_connections"] >= 32
+    assert defaults["offsite_backup_probe_socket_max_connections_per_source"] >= 8
+    assert defaults["offsite_backup_probe_socket_trigger_limit_burst"] >= 128
+
+
+@pytest.mark.integration
+def test_probe_seccomp_filter_survives_exec_getter_attempts(tmp_path):
+    child_code = (
+        "import ctypes, errno, json, os\n"
+        "libc = ctypes.CDLL(None, use_errno=True)\n"
+        "libc.ioctl.restype = ctypes.c_int\n"
+        "fd = os.open('/dev/null', os.O_RDONLY)\n"
+        "out = {}\n"
+        "for name, req in [('allowed', 0x5A05), ('denied', 0x5A47), ('destroy', 0x5A18)]:\n"
+        "    ctypes.set_errno(0)\n"
+        "    rc = libc.ioctl(fd, req, 0)\n"
+        "    out[name] = [rc, ctypes.get_errno()]\n"
+        "os.close(fd)\n"
+        "print(json.dumps(out))\n"
+    )
+    launcher = tmp_path / "seccomp_exec_launcher.py"
+    launcher.write_text(
+        "import importlib.util, os, sys\n"
+        f"spec = importlib.util.spec_from_file_location('probe', {str(ROLE / 'files/offsite-backup-probe.py')!r})\n"
+        "probe = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(probe)\n"
+        "probe.apply_ioctl_allowlist()\n"
+        f"os.execv(sys.executable, [sys.executable, '-c', {child_code!r}])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(launcher)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    outcomes = json.loads(result.stdout)
+    assert outcomes["allowed"][0] == -1
+    assert outcomes["allowed"][1] != errno.EPERM
+    for denied in ("denied", "destroy"):
+        assert outcomes[denied][0] == -1
+        assert outcomes[denied][1] == errno.EPERM

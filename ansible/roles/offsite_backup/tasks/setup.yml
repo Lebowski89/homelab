@@ -1,7 +1,60 @@
 ---
+- name: Inspect paths that can launch a pre-Package A off-site backup
+  ansible.builtin.stat:
+    path: "{{ offsite_backup_legacy_path.path }}"
+    follow: false
+    get_attributes: false
+    get_checksum: false
+    get_mime: false
+  loop:
+    - path: "{{ offsite_backup_config_dir }}/policy.json"
+      managed_link: ""
+    - path: "{{ offsite_backup_script_path }}"
+      managed_link: "{{ offsite_backup_config_dir }}/current/bin/offsite-backup"
+  loop_control:
+    loop_var: offsite_backup_legacy_path
+  register: offsite_backup_legacy_paths
+
+- name: Refuse in-place setup over a pre-Package A off-site backup installation
+  ansible.builtin.assert:
+    that:
+      - >-
+        not offsite_backup_legacy_stat.stat.exists
+        or (
+          offsite_backup_legacy_stat.offsite_backup_legacy_path.managed_link | length > 0
+          and offsite_backup_legacy_stat.stat.islnk | default(false)
+          and offsite_backup_legacy_stat.stat.lnk_target == offsite_backup_legacy_stat.offsite_backup_legacy_path.managed_link
+        )
+    fail_msg: >-
+      Pre-Package A off-site backup files prevent safe publication. In-place migration is unsupported.
+      Use a clean host for Package A setup and preserve the existing credentials, repository and recovery evidence.
+  loop: "{{ offsite_backup_legacy_paths.results }}"
+  loop_control:
+    loop_var: offsite_backup_legacy_stat
+    label: "{{ offsite_backup_legacy_stat.offsite_backup_legacy_path.path }}"
+
+- name: Verify existing off-site backup unit launches before setup
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "-"
+      - --preflight-units
+      - "{{ offsite_backup_config_dir }}"
+      - "{{ offsite_backup_unit_prefix }}"
+    stdin: "{{ lookup('file', role_path ~ '/files/offsite-backup-apply-config.py', rstrip=False) }}"
+    stdin_add_newline: false
+  changed_when: false
+
 - name: Ensure off-site backup system group exists
   ansible.builtin.group:
     name: "{{ offsite_backup_group }}"
+    system: true
+    state: present
+
+- name: Ensure off-site backup probe system group exists
+  ansible.builtin.group:
+    name: "{{ offsite_backup_probe_group }}"
     system: true
     state: present
 
@@ -9,6 +62,19 @@
   ansible.builtin.user:
     name: "{{ offsite_backup_user }}"
     group: "{{ offsite_backup_group }}"
+    shell: /sbin/nologin
+    system: true
+    create_home: false
+    home: /nonexistent
+    groups:
+      - "{{ offsite_backup_probe_group }}"
+    append: false
+    state: present
+
+- name: Ensure off-site backup probe system user exists
+  ansible.builtin.user:
+    name: "{{ offsite_backup_probe_user }}"
+    group: "{{ offsite_backup_probe_group }}"
     shell: /sbin/nologin
     system: true
     create_home: false
@@ -133,8 +199,35 @@
     path: "{{ offsite_backup_config_dir }}"
     state: directory
     owner: root
+    group: root
+    mode: "0755"
+    follow: false
+
+- name: Create root-owned off-site backup approval directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_approval_dir }}"
+    state: directory
+    owner: root
+    group: "{{ offsite_backup_probe_group }}"
+    mode: "0750"
+    follow: false
+
+- name: Create root-owned off-site backup probe socket directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_probe_socket_dir }}"
+    state: directory
+    owner: root
     group: "{{ offsite_backup_group }}"
     mode: "0750"
+    follow: false
+
+- name: Create off-site backup runtime directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_runtime_dir }}"
+    state: directory
+    owner: "{{ offsite_backup_user }}"
+    group: "{{ offsite_backup_group }}"
+    mode: "0700"
     follow: false
 
 - name: Create root-owned off-site backup lock directory
@@ -156,6 +249,93 @@
     access_time: preserve
     modification_time: preserve
     follow: false
+
+- name: Create minimal worker root directory
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    path: "{{ offsite_backup_worker_root_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+    follow: false
+
+- name: Create minimal worker root bind target directories
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    path: "{{ offsite_backup_worker_root_dir }}{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+    follow: false
+  loop:
+    - /usr
+    - /proc
+    - /sys
+    - /sys/fs/selinux
+    - /dev
+    - /tmp
+    - /etc/offsite-backup
+    - /etc/pki
+    - /etc/ssl
+    - /etc/ca-certificates
+    - /var/lib/offsite-backup
+    - /var/cache/offsite-backup
+    - /var/lib/offsite-backup-lock
+    - /var/lib/node_exporter/textfile_collector_offsite_backup
+    - /run/offsite-backup
+    - "{{ offsite_backup_probe_socket_dir }}"
+    - "{{ offsite_backup_source_mountpoint }}"
+  loop_control:
+    label: offsite-backup-worker-root-entry
+
+- name: Set permissions on minimal worker root temporary directory
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    path: "{{ offsite_backup_worker_root_dir }}/tmp"
+    state: directory
+    owner: root
+    group: root
+    mode: "1777"
+    follow: false
+
+- name: Create minimal worker root file placeholders
+  when: not ansible_check_mode
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ offsite_backup_worker_root_dir }}{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+    follow: false
+  loop:
+    - /var/lib/offsite-backup-lock/operation.lock
+    - /etc/resolv.conf
+    - /etc/hosts
+    - /etc/nsswitch.conf
+    - /etc/localtime
+    - /etc/ld.so.cache
+  loop_control:
+    label: offsite-backup-worker-root-placeholder
+
+- name: Create minimal worker root library compatibility links
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    src: "{{ offsite_backup_worker_root_link.src }}"
+    dest: "{{ offsite_backup_worker_root_dir }}{{ offsite_backup_worker_root_link.dest }}"
+    state: link
+    force: true
+    follow: false
+  loop:
+    - { src: usr/bin, dest: /bin }
+    - { src: usr/sbin, dest: /sbin }
+    - { src: usr/lib, dest: /lib }
+    - { src: usr/lib64, dest: /lib64 }
+  loop_control:
+    loop_var: offsite_backup_worker_root_link
+    label: offsite-backup-worker-root-link
 
 - name: Create private off-site backup state root directory
   ansible.builtin.file:
@@ -221,6 +401,26 @@
   register: offsite_backup_user_identity_result
   changed_when: false
 
+- name: Resolve off-site backup probe account identity
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - getent
+      - passwd
+      - "{{ offsite_backup_probe_user }}"
+  register: offsite_backup_probe_identity_result
+  changed_when: false
+
+- name: Resolve off-site backup probe group identity
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - getent
+      - group
+      - "{{ offsite_backup_probe_group }}"
+  register: offsite_backup_probe_group_identity_result
+  changed_when: false
+
 - name: Resolve off-site backup group identity
   when: not ansible_check_mode
   ansible.builtin.command:
@@ -237,6 +437,18 @@
     offsite_backup_user_uid: "{{ offsite_backup_user_identity_result.stdout.split(':')[2] | int }}"
     offsite_backup_user_gid: "{{ offsite_backup_user_identity_result.stdout.split(':')[3] | int }}"
     offsite_backup_group_gid: "{{ offsite_backup_group_identity_result.stdout.split(':')[2] | int }}"
+    offsite_backup_probe_uid: "{{ offsite_backup_probe_identity_result.stdout.split(':')[2] | int }}"
+    offsite_backup_probe_group_gid: "{{ offsite_backup_probe_group_identity_result.stdout.split(':')[2] | int }}"
+
+- name: Require distinct numeric worker and probe identities
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_user_uid | int > 0
+      - offsite_backup_probe_uid | int > 0
+      - (offsite_backup_user_uid | int) != (offsite_backup_probe_uid | int)
+      - (offsite_backup_group_gid | int) != (offsite_backup_probe_group_gid | int)
+    fail_msg: Off-site backup worker and metadata probe must use distinct non-root numeric UID and GID identities.
 
 - name: Inspect existing rclone configuration
   ansible.builtin.stat:
@@ -529,6 +741,44 @@
         )
     fail_msg: Off-site backup pilot selection allowlist must be a regular non-symlink file.
 
+- name: Read operator-managed complete selection allowlist from host
+  when:
+    - not ansible_check_mode
+    - offsite_backup_selection_source == 'host_file'
+  no_log: true
+  diff: false
+  ansible.builtin.slurp:
+    src: "{{ offsite_backup_selection_file }}"
+  register: offsite_backup_host_selection_slurp
+
+- name: Record operator-managed complete selection allowlist content
+  when:
+    - not ansible_check_mode
+    - offsite_backup_selection_source == 'host_file'
+  no_log: true
+  diff: false
+  ansible.builtin.set_fact:
+    offsite_backup_host_selection_content: "{{ offsite_backup_host_selection_slurp.content | b64decode }}"
+
+- name: Read operator-managed pilot selection allowlist from host
+  when:
+    - not ansible_check_mode
+    - offsite_backup_pilot_selection_source == 'host_file'
+  no_log: true
+  diff: false
+  ansible.builtin.slurp:
+    src: "{{ offsite_backup_pilot_selection_file }}"
+  register: offsite_backup_host_pilot_selection_slurp
+
+- name: Record operator-managed pilot selection allowlist content
+  when:
+    - not ansible_check_mode
+    - offsite_backup_pilot_selection_source == 'host_file'
+  no_log: true
+  diff: false
+  ansible.builtin.set_fact:
+    offsite_backup_host_pilot_selection_content: "{{ offsite_backup_host_pilot_selection_slurp.content | b64decode }}"
+
 - name: Inspect existing off-site backup configuration applier helper
   no_log: true
   diff: false
@@ -550,7 +800,7 @@
         )
     fail_msg: Existing off-site backup configuration applier helper must be a regular non-symlink file.
 
-- name: Install off-site backup configuration applier helper
+- name: Install current off-site backup configuration applier helper
   when: not ansible_check_mode
   no_log: true
   diff: false
@@ -568,16 +818,16 @@
   diff: false
   vars:
     offsite_backup_lf: "\n"
-    offsite_backup_policy_json: >-
+    offsite_backup_policy_base: >-
       {{
         {
           'schema_version': 1,
-          'repository_file': offsite_backup_config_dir ~ '/repository',
-          'password_file': offsite_backup_config_dir ~ '/repository.password',
+          'repository_file': offsite_backup_config_dir ~ '/current/repository',
+          'password_file': offsite_backup_config_dir ~ '/current/repository.password',
           'rclone_config_file': offsite_backup_rclone_config_file,
           'rclone_remote_name': offsite_backup_rclone_remote_name,
-          'selection_file': offsite_backup_selection_file,
-          'pilot_selection_file': offsite_backup_pilot_selection_file,
+          'selection_file': offsite_backup_config_dir ~ '/current/selection.json',
+          'pilot_selection_file': offsite_backup_config_dir ~ '/current/pilot-selection.json',
           'lock_file': offsite_backup_lock_file,
           'state_dir': offsite_backup_state_dir,
           'cache_dir': offsite_backup_cache_dir,
@@ -587,6 +837,26 @@
           'rclone_path': offsite_backup_rclone_path,
           'zpool_path': offsite_backup_zpool_path,
           'zfs_path': offsite_backup_zfs_path,
+          'probe_socket': offsite_backup_probe_socket,
+          'probe_uid': offsite_backup_probe_uid | int,
+          'worker_uid': offsite_backup_user_uid | int,
+          'probe_listener_uid': offsite_backup_probe_listener_uid | int,
+          'approval_dir': offsite_backup_approval_dir,
+          'unit_prefix': offsite_backup_unit_prefix,
+          'worker_root_dir': offsite_backup_worker_root_dir,
+          'launch_profile': [
+            offsite_backup_user, offsite_backup_group, offsite_backup_probe_user, offsite_backup_probe_group,
+            offsite_backup_optional_readonly_binds, offsite_backup_probe_socket_max_connections,
+            offsite_backup_probe_socket_max_connections_per_source, offsite_backup_probe_socket_trigger_limit_interval,
+            offsite_backup_probe_socket_trigger_limit_burst,
+            lookup('file', role_path ~ '/templates/offsite-backup.service.j2') | hash('sha256'),
+            lookup('file', role_path ~ '/templates/offsite-backup-probe@.service.j2') | hash('sha256'),
+            lookup('file', role_path ~ '/templates/offsite-backup-probe.socket.j2') | hash('sha256'),
+            lookup('file', role_path ~ '/files/offsite_backup.cil') | hash('sha256')
+          ],
+          'selinux_worker_domain': offsite_backup_selinux_worker_domain,
+          'selinux_probe_domain': offsite_backup_selinux_probe_domain,
+          'selinux_listener_domain': offsite_backup_selinux_listener_domain,
           'snapshot_host': offsite_backup_snapshot_host,
           'expected_repository_id': offsite_backup_expected_repository_id,
           'source': {
@@ -596,6 +866,10 @@
             'mountpoint': offsite_backup_source_mountpoint,
             'view_mode': offsite_backup_source_view_mode,
             'live_mountpoint': offsite_backup_source_live_mountpoint,
+            'staging_views': {
+              'pilot': offsite_backup_source_pilot_staging_view,
+              'complete': offsite_backup_source_complete_staging_view
+            },
             'snapshot_name_pattern': offsite_backup_source_snapshot_name_pattern,
             'snapshot_max_start_age_seconds': offsite_backup_source_snapshot_max_start_age_seconds | int,
             'snapshot_max_retention_age_seconds': offsite_backup_source_snapshot_max_retention_age_seconds | int,
@@ -616,8 +890,30 @@
           'rclone_contimeout': offsite_backup_rclone_contimeout,
           'rclone_retries': offsite_backup_rclone_retries | int,
           'rclone_low_level_retries': offsite_backup_rclone_low_level_retries | int
-        } | to_nice_json
+        }
       }}
+    offsite_backup_selection_content: >-
+      {{
+        lookup('file', offsite_backup_selection_local_file, rstrip=False)
+        if offsite_backup_selection_source == 'local_file'
+        else (
+          offsite_backup_resolved_selection
+          if offsite_backup_selection_source == 'infisical'
+          else offsite_backup_host_selection_content
+        )
+      }}
+    offsite_backup_pilot_selection_content: >-
+      {{
+        lookup('file', offsite_backup_pilot_selection_local_file, rstrip=False)
+        if offsite_backup_pilot_selection_source == 'local_file'
+        else (
+          offsite_backup_resolved_pilot_selection
+          if offsite_backup_pilot_selection_source == 'infisical'
+          else offsite_backup_host_pilot_selection_content
+        )
+      }}
+    offsite_backup_repository_content: "{{ offsite_backup_repository ~ offsite_backup_lf }}"
+    offsite_backup_policy_json: "{{ offsite_backup_policy_base | to_nice_json }}"
     offsite_backup_rclone_config_content: >-
       {{
         lookup('template', 'offsite-backup-rclone.conf.j2')
@@ -631,71 +927,77 @@
     offsite_backup_apply_plan: >-
       {{
         {
+          'schema_version': 3,
           'lock_file': offsite_backup_lock_file,
           'state_dir': offsite_backup_state_dir,
-          'files': [
+          'config_root': offsite_backup_config_dir,
+          'probe_gid': offsite_backup_probe_group_gid | int,
+          'generation_files': [
             {
-              'path': offsite_backup_config_dir ~ '/repository',
-              'content': offsite_backup_repository ~ offsite_backup_lf,
-              'uid': 0,
-              'gid': offsite_backup_group_gid | int,
-              'mode': '0640',
-              'privileged': true
-            },
-            {
-              'path': offsite_backup_config_dir ~ '/repository.password',
-              'content': offsite_backup_resolved_password,
-              'uid': 0,
-              'gid': offsite_backup_group_gid | int,
-              'mode': '0640',
-              'privileged': true
-            },
-            {
-              'path': offsite_backup_config_dir ~ '/policy.json',
+              'path': 'policy.json',
               'content': offsite_backup_policy_json ~ offsite_backup_lf,
               'uid': 0,
               'gid': offsite_backup_group_gid | int,
-              'mode': '0640',
-              'privileged': true
+              'mode': '0640'
+            },
+            {
+              'path': 'repository',
+              'content': offsite_backup_repository_content,
+              'uid': 0,
+              'gid': offsite_backup_group_gid | int,
+              'mode': '0640'
+            },
+            {
+              'path': 'repository.password',
+              'content': offsite_backup_resolved_password,
+              'uid': 0,
+              'gid': offsite_backup_group_gid | int,
+              'mode': '0640'
+            },
+            {
+              'path': 'selection.json',
+              'content': offsite_backup_selection_content,
+              'uid': 0,
+              'gid': offsite_backup_group_gid | int,
+              'mode': '0640'
+            },
+            {
+              'path': 'pilot-selection.json',
+              'content': offsite_backup_pilot_selection_content,
+              'uid': 0,
+              'gid': offsite_backup_group_gid | int,
+              'mode': '0640'
+            },
+            {
+              'path': 'bin/offsite-backup',
+              'content': lookup('file', role_path ~ '/files/offsite-backup.py', rstrip=False),
+              'uid': 0,
+              'gid': 0,
+              'mode': '0755'
+            },
+            {
+              'path': 'bin/offsite-backup-probe',
+              'content': lookup('file', role_path ~ '/files/offsite-backup-probe.py', rstrip=False),
+              'uid': 0,
+              'gid': 0,
+              'mode': '0755'
+            },
+            {
+              'path': 'bin/offsite_backup_security.py',
+              'content': lookup('file', role_path ~ '/files/offsite_backup_security.py', rstrip=False),
+              'uid': 0,
+              'gid': 0,
+              'mode': '0644'
+            },
+            {
+              'path': 'bin/offsite-backup-apply-config.py',
+              'content': lookup('file', role_path ~ '/files/offsite-backup-apply-config.py', rstrip=False),
+              'uid': 0,
+              'gid': 0,
+              'mode': '0700'
             }
-          ]
-          + (
-            [
-              {
-                'path': offsite_backup_selection_file,
-                'content': (
-                  lookup('file', offsite_backup_selection_local_file, rstrip=False)
-                  if offsite_backup_selection_source == 'local_file'
-                  else offsite_backup_resolved_selection
-                ),
-                'uid': 0,
-                'gid': offsite_backup_group_gid | int,
-                'mode': '0640',
-                'privileged': true
-              }
-            ]
-            if offsite_backup_selection_source in ['local_file', 'infisical']
-            else []
-          )
-          + (
-            [
-              {
-                'path': offsite_backup_pilot_selection_file,
-                'content': (
-                  lookup('file', offsite_backup_pilot_selection_local_file, rstrip=False)
-                  if offsite_backup_pilot_selection_source == 'local_file'
-                  else offsite_backup_resolved_pilot_selection
-                ),
-                'uid': 0,
-                'gid': offsite_backup_group_gid | int,
-                'mode': '0640',
-                'privileged': true
-              }
-            ]
-            if offsite_backup_pilot_selection_source in ['local_file', 'infisical']
-            else []
-          )
-          + [
+          ],
+          'files': [
             {
               'path': offsite_backup_rclone_config_file,
               'content': offsite_backup_rclone_config_content,
@@ -707,11 +1009,11 @@
               'reseed': offsite_backup_rclone_reseed_config | bool
             },
             {
-              'path': offsite_backup_script_path,
-              'content': lookup('file', role_path ~ '/files/offsite-backup.py', rstrip=False),
+              'path': offsite_backup_script_path ~ '.apply-config',
+              'content': lookup('file', role_path ~ '/files/offsite-backup-apply-config.py', rstrip=False),
               'uid': 0,
               'gid': 0,
-              'mode': '0755',
+              'mode': '0700',
               'privileged': true
             }
           ]
@@ -733,6 +1035,221 @@
     '"changed":true' in (
       offsite_backup_apply_result.stdout | default('') | replace(' ', '')
     )
+
+- name: Record published off-site backup policy generation
+  when: not ansible_check_mode
+  ansible.builtin.set_fact:
+    offsite_backup_policy_generation: "{{ (offsite_backup_apply_result.stdout | from_json).generation }}"
+
+- name: Record check-mode off-site backup policy generation placeholder
+  when: ansible_check_mode
+  ansible.builtin.set_fact:
+    offsite_backup_policy_generation: "{{ '0' * 64 }}"
+
+- name: Link off-site backup controller into the active configuration generation
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    src: "{{ offsite_backup_config_dir }}/current/bin/offsite-backup"
+    dest: "{{ offsite_backup_script_path }}"
+    state: link
+    force: true
+    follow: false
+
+- name: Link off-site backup metadata probe into the active configuration generation
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    src: "{{ offsite_backup_config_dir }}/current/bin/offsite-backup-probe"
+    dest: "{{ offsite_backup_probe_script_path }}"
+    state: link
+    force: true
+    follow: false
+
+- name: Inspect off-site backup executable generation links
+  when: not ansible_check_mode
+  ansible.builtin.stat:
+    path: "{{ offsite_backup_executable_link.path }}"
+    follow: false
+  loop:
+    - { path: "{{ offsite_backup_script_path }}", source: "{{ offsite_backup_config_dir }}/current/bin/offsite-backup" }
+    - { path: "{{ offsite_backup_probe_script_path }}", source: "{{ offsite_backup_config_dir }}/current/bin/offsite-backup-probe" }
+  loop_control:
+    loop_var: offsite_backup_executable_link
+    label: offsite-backup-executable-link
+  register: offsite_backup_executable_links
+
+- name: Verify off-site backup executable links target the active generation
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_executable_link_stat.stat.islnk | default(false)
+      - offsite_backup_executable_link_stat.stat.lnk_target == offsite_backup_executable_link_stat.offsite_backup_executable_link.source
+      - >-
+        offsite_backup_executable_link_stat.stat.lnk_source ==
+        (offsite_backup_executable_link_stat.offsite_backup_executable_link.source
+        | replace('/current/', '/generations/' ~ offsite_backup_policy_generation ~ '/'))
+    fail_msg: Off-site backup executable links must target the active immutable generation.
+  loop: "{{ offsite_backup_executable_links.results }}"
+  loop_control:
+    loop_var: offsite_backup_executable_link_stat
+    label: offsite-backup-executable-link-verify
+
+- name: Install SELinux policy tooling for off-site backups
+  when:
+    - not ansible_check_mode
+    - (ansible_facts.pkg_mgr | default('')) in ['dnf', 'dnf5']
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+  ansible.builtin.dnf:
+    name:
+      - policycoreutils-python-utils
+      - python3-libselinux
+      - python3-libsemanage
+    state: present
+    use_backend: "{{ 'dnf5' if (ansible_facts.pkg_mgr | default('')) == 'dnf5' else 'dnf4' }}"
+    disable_gpg_check: false
+    allowerasing: false
+
+- name: Ensure SELinux policy directory exists for off-site backups
+  when:
+    - not ansible_check_mode
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+  ansible.builtin.file:
+    path: /etc/selinux
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install scoped off-site backup SELinux policy source
+  when:
+    - not ansible_check_mode
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+  ansible.builtin.copy:
+    src: offsite_backup.cil
+    dest: "{{ offsite_backup_selinux_policy_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+    follow: false
+  register: offsite_backup_selinux_policy_copy
+
+- name: Inspect loaded SELinux policy modules for off-site backups
+  when:
+    - not ansible_check_mode
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+  ansible.builtin.command:
+    argv: [semodule, -l]
+  register: offsite_backup_selinux_modules
+  changed_when: false
+
+- name: Load scoped off-site backup SELinux policy
+  when:
+    - not ansible_check_mode
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+    - >-
+      offsite_backup_selinux_modules.stdout_lines | select('match', '^offsite_backup( |$)') | list | length == 0
+      or offsite_backup_selinux_policy_copy.changed
+  ansible.builtin.command:
+    argv: [semodule, -i, "{{ offsite_backup_selinux_policy_path }}"]
+  changed_when: true
+
+- name: Declare SELinux labels for off-site backup managed paths
+  when:
+    - not ansible_check_mode
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+  ansible.builtin.command:
+    argv:
+      - semanage
+      - fcontext
+      - -a
+      - -t
+      - "{{ offsite_backup_selinux_context.setype }}"
+      - "{{ offsite_backup_selinux_context.target }}"
+  register: offsite_backup_selinux_add
+  failed_when: >-
+    offsite_backup_selinux_add.rc != 0
+    and 'already defined' not in (offsite_backup_selinux_add.stderr | default('') | lower)
+  changed_when: offsite_backup_selinux_add.rc == 0
+  loop:
+    - { target: '{{ offsite_backup_config_dir | regex_escape }}(/.*)?', setype: offsite_backup_config_t }
+    - { target: '{{ offsite_backup_approval_dir | regex_escape }}(/.*)?', setype: offsite_backup_approval_t }
+    - { target: '{{ offsite_backup_config_dir | regex_escape }}/generations/[^/]+/probe\.json', setype: offsite_backup_probe_config_t }
+    - target: '{{ offsite_backup_config_dir | regex_escape }}/generations/[^/]+/probe-manifest\.json'
+      setype: offsite_backup_probe_config_t
+    - { target: '{{ offsite_backup_config_dir | regex_escape }}/generations/[^/]+/bin(/.*)?', setype: offsite_backup_code_t }
+    - { target: '{{ offsite_backup_state_dir | regex_escape }}(/.*)?', setype: offsite_backup_state_t }
+    - { target: '{{ offsite_backup_cache_dir | regex_escape }}(/.*)?', setype: offsite_backup_cache_t }
+    - { target: '{{ offsite_backup_metrics_dir | regex_escape }}(/.*)?', setype: offsite_backup_metrics_t }
+    - { target: '{{ offsite_backup_lock_dir | regex_escape }}(/.*)?', setype: offsite_backup_lock_t }
+    - { target: '{{ offsite_backup_probe_socket_dir | regex_escape }}(/.*)?', setype: offsite_backup_probe_socket_t }
+    - { target: '{{ offsite_backup_script_path | regex_escape }}', setype: offsite_backup_worker_exec_t }
+    - { target: '{{ offsite_backup_probe_script_path | regex_escape }}', setype: offsite_backup_probe_exec_t }
+  loop_control:
+    loop_var: offsite_backup_selinux_context
+    label: offsite-backup-selinux-context
+
+- name: Reconcile existing SELinux labels for off-site backup managed paths
+  when:
+    - not ansible_check_mode
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+  ansible.builtin.command:
+    argv:
+      - semanage
+      - fcontext
+      - -m
+      - -t
+      - "{{ offsite_backup_selinux_context.setype }}"
+      - "{{ offsite_backup_selinux_context.target }}"
+  changed_when: false
+  loop: "{{ offsite_backup_selinux_add.results | selectattr('rc', 'ne', 0) | map(attribute='offsite_backup_selinux_context') | list }}"
+  loop_control:
+    loop_var: offsite_backup_selinux_context
+    label: offsite-backup-selinux-reconcile
+
+- name: Inspect SELinux relabel targets for off-site backups
+  when:
+    - not ansible_check_mode
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+  ansible.builtin.stat:
+    path: "{{ offsite_backup_selinux_label_path }}"
+    follow: false
+  loop:
+    - "{{ offsite_backup_config_dir }}"
+    - "{{ offsite_backup_state_dir }}"
+    - "{{ offsite_backup_cache_dir }}"
+    - "{{ offsite_backup_metrics_dir }}"
+    - "{{ offsite_backup_lock_dir }}"
+    - "{{ offsite_backup_probe_socket_dir }}"
+    - "{{ offsite_backup_approval_dir }}"
+    - "{{ offsite_backup_script_path }}"
+    - "{{ offsite_backup_probe_script_path }}"
+  loop_control:
+    loop_var: offsite_backup_selinux_label_path
+    label: offsite-backup-selinux-label-path
+  register: offsite_backup_selinux_label_stats
+
+- name: Apply SELinux labels to off-site backup managed paths
+  when:
+    - not ansible_check_mode
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+    - offsite_backup_selinux_label_stat.stat.exists
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - "{{ '-RF' if offsite_backup_selinux_labeled_recurse else '-F' }}"
+      - "{{ offsite_backup_selinux_label_stat.stat.path }}"
+  changed_when: false
+  loop: "{{ offsite_backup_selinux_label_stats.results }}"
+  loop_control:
+    loop_var: offsite_backup_selinux_label_stat
+    label: offsite-backup-selinux-relabel
+  vars:
+    offsite_backup_selinux_labeled_recurse: >-
+      {{
+        offsite_backup_selinux_label_stat.offsite_backup_selinux_label_path not in [
+          offsite_backup_script_path,
+          offsite_backup_probe_script_path
+        ]
+      }}
 
 - name: Report deferred off-site backup configuration apply in check mode
   when: ansible_check_mode
@@ -858,12 +1375,55 @@
     loop_var: offsite_backup_operation
   register: offsite_backup_timer_units
 
-- name: Reload systemd for changed off-site backup units
-  when:
-    - not ansible_check_mode
-    - offsite_backup_service_units.changed or offsite_backup_timer_units.changed
+- name: Install off-site backup probe runtime directory tmpfiles entry
+  ansible.builtin.copy:
+    content: |
+      d {{ offsite_backup_probe_socket_dir }} 0750 root {{ offsite_backup_group }} -
+    dest: /etc/tmpfiles.d/offsite-backup-probe.conf
+    owner: root
+    group: root
+    mode: "0644"
+    follow: false
+
+- name: Install off-site backup probe socket unit
+  ansible.builtin.template:
+    src: offsite-backup-probe.socket.j2
+    dest: "/etc/systemd/system/{{ offsite_backup_unit_prefix }}-probe.socket"
+    owner: root
+    group: root
+    mode: "0644"
+    follow: false
+  register: offsite_backup_probe_socket_unit
+
+- name: Install off-site backup probe service template
+  ansible.builtin.template:
+    src: offsite-backup-probe@.service.j2
+    dest: "/etc/systemd/system/{{ offsite_backup_unit_prefix }}-probe@.service"
+    owner: root
+    group: root
+    mode: "0644"
+    follow: false
+  register: offsite_backup_probe_service_template
+
+- name: Finalize off-site backup publication after verifying loaded systemd units
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "{{ offsite_backup_script_path }}.apply-config"
+      - --finalize
+      - "{{ offsite_backup_config_dir }}"
+      - "{{ offsite_backup_lock_file }}"
+      - "{{ offsite_backup_policy_generation }}"
+      - "{{ offsite_backup_unit_prefix }}"
+  register: offsite_backup_finalization
+  changed_when: (offsite_backup_finalization.stdout | default('{}', true) | from_json).changed | default(false)
+
+- name: Enable off-site backup probe socket at boot
+  when: not ansible_check_mode
   ansible.builtin.systemd_service:
-    daemon_reload: true
+    name: "{{ offsite_backup_unit_prefix }}-probe.socket"
+    enabled: true
 
 - name: Apply the explicit off-site backup scheduling choice
   when: not ansible_check_mode
